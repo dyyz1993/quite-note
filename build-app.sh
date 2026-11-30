@@ -347,6 +347,47 @@ if [ "$APP_STORE_MODE" = false ]; then
     fi
 fi
 
+# App Store 构建：Sparkle 不能留在包里。Package.swift 无条件链接 Sparkle（SwiftPM 不支持按
+# 编译条件排除依赖），但 APP_STORE 代码路径从不触碰它（UpdateManager 等都包在 #if !APP_STORE
+# 里）。留着的后果：Sparkle 的嵌套可执行文件（Updater.app / Installer.xpc / Downloader.xpc）没有
+# 自己的 provisioning profile、签名标识符是主 App 的，ASC 上传直接被三条规则拒绝（2026-11-30
+# 实锤：90061 / 90334 / 90885 共 14 条）。处理：主二进制的 LC_LOAD_DYLIB 改成 WEAK（APP_STORE
+# 代码永远不 load 它），框架整个删除。
+if [ "$APP_STORE_MODE" = true ]; then
+    BIN_PATH="$MACOS_DIR/$EXECUTABLE_NAME"
+    if [ -d "$CONTENTS/Frameworks/Sparkle.framework" ] && [ -f "$BIN_PATH" ]; then
+        echo "App Store 构建：weak-link 化主二进制的 Sparkle 引用并删除 Sparkle.framework..."
+        python3 - "$BIN_PATH" <<'PY'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+ncmds = struct.unpack_from("<I", data, 16)[0]
+pos = 32  # mach_header_64 = 32 字节
+patched = 0
+for _ in range(ncmds):
+    cmd, size = struct.unpack_from("<II", data, pos)
+    if cmd == 0xC:  # LC_LOAD_DYLIB
+        name_off = struct.unpack_from("<I", data, pos + 8)[0]
+        name = bytes(data[pos + name_off:data.index(b"\x00", pos + name_off)]).decode(errors="replace")
+        if "Sparkle" in name:
+            struct.pack_into("<I", data, pos, 0x18)  # LC_LOAD_WEAK_DYLIB
+            patched += 1
+    pos += size
+    if pos > len(data):
+        break
+open(path, "wb").write(bytes(data))
+print(f"  主二进制 {patched} 处 Sparkle 引用改为 weak link")
+sys.exit(0 if patched else 1)
+PY
+        if [ $? -ne 0 ]; then
+            echo "错误：Sparkle weak-link 化失败，终止构建（上传会被 ASC 拒）"
+            exit 1
+        fi
+        rm -rf "$CONTENTS/Frameworks/Sparkle.framework"
+        echo "  已删除 Contents/Frameworks/Sparkle.framework"
+    fi
+fi
+
 # 复制 QuiteNote 资源文件（包括 YAML 配置文件）
 QUITENOTE_BUNDLE_PATH=$(find .build -name "QuiteNote_QuiteNote.bundle" -type d -path "*/[Rr]elease/*" | head -n 1)
 if [ -z "$QUITENOTE_BUNDLE_PATH" ]; then
