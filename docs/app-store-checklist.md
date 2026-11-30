@@ -5,7 +5,9 @@
 > [app-store-release.md](app-store-release.md)，商店文案素材见
 > [app-store-metadata-draft.md](app-store-metadata-draft.md)。
 
-**最近更新：2026-09-15（1.1.0 过审上架）**
+**最近更新：2026-12-01（1.8.0 追平版构建已上传，等网页提审）**
+
+> 🚀 **2026-12-01 商店版本追平 1.8.0（DMG 渠道同版本号）**：构建 `1.8.0 (10)` 已上传 ASC 并处理 VALID（Delivery `1b68a3f3`），已关联到新建的 1.8.0 版本记录（`PREPARE_FOR_SUBMISSION`，zh-Hans What's New 已写）。**剩最后一步：ASC 网页 → 版本 1.8.0 → 提交以供审核（只能网页做）。**这次追平暴露并修掉三个只有商店构建才暴露的问题：① `appInsertionIndex` 的 switch 未加 `APP_STORE` 条件编译（11-19 起商店版就编不过）；② `UpdateManager` 缺 `import AppKit`；③ **Sparkle.framework 不能留在商店包里**——Package.swift 无条件链接它（SwiftPM 无法按配置排除依赖），它的嵌套可执行文件（Updater.app / Installer.xpc / Downloader.xpc）没有自己的 provisioning profile，ASC 按 90061/90334/90885 拒收。修法：`build-app.sh` 在 APP_STORE 模式把主二进制的 Sparkle LC_LOAD_DYLIB 改成 WEAK 并删除框架（商店代码路径从不触碰 Sparkle，运行时行为不变；dyld 实测可加载）。构建号注意：ASC 按 appId 全渠道历史最大值校验（1.1.0 用了 7，1.3.3(8) 本地构建没上传过不算），CFBundleVersion 要传纯数字。工具：`tools/asc_next_180.py`（localize / attach-build / status）
 
 > 当前状态：版本 `1.1.0`（构建 `1.1.0 (7)`，2026-09-15）与 `1.0`（构建 `1.0.0 (5)`）均 READY_FOR_SALE；中国区在售。2026-09-03 已创建供应范围并仅启用中国大陆（`CHN`）；App Store Connect 回读为 `AVAILABLE`，中国区公开商店查询已返回 Quite Note，价格为免费。其余 174 个地区保持关闭，新增地区不会自动开放。
 
