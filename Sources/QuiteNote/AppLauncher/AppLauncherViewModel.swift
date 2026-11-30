@@ -238,10 +238,18 @@ final class AppLauncherViewModel: ObservableObject {
     nonisolated static func appInsertionIndex(in results: [LauncherItem]) -> Int {
         for (index, item) in results.enumerated() {
             switch item {
-            case .symbol, .command, .text, .file:
+            case .symbol, .text:
                 return index
-            case .web, .scope, .quit, .app:
+#if !APP_STORE
+            case .command, .file:
+                return index
+#endif
+            case .web, .app:
                 continue
+#if !APP_STORE
+            case .scope, .quit:
+                continue
+#endif
             }
         }
         return results.count
