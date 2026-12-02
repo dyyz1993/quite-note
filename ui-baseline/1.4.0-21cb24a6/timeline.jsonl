@@ -1,0 +1,18 @@
+{"timestamp": "2026-12-02T16:37:47Z", "event": "metadata_resolved", "mode": "full", "suites": ["launch", "flash-notes", "clipboard", "launcher", "settings", "devcore", "screenshot-toolbar", "cleanup"]}
+{"timestamp": "2026-12-02T16:37:51.231545Z", "event": "suite.start", "name": "launch"}
+{"timestamp": "2026-12-02T16:37:55.838792Z", "event": "suite.end", "name": "launch"}
+{"timestamp": "2026-12-02T16:37:55.839002Z", "event": "suite.start", "name": "flash-notes"}
+{"timestamp": "2026-12-02T16:37:56.544869Z", "event": "suite.end", "name": "flash-notes"}
+{"timestamp": "2026-12-02T16:37:56.545106Z", "event": "suite.start", "name": "clipboard"}
+{"timestamp": "2026-12-02T16:37:58.459540Z", "event": "suite.end", "name": "clipboard"}
+{"timestamp": "2026-12-02T16:37:58.459722Z", "event": "suite.start", "name": "launcher"}
+{"timestamp": "2026-12-02T16:38:01.772882Z", "event": "suite.end", "name": "launcher"}
+{"timestamp": "2026-12-02T16:38:01.773227Z", "event": "suite.start", "name": "settings"}
+{"timestamp": "2026-12-02T16:38:10.352234Z", "event": "suite.end", "name": "settings"}
+{"timestamp": "2026-12-02T16:38:10.353290Z", "event": "suite.start", "name": "devcore"}
+{"timestamp": "2026-12-02T16:38:11.022644Z", "event": "suite.end", "name": "devcore"}
+{"timestamp": "2026-12-02T16:38:11.023089Z", "event": "suite.start", "name": "screenshot-toolbar"}
+{"timestamp": "2026-12-02T16:38:49.084996Z", "event": "suite.end", "name": "screenshot-toolbar"}
+{"timestamp": "2026-12-02T16:38:49.085434Z", "event": "suite.start", "name": "cleanup"}
+{"timestamp": "2026-12-02T16:38:49.927688Z", "event": "suite.end", "name": "cleanup"}
+{"timestamp": "2026-12-02T16:38:49.928367Z", "event": "video.stop", "evidence": "recordings/ui-recording.mov"}
