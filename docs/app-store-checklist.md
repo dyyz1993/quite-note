@@ -5,12 +5,14 @@
 > [app-store-release.md](app-store-release.md)，商店文案素材见
 > [app-store-metadata-draft.md](app-store-metadata-draft.md)。
 
-**最近更新：2026-12-01（1.8.0 追平版构建已上传，等网页提审）**
+**最近更新：2026-12-03（1.8.0 已提审，等待 Apple 审核；过审后自动发布）**
 
-> 🚀 **2026-12-01 商店版本追平 1.8.0（DMG 渠道同版本号）**：构建 `1.8.0 (10)` 已上传 ASC 并处理 VALID（Delivery `1b68a3f3`），已关联到新建的 1.8.0 版本记录（`PREPARE_FOR_SUBMISSION`，zh-Hans What's New 已写）。**剩最后一步：ASC 网页 → 版本 1.8.0 → 提交以供审核（只能网页做）。**这次追平暴露并修掉三个只有商店构建才暴露的问题：① `appInsertionIndex` 的 switch 未加 `APP_STORE` 条件编译（11-19 起商店版就编不过）；② `UpdateManager` 缺 `import AppKit`；③ **Sparkle.framework 不能留在商店包里**——Package.swift 无条件链接它（SwiftPM 无法按配置排除依赖），它的嵌套可执行文件（Updater.app / Installer.xpc / Downloader.xpc）没有自己的 provisioning profile，ASC 按 90061/90334/90885 拒收。修法：`build-app.sh` 在 APP_STORE 模式把主二进制的 Sparkle LC_LOAD_DYLIB 改成 WEAK 并删除框架（商店代码路径从不触碰 Sparkle，运行时行为不变；dyld 实测可加载）。构建号注意：ASC 按 appId 全渠道历史最大值校验（1.1.0 用了 7，1.3.3(8) 本地构建没上传过不算），CFBundleVersion 要传纯数字。工具：`tools/asc_next_180.py`（localize / attach-build / status）
-> ⛔ **「提交审核」已实测为 API 硬性禁区（2026-12-01，别再试）**：`POST /v1/appStoreVersionSubmissions` 用两个 key（4NXJ8HL7K9 / R86ZK7YK3P，均为 App Manager 职能）都返回 403，错误原文 `The resource 'appStoreVersionSubmissions' does not allow 'CREATE'. Allowed operation is: DELETE`——**API 对提审端点只留了"撤回"权限**，Apple 的设计就是提交审核必须由人在网页确认。xcrun 的 altool / notarytool 也只覆盖"上传包"和"公证"，没有提审能力。其他一切（建版本记录、元数据、What's New、关联构建、撤回）API 都能做。
+> ✅ **2026-12-01 01:35 1.8.0 已提审**（审核提交 `e3f985a4-0570-4685-b9a0-4e00263f8f2b`，版本与提交项均 `READY_FOR_REVIEW`；2026-12-03 API 回读确认）。**过审后自动上架**：版本记录用 API 新建时 `releaseType` 默认是 `MANUAL`（过审后会卡在「等待开发者发布」），2026-12-03 已 PATCH 成 `AFTER_APPROVAL`（与 1.1.0 一致）——**以后用 API 建版本记录，建完顺手改 releaseType**。
 
-> 当前状态：版本 `1.1.0`（构建 `1.1.0 (7)`，2026-09-15）与 `1.0`（构建 `1.0.0 (5)`）均 READY_FOR_SALE；中国区在售。2026-09-03 已创建供应范围并仅启用中国大陆（`CHN`）；App Store Connect 回读为 `AVAILABLE`，中国区公开商店查询已返回 Quite Note，价格为免费。其余 174 个地区保持关闭，新增地区不会自动开放。
+> 🚀 **2026-12-01 商店版本追平 1.8.0（DMG 渠道同版本号）**：构建 `1.8.0 (10)` 已上传 ASC 并处理 VALID（Delivery `1b68a3f3`），已关联到新建的 1.8.0 版本记录（`PREPARE_FOR_SUBMISSION`，zh-Hans What's New 已写）。（提审这一步已于 2026-12-01 完成，见上。）这次追平暴露并修掉三个只有商店构建才暴露的问题：① `appInsertionIndex` 的 switch 未加 `APP_STORE` 条件编译（11-19 起商店版就编不过）；② `UpdateManager` 缺 `import AppKit`；③ **Sparkle.framework 不能留在商店包里**——Package.swift 无条件链接它（SwiftPM 无法按配置排除依赖），它的嵌套可执行文件（Updater.app / Installer.xpc / Downloader.xpc）没有自己的 provisioning profile，ASC 按 90061/90334/90885 拒收。修法：`build-app.sh` 在 APP_STORE 模式把主二进制的 Sparkle LC_LOAD_DYLIB 改成 WEAK 并删除框架（商店代码路径从不触碰 Sparkle，运行时行为不变；dyld 实测可加载）。构建号注意：ASC 按 appId 全渠道历史最大值校验（1.1.0 用了 7，1.3.3(8) 本地构建没上传过不算），CFBundleVersion 要传纯数字。工具：`tools/asc_next_180.py`（localize / attach-build / status）
+> ⛔ **「提交审核」已实测为 API 硬性禁区（2026-12-01，别再试）**：`POST /v1/appStoreVersionSubmissions` 用两个 key（4NXJ8HL7K9 / R86ZK7YK3P，均为 App Manager 职能）都返回 403，错误原文 `The resource 'appStoreVersionSubmissions' does not allow 'CREATE'. Allowed operation is: DELETE`——**API 对提审端点只留了"撤回"权限**，网页这一步可以自动化（2026-12-01 实测可行）：先用 System Events 的 AX 把窗口列出来找到带登录态的那个（Chrome AppleScript 列不到任务组窗口），按「窗口原点 + 视口坐标 + 浏览器 chrome 高度」换算成屏幕坐标，再用 Quartz `CGEventPost` 发系统级点击；xbrowser bridge 的 `mouse` 对后台 tab 会被 Chrome 静默丢弃，cliclick 在副屏上坐标有偏移，别用。xcrun 的 altool / notarytool 也只覆盖"上传包"和"公证"，没有提审能力。其他一切（建版本记录、元数据、What's New、关联构建、撤回）API 都能做。
+
+> 当前状态：`1.8.0`（构建 `1.8.0 (10)`）2026-12-01 已提审，等待 Apple 审核，过审后自动发布。此前版本 `1.1.0`（构建 `1.1.0 (7)`，2026-09-15）与 `1.0`（构建 `1.0.0 (5)`）均 READY_FOR_SALE；中国区在售。2026-09-03 已创建供应范围并仅启用中国大陆（`CHN`）；App Store Connect 回读为 `AVAILABLE`，中国区公开商店查询已返回 Quite Note，价格为免费。其余 174 个地区保持关闭，新增地区不会自动开放。
 
 > 🎉 **2026-09-15 1.1.0 当日过审上架（READY_FOR_SALE）**：早 5:08 上传构建 `1.1.0 (7)` → 中午 ASC 网页自动化提交审核（必填项"此版本的新增内容"补齐）→ 下午撤回审核补传 5 张新营销截图（豆包 AI 生成/PIL 合成，2560×1600，合计 8/10 张）→ 傍晚重新提交 → 晚间过审，中国区商店已展示 1.1.0。发布说明为中性文案（"优化了整体使用体验…"），下版本建议改具体。
 > 🔧 **同日 ASC API 工具固化为常驻脚本 `tools/asc-api.py`**（ES256 JWT 零依赖；`versions`/`shots`/`get` 三命令；凭据默认值内置，Issuer 完整值见桌面《5-CI-CD配置指南.md》——旧 `/tmp/asc/api.py` 已随重启丢失，勿再引用）。状态查询一条命令替代整个浏览器流程，本次过审结论即由 API 确认。
@@ -26,7 +28,7 @@
 ## 一句话状态
 
 打包 → 签名 → pkg → 上传 → Apple 处理 → 审核 → 地区供应全链路已打通；
-**Quite Note 1.1.0 已在中国大陆 App Store 免费上架（2026-09-15，当日提审当日过审）。**
+**Quite Note 1.1.0 已在中国大陆 App Store 免费上架（2026-09-15，当日提审当日过审）；1.8.0 已于 2026-12-01 提审，等待审核（过审自动发布）。**
 
 ## 已完成 ✅
 
@@ -49,6 +51,8 @@
 | **拒审修复构建 5 关联并重提** | ✅ | 2026-08-28：Apple 处理状态 `VALID`；原提交中 build 4 已精确替换为 build 5，审核项已恢复为 `READY_FOR_REVIEW`，原 Submission 已重新提交并回读为 `WAITING_FOR_REVIEW`。 |
 | **App Review 通过** | ✅ | 版本 1.0 / 构建 5 已获批，版本状态为可分发。 |
 | **中国大陆供应范围** | ✅ | 2026-09-03：通过 App Store Connect API v2 创建全部 175 个地区的供应记录，仅 `CHN` 设为可用；最终回读 `contentStatuses=[AVAILABLE]`，中国区公开查询返回免费版本 1.0。 |
+| **1.8.0 追平版构建上传** | ✅ | 2026-12-01，构建 `1.8.0 (10)`，Delivery `1b68a3f3-7d02-443b-a50b-332fbc3997b6`，Apple 处理 `VALID`，已关联版本记录 `7eb352b5-167e-46a4-be3d-be71a6b5a1d1` |
+| **1.8.0 提交审核** | ✅ | 2026-12-01 01:35，审核提交 `e3f985a4-0570-4685-b9a0-4e00263f8f2b`，状态 `READY_FOR_REVIEW`；`releaseType` 于 2026-12-03 由 `MANUAL` 改为 `AFTER_APPROVAL`（API 建记录的默认值是手动发布） |
 
 ## 首次上架完成情况
 
@@ -77,10 +81,10 @@
 
 | 渠道 | 身份 | 当前版本 | 说明 |
 |---|---|---|---|
-| 官网/GitHub DMG | Developer ID + 公证 | 1.3.x | `./build-release.sh <版本>` |
-| Mac App Store | Apple Distribution + 沙盒 | 1.0.0 | `./build-app-store.sh <版本> [--upload]` |
+| 官网/GitHub DMG | Developer ID + 公证 | 1.8.0 | `./build-release.sh <版本>` |
+| Mac App Store | Apple Distribution + 沙盒 | 1.8.0（审核中） | `./build-app-store.sh <版本> [--upload]` |
 
-两渠道互不升级、版本号独立演进是允许的；但为避免用户困惑，App Store 版后续可一次性追平到与 DMG 相同的功能版本号（提审前定夺即可，不阻塞首次上架）。
+2026-12-01 起两渠道版本号保持一致（1.8.0）。商店版后续发版：`./build-app-store.sh <版本> --upload` → 等 Apple 处理到 `VALID` → 用 `tools/asc-api.py` / `tools/asc_next_180.py` 同款步骤建版本记录（**建完把 `releaseType` 改成 `AFTER_APPROVAL`**）、写 What's New、关联构建 → 网页「添加以供审核」+「提交」（可按上面 12-01 的方法自动点）。
 
 ## 常用命令
 
