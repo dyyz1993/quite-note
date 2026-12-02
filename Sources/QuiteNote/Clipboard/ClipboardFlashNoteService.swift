@@ -79,6 +79,54 @@ final class ClipboardFlashNoteService {
         return record.id
     }
 
+    /// 历史里同一张图的条目（同类型 + 同内容哈希，取列表里最靠前的一条）。纯函数，便于测试。
+    nonisolated static func imageEntry(matchingContentHash hash: String, in entries: [ClipboardEntry]) -> ClipboardEntry? {
+        entries.first { $0.type == .image && $0.contentHash == hash }
+    }
+
+    /// 悬停浮球按 ⌘V 时剪贴板里是图片：按内容哈希在剪贴板历史里找回复制时那条
+    /// （原图已落盘、OCR 已排队），再走和「⌘S 加入闪记」完全相同的路径；
+    /// 已经加过闪记的直接返回原记录，不重复建。
+    /// 历史里没有（复制时被跳过，或已被保留策略清掉）才现做一条历史条目再提升。
+    /// - Parameters:
+    ///   - image: 主线程从剪贴板读出的图
+    ///   - payload: 后台算好的 PNG 数据 + 哈希（与自动捕获同口径）
+    ///   - sourceApp: 写剪贴板的应用（只在历史里找不到、需要新建条目时用）
+    /// - Returns: 正式记录 id；nil = 失败（编码失败或超过大小上限）
+    func saveClipboardImage(
+        image: NSImage,
+        payload: ClipboardImagePayload.Payload?,
+        sourceApp: String?
+    ) -> UUID? {
+        guard let payload, payload.png.count <= ClipboardMonitor.maxImageBytes else { return nil }
+
+        let history = ClipboardHistoryStore.shared
+        history.loadIfNeeded()
+        if let existing = Self.imageEntry(matchingContentHash: payload.hash, in: history.entries) {
+            return save(existing)
+        }
+
+        // 历史里没有：按自动捕获的同一套方式现做一条（缩略图、OCR 队列都会跟上）
+        var virtualPath: String?
+        do {
+            let stored = try FileCoordinator.shared.storeImage(image, type: .clipboard)
+            virtualPath = FileCoordinator.shared.convertToVirtualPath(from: stored)
+            _ = ThumbnailGenerator.shared.getThumbnailURL(for: stored)
+        } catch {
+            DiagnosticCenter.error("Clipboard", "⌘V 存图片：原图落盘失败 \(error.localizedDescription)")
+        }
+        let entry = ClipboardEntry(
+            type: .image,
+            plainText: nil,
+            sourceApp: sourceApp,
+            contentHash: payload.hash,
+            assetPath: virtualPath,
+            ocrStatus: PreferencesManager.shared.clipboardEnableOCR ? .waiting : .disabled,
+            byteSize: Int64(payload.png.count)
+        )
+        return save(history.insertOrUpdate(entry))
+    }
+
     /// 取消关联（不删正式记录，PRD 11）
     func unlink(entryID: UUID) {
         ClipboardHistoryStore.shared.linkRecord(entryID: entryID, recordID: nil)
