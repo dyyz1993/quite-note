@@ -299,7 +299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let sourceApp = ClipboardService.pasteboardSourceAppName(pasteboard)
-        let store = recordStore
+        // recordStore 是隐式解包可选：直接赋值会退化成可选，后台闭包里要的是解好的实例
+        guard let store = recordStore else { return }
 
         DispatchQueue.global(qos: .userInitiated).async {
             let payload = ClipboardImagePayload.payload(for: image)
