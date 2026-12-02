@@ -75,4 +75,31 @@ final class ClipboardService {
         let data = Data(text.utf8)
         return data.reduce(into: "") { $0 += String(format: "%02x", $1) }
     }
+
+    /// 悬停浮球按 ⌘V 时剪贴板里是什么（只看类型和有无文本，不读位图，便于测试）
+    enum GlobalPastePayload: Equatable {
+        case text(String)
+        /// 没有文本，但有位图——「复制图片」的常见形态
+        case image
+        case none
+    }
+
+    static func globalPastePayload(on pasteboard: NSPasteboard) -> GlobalPastePayload {
+        if let text = pasteboard.string(forType: .string),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .text(text)
+        }
+        if (pasteboard.types ?? []).contains(where: { ClipboardMonitor.imageTypes.contains($0) }) {
+            return .image
+        }
+        return .none
+    }
+
+    /// 往剪贴板里写内容的应用名（org.nspasteboard.source 约定）。
+    /// 悬停浮球时前台应用往往是 Quite Note 自己，不能用前台应用当来源。
+    static func pasteboardSourceAppName(_ pasteboard: NSPasteboard) -> String? {
+        let sourceType = NSPasteboard.PasteboardType("org.nspasteboard.source")
+        guard let bundleID = pasteboard.string(forType: sourceType) else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName
+    }
 }

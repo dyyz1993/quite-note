@@ -191,15 +191,13 @@ final class ClipboardMonitor {
         guard let image = readImageFromPasteboard() else { return }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let tiff = image.tiffRepresentation,
-                  let rep = NSBitmapImageRep(data: tiff),
-                  let png = rep.representation(using: .png, properties: [:]) else { return }
+            guard let png = ClipboardImagePayload.pngData(for: image) else { return }
             guard png.count <= Self.maxImageBytes else {
                 DiagnosticCenter.warning("Clipboard", "图片过大（\(png.count / 1024 / 1024)MB），跳过捕获")
                 return
             }
 
-            let hash = ClipboardContentHasher.hash(png.baseEncodedString)
+            let hash = ClipboardImagePayload.contentHash(pngData: png)
             // 落盘原图（FileCoordinator 独立子目录）+ 预生成缩略图
             var virtualPath: String?
             if let stored = try? FileCoordinator.shared.storeImage(image, type: .clipboard) {
@@ -228,7 +226,13 @@ final class ClipboardMonitor {
     // MARK: - 读取辅助
 
     private func readImageFromPasteboard() -> NSImage? {
-        for type in Self.imageTypes {
+        Self.image(from: pasteboard)
+    }
+
+    /// 按固定顺序（PNG → TIFF → JPEG）取第一份读得出来的位图。
+    /// 「悬停浮球按 ⌘V 存图片」也走这里：读法必须和自动捕获一致，两边的哈希才对得上。
+    static func image(from pasteboard: NSPasteboard) -> NSImage? {
+        for type in imageTypes {
             if let data = pasteboard.data(forType: type) {
                 if let image = NSImage(data: data) { return image }
             }
@@ -243,11 +247,37 @@ final class ClipboardMonitor {
         return nil
     }
 
-    private static let imageTypes: [NSPasteboard.PasteboardType] = [.png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier)]
+    static let imageTypes: [NSPasteboard.PasteboardType] = [.png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier)]
 
     static func isExcluded(bundleID: String) -> Bool {
         let list = PreferencesManager.shared.clipboardExcludedBundleIDs
         return list.contains { bundleID == $0 || bundleID.hasPrefix("\($0).") }
+    }
+}
+
+/// 剪贴板图片 → PNG 数据 → 内容哈希。
+/// 剪贴板历史的自动捕获和「悬停浮球按 ⌘V 存图片」共用这一套编码：
+/// 两边算出的哈希必须一致，才可能按哈希在历史里找回复制时那条。
+enum ClipboardImagePayload {
+    struct Payload: Equatable {
+        let png: Data
+        let hash: String
+    }
+
+    static func pngData(for image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// 与自动捕获同口径：PNG 字节的十六进制串再过 ClipboardContentHasher
+    static func contentHash(pngData: Data) -> String {
+        ClipboardContentHasher.hash(pngData.baseEncodedString)
+    }
+
+    static func payload(for image: NSImage) -> Payload? {
+        guard let png = pngData(for: image) else { return nil }
+        return Payload(png: png, hash: contentHash(pngData: png))
     }
 }
 

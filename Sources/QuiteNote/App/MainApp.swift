@@ -260,10 +260,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         
         // 获取剪贴板内容
         let pasteboard = NSPasteboard.general
-        guard let text = pasteboard.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        switch ClipboardService.globalPastePayload(on: pasteboard) {
+        case .text(let text):
+            savePastedText(text)
+        case .image:
+            savePastedImage(from: pasteboard)
+        case .none:
+            // 典型场景是在别的 App 里粘贴文件：不弹面板，只在面板本来就露着时给个提示，
+            // 免得用户以为对着浮球按了 ⌘V 没生效
+            recordStore.postLightHint("剪贴板里没有可保存的文本或图片")
             return
         }
         
+        // 显示悬浮窗（如果当前未显示）
+        DispatchQueue.main.async { [weak self] in
+            // 如果已经在展开模式，不需要重新调用 ensureVisibleOnLaunch(forceCenter: true)
+            // 只需要确保窗口可见即可
+            self?.floatingPanelController?.showWithoutCentering()
+        }
+    }
+
+    /// 悬停浮球按 ⌘V：文本 / 链接 → 正式记录
+    private func savePastedText(_ text: String) {
         // 创建新记录
         let (sourceApp, sourceUrl) = ClipboardService.getSourceInfo()
         let hash = ClipboardService.sha1(text)
@@ -271,12 +289,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recordType: RecordType = ClipboardService.isPureURL(trimmedText) ? .url : .text
         recordStore.addRecord(content: text, hash: hash, sourceApp: sourceApp, sourceUrl: sourceUrl, type: recordType)
-        
-        // 显示悬浮窗（如果当前未显示）
-        DispatchQueue.main.async { [weak self] in
-            // 如果已经在展开模式，不需要重新调用 ensureVisibleOnLaunch(forceCenter: true)
-            // 只需要确保窗口可见即可
-            self?.floatingPanelController?.showWithoutCentering()
+    }
+
+    /// 悬停浮球按 ⌘V：图片 → 图片闪记（与剪贴板历史里的「⌘S 加入闪记」同一条路）。
+    /// 读剪贴板必须在主线程；PNG 编码 + 哈希是重活，放后台，回到主线程再写记录。
+    private func savePastedImage(from pasteboard: NSPasteboard) {
+        guard let image = ClipboardMonitor.image(from: pasteboard) else {
+            recordStore.postLightHint("图片读取失败")
+            return
+        }
+        let sourceApp = ClipboardService.pasteboardSourceAppName(pasteboard)
+        // recordStore 是隐式解包可选：直接赋值会退化成可选，后台闭包里要的是解好的实例
+        guard let store = recordStore else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let payload = ClipboardImagePayload.payload(for: image)
+            Task { @MainActor in
+                let history = ClipboardHistoryStore.shared
+                let known = payload.flatMap {
+                    ClipboardFlashNoteService.imageEntry(matchingContentHash: $0.hash, in: history.entries)
+                }
+                if ClipboardFlashNoteService.shared.saveClipboardImage(image: image, payload: payload, sourceApp: sourceApp) != nil {
+                    store.postLightHint(known?.savedRecordID == nil ? "图片已加入闪记" : "这张图已经在闪记里")
+                } else {
+                    store.postLightHint("图片过大，没能保存")
+                }
+            }
         }
     }
     
