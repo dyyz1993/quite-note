@@ -9,12 +9,18 @@ private final class MockSoundPlayer: SoundPlaying {
     var volume: Float = 1.0
     private(set) var playCount = 0
     private(set) var stopCount = 0
+    private(set) var prepareCount = 0
     /// 每次真正播放时写到 player.volume 上的值
     private(set) var playedVolumes: [Float] = []
     /// 记录调用顺序（校验先 stop 再 play）
     private(set) var events: [String] = []
 
     init(name: String) { self.name = name }
+
+    func prepare() {
+        prepareCount += 1
+        events.append("prepare")
+    }
 
     func stop() {
         stopCount += 1
@@ -38,6 +44,10 @@ final class SoundEffectTests: XCTestCase {
     private var loadedPlayers: [String: MockSoundPlayer] = [:]
     private var loadCallCounts: [String: Int] = [:]
     private var unavailableNames: Set<String> = []
+    /// 默认同步派发（断言不用等队列）；单个用例可以换成「只记录不执行」看派发本身
+    private var dispatched: [() -> Void] = []
+    private var dispatchMode: DispatchMode = .sync
+    private enum DispatchMode { case sync, record }
     private var manager: SoundEffectManager!
 
     override func setUp() {
@@ -53,6 +63,8 @@ final class SoundEffectTests: XCTestCase {
         loadedPlayers = [:]
         loadCallCounts = [:]
         unavailableNames = []
+        dispatched = []
+        dispatchMode = .sync
 
         manager = SoundEffectManager(
             loader: { [weak self] name in
@@ -63,7 +75,14 @@ final class SoundEffectTests: XCTestCase {
                 self.loadedPlayers[name] = player
                 return player
             },
-            clock: { [weak self] in self?.now ?? 0 }
+            clock: { [weak self] in self?.now ?? 0 },
+            prewarm: false,
+            dispatch: { [weak self] block in
+                switch self?.dispatchMode ?? .sync {
+                case .sync: block()
+                case .record: self?.dispatched.append(block)
+                }
+            }
         )
         manager.isRecordingActive = { false }
     }
@@ -299,5 +318,45 @@ final class SoundEffectTests: XCTestCase {
         XCTAssertEqual(SoundEffectManager.decide(q), .skip(.throttled))
 
         XCTAssertEqual(SoundEffectManager.decide(base), .play(volume: 0.3))
+    }
+
+    // MARK: - 发声不占主线程（2026-12-03 测试机实锤：第一次 play 在主线程初始化 CoreAudio 卡了 ≥ 2 秒）
+
+    func testPlaybackIsDispatchedNotInline() {
+        dispatchMode = .record
+        manager.play(.save)
+        // 决策做完了，但播放器还没被碰——发声是派到后台的
+        XCTAssertEqual(loadedPlayers["Glass"]?.events, [])
+        XCTAssertEqual(dispatched.count, 1)
+        dispatched.forEach { $0() }
+        XCTAssertEqual(loadedPlayers["Glass"]?.events, ["stop", "play"])
+    }
+
+    func testThrottleCountsAtDispatchTimeEvenWhilePlaybackQueueIsBusy() {
+        dispatchMode = .record
+        manager.play(.save)
+        now += 0.05
+        manager.play(.save)   // 后台还没出声，连点也只派发一次
+        XCTAssertEqual(dispatched.count, 1)
+    }
+
+    func testPrewarmPreparesEveryMappedSoundOnThePlaybackQueue() {
+        var prepared: [MockSoundPlayer] = []
+        let prewarming = SoundEffectManager(
+            loader: { name in
+                let player = MockSoundPlayer(name: name)
+                prepared.append(player)
+                return player
+            },
+            clock: { 0 },
+            prewarm: true,
+            dispatch: { [weak self] block in self?.dispatched.append(block) }
+        )
+        XCTAssertNotNil(prewarming)
+        XCTAssertEqual(dispatched.count, 1, "预热是一段后台工作，不在 init 里同步做")
+        XCTAssertTrue(prepared.allSatisfy { $0.prepareCount == 0 })
+        dispatched.forEach { $0() }
+        XCTAssertEqual(Set(prepared.map(\.name)), Set(SoundEffectManager.mappings.values.map(\.sound)))
+        XCTAssertTrue(prepared.allSatisfy { $0.prepareCount == 1 && $0.playCount == 0 }, "只建队列，不发声")
     }
 }

@@ -1,42 +1,56 @@
 import AppKit
+import AVFoundation
 
 /// 跑在 XCTest 进程里时不真发声：`swift test` 跑在开发机 / 测试机上，不该突然响
 private let soundSilencedForTestRunner = NSClassFromString("XCTestCase") != nil
 
-/// 音效播放器的最小抽象（包一层 NSSound；单测用假对象）
+/// 音效播放器的最小抽象（包一层 AVAudioPlayer；单测用假对象）
 protocol SoundPlaying: AnyObject {
-    /// 按系统音效名（`/System/Library/Sounds` 下的文件名，不带扩展名）载入；找不到返回 nil
+    /// 按系统音效名（`/System/Library/Sounds/<name>.aiff`）载入；找不到返回 nil
     static func load(name: String) -> Self?
     /// 音量 0...1
     var volume: Float { get set }
+    /// 预热：把音频队列建好（进程里第一次会初始化 CoreAudio，可能卡好几秒），不发声
+    func prepare()
     func stop()
     func play()
 }
 
-/// macOS 系统音效播放器
+/// macOS 系统音效播放器。所有方法只在 `SoundEffectManager.playbackQueue` 上被调用。
+///
+/// 不用 `NSSound`：它底下就是 AVAudioPlayer，而且第一次 `play()` 会在调用线程上同步初始化 CoreAudio
+/// （2026-12-03 测试机 hang-sample 实锤：`-[NSSound play]` → `AudioQueueNewOutput` → `HALSystem::InitializeDevices`
+/// → `AudioDriverPlugInOpen` → `IOServiceOpen`，主线程卡了 ≥ 2 秒）。
 final class SystemSoundPlayer: SoundPlaying {
-    private let sound: NSSound
+    private let player: AVAudioPlayer
 
-    private init(sound: NSSound) {
-        self.sound = sound
+    private init(player: AVAudioPlayer) {
+        self.player = player
     }
 
     static func load(name: String) -> SystemSoundPlayer? {
-        NSSound(named: NSSound.Name(name)).map { SystemSoundPlayer(sound: $0) }
+        let url = URL(fileURLWithPath: "/System/Library/Sounds/\(name).aiff")
+        guard FileManager.default.fileExists(atPath: url.path),
+              let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
+        return SystemSoundPlayer(player: player)
     }
 
     var volume: Float {
-        get { sound.volume }
-        set { sound.volume = newValue }
+        get { player.volume }
+        set { player.volume = newValue }
+    }
+
+    func prepare() {
+        player.prepareToPlay()
     }
 
     func stop() {
-        sound.stop()
+        player.stop()
     }
 
     func play() {
         guard !soundSilencedForTestRunner else { return }
-        sound.play()
+        player.play()
     }
 }
 
@@ -45,6 +59,10 @@ final class SystemSoundPlayer: SoundPlaying {
 /// 全部用 macOS 系统音效，不打包资源。用法：`SoundEffectManager.shared.play(.capture)`（主线程）。
 /// 播不播由纯函数 `decide` 决定，顺序固定：
 /// 总开关 → 「复制时响」→ 录屏静音 → 下一次捕获抑制 → 同效果 120ms 节流 → 音量（全局 × 效果系数）。
+///
+/// 决策在主线程，**发声在后台串行队列**：进程里第一次出声要初始化 CoreAudio，慢的机器上要好几秒
+/// （2026-12-03 测试机实锤卡主线程 ≥ 2 秒，冒烟「点复制后截图遮罩没有收起」）。启动时就在这条队列上
+/// 把全部音效预热一遍，用户第一次触发时通常已经就绪。
 @MainActor
 final class SoundEffectManager {
     static let shared = SoundEffectManager()
@@ -149,10 +167,15 @@ final class SoundEffectManager {
     /// 录制 / 暂停 / 收尾），单测注入常值。
     var isRecordingActive: @MainActor () -> Bool = { V2RecordingController.shared.isRunning }
 
+    /// 发声队列：播放器的 prepare / stop / play 只在这条串行队列上跑，主线程永远不等 CoreAudio
+    nonisolated static let playbackQueue = DispatchQueue(label: "com.quitenote.sound.playback", qos: .userInitiated)
+
     /// 按系统音效名取播放器（默认系统音效；单测注入假对象）
     private let loader: (String) -> SoundPlaying?
     /// 单调时钟（单测注入固定时间，节流 / 抑制过期的用例不用真等）
     private let clock: () -> TimeInterval
+    /// 把一段「真正发声」的工作派到后台（单测注入同步执行 / 只记录不执行）
+    private let dispatch: (@escaping () -> Void) -> Void
 
     /// 已载入的播放器，按音效名缓存（多个效果共用同一个音时也只载一次）
     private var players: [String: SoundPlaying] = [:]
@@ -166,10 +189,19 @@ final class SoundEffectManager {
 
     init(
         loader: @escaping (String) -> SoundPlaying? = SystemSoundPlayer.load(name:),
-        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        prewarm: Bool = true,
+        dispatch: @escaping (@escaping () -> Void) -> Void = { SoundEffectManager.playbackQueue.async(execute: $0) }
     ) {
         self.loader = loader
         self.clock = clock
+        self.dispatch = dispatch
+        // 预热：把全部用到的音效载入并在后台建好音频队列（进程里第一次 = 初始化 CoreAudio）。放在 init 里
+        // 而不是等第一次 play：那时用户正等着看结果，卡 1~2 秒就是一次卡顿
+        if prewarm {
+            let players = Effect.allCases.compactMap { player(for: $0) }
+            dispatch { players.forEach { $0.prepare() } }
+        }
         // ⌘C 捕获音：监听历史库的「新条目入列」通知，不碰 ClipboardMonitor 的轮询热路径
         clipboardObserver = QuiteNoteNotification.observe(.clipboardEntryAdded, observer: self) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -217,11 +249,14 @@ final class SoundEffectManager {
 
         guard case .play(let volume) = decision else { return }
         guard let player = player(for: effect) else { return }
-        // 上一次还没播完时 NSSound.play() 不会从头重放，先停再播
-        player.stop()
-        player.volume = Float(volume)
-        player.play()
+        // 节流按「派发时刻」记：后台队列即使还在等 CoreAudio，连点也不会攒出一串音
         lastPlayedAt[effect] = timestamp
+        dispatch {
+            // 上一次还没播完时 play() 不会从头重放，先停再播
+            player.stop()
+            player.volume = Float(volume)
+            player.play()
+        }
     }
 
     /// 取播放器（按音效名缓存）。找不到就静默跳过：同名只告警一次，不刷日志。

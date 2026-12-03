@@ -154,13 +154,6 @@ extension Color {
     static let themeOverlayIconMuted = Color.white.opacity(0.5)
     /// Overlay 分隔线色（工具栏竖线/横线）
     static let themeOverlayDivider = Color.white.opacity(0.2)
-    /// 快门白闪：截图「复制」成功时选区上闪一下的纯白（相机的闪光没有"深色主题"版）
-    static let themeShutterFlash = Color.white
-    /// 快门胶囊（「已复制」小胶囊）的文字与图标色：短促提示，要比工具条图标的 themeOverlayIconMuted 更实才读得清。
-    /// 胶囊底色直接用工具条那对玻璃底（themeOverlayGlassOuter 叠 themeOverlayGlassInner）
-    static let themeShutterCapsuleText = Color.white
-    /// 快门胶囊描边
-    static let themeShutterCapsuleBorder = Color.white.opacity(0.2)
 
     // MARK: - Status Indicators
 
