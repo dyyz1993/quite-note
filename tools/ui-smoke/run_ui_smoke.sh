@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-SUITE_VERSION="1.4.0"
+SUITE_VERSION="1.5.0"
 DEFAULT_BASELINE="v1.3.0"
 MODE="full"
 REF=""
@@ -92,6 +92,17 @@ fi
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
+# 测试机有人在用就不跑（CI 和手工都走这一道；判据见 check_host_idle.py 头注释）。写在脚本里而不只是
+# workflow 的一步：2026-12-03 把微信聊天窗口拍进证据的正是手工跑的那次。拿不到键鼠空闲时间 /
+# 枚举不了窗口（--ui-python 没给带 PyObjC 的解释器）一律按占用处理。刚跑过一轮冒烟时键鼠空闲不足
+# 2 分钟也会被拦，等一会儿再跑即可
+if [[ "$DRY_RUN" != true ]]; then
+  if ! "$UI_PYTHON" "$ROOT/tools/ui-smoke/check_host_idle.py" 2>&1; then
+    echo "BLOCKED: 测试机正被占用，冒烟不运行（不截屏、不合成输入）；刚跑过一轮的话等 2 分钟再试" >&2
+    exit 3
+  fi
+fi
+
 GIT_REF="${REF:-HEAD}"
 if ! GIT_COMMIT="$(git rev-parse --verify "${GIT_REF}^{commit}")"; then
   echo "Invalid git ref: $GIT_REF" >&2
@@ -138,29 +149,31 @@ APP_PATH="$WORKTREE/Quite Note Dev.app"
 mkdir -p "$RUN_DIR/screenshots" "$STORAGE_ROOT"
 mkdir -p "$RUN_DIR/recordings"
 
+# 全量用例及执行顺序（computer_use_smoke.py 的 suite_map 按这个顺序执行）
+ALL_SUITES=(launch flash-notes clipboard launcher settings devcore screenshot-toolbar cleanup)
+
 select_suites() {
   local since="$1" mode="$2"
-  python3 - "$since" "$mode" <<'PY'
+  # ALL_SUITES 展开成逗号分隔串传进去：argv 里不能塞空格分隔的用例名再自己拆（用例名本身带连字符，没有歧义，但保持显式）
+  python3 - "$since" "$mode" "$ROOT/tools/ui-smoke/operations.json" "$(IFS=,; echo "${ALL_SUITES[*]}")" <<'PY'
 import json, subprocess, sys
-since, mode = sys.argv[1:]
+since, mode, operations_json, all_suites = sys.argv[1:]
+ALL = all_suites.split(",")
 if mode in ("full", "release"):
-    print(json.dumps(["launch", "flash-notes", "clipboard", "launcher", "settings", "devcore", "screenshot-toolbar", "cleanup"]))
+    print(json.dumps(ALL))
     raise SystemExit
 if not since:
-    print(json.dumps(["launch", "flash-notes", "clipboard", "launcher", "settings", "devcore", "screenshot-toolbar", "cleanup"]))
+    print(json.dumps(ALL))
     raise SystemExit
 try:
     changed = subprocess.check_output(["git", "diff", "--name-only", f"{since}..HEAD"], text=True).splitlines()
 except subprocess.CalledProcessError:
-    print(json.dumps(["launch", "flash-notes", "clipboard", "launcher", "settings", "devcore", "screenshot-toolbar", "cleanup"]))
+    print(json.dumps(ALL))
     raise SystemExit
-mapping = {
-    "clipboard": {"Sources/QuiteNote/Clipboard/", "Sources/QuiteNoteSharedStorage/", "Sources/QuiteNoteCoreService/"},
-    "flash-notes": {"Sources/QuiteNote/Records/", "Sources/QuiteNote/Search/", "Sources/QuiteNote/UI/FloatingPanel/"},
-    "launcher": {"Sources/QuiteNote/AppLauncher/"},
-    "settings": {"Sources/QuiteNote/UI/SettingsTabs/", "Sources/QuiteNote/Preferences/"},
-    "screenshot-toolbar": {"Sources/QuiteNote/UI/ScreenshotV2/"},
-}
+# 「改了哪个目录 → 跑哪个用例」的映射只有一份：operations.json 的 suite_info.<用例>.area
+# （画廊页的「本轮改动重点」也按它算）
+mapping = {suite: set(info.get("area", [])) for suite, info in json.load(open(operations_json, encoding="utf-8"))["suite_info"].items()}
+mapping = {suite: areas for suite, areas in mapping.items() if areas}
 suites = {"launch", "cleanup"}
 for path in changed:
     if path in {"Package.swift", "build-app.sh"}:
