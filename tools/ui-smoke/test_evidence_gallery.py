@@ -98,10 +98,17 @@ class FocusSuitesTests(unittest.TestCase):
         self.assertEqual(gallery.summarize_paths(["CHANGELOG.md", "tools/ui-smoke/a.py", "tools/ui-smoke/b.py", "docs/x.md"]),
                          ["tools/ui-smoke/（2）", "CHANGELOG.md", "docs/（1）"])
 
-    def test_build_script_change_marks_every_suite_with_an_area(self):
-        focus, other = gallery.focus_suites(["build-app.sh"], SUITE_INFO)
-        self.assertEqual(focus, ["clipboard", "launcher", "screenshot-toolbar"])
-        self.assertEqual(other, [])
+    def test_build_script_change_is_not_a_focus_but_is_called_out(self):
+        # run_ui_smoke.sh 把 build-app.sh 当全量；画廊里全是重点等于没有重点（2026-12-03 实锤 12 个重点徽章）
+        focus, other = gallery.focus_suites(["build-app.sh", "tools/x.py"], SUITE_INFO)
+        self.assertEqual((focus, other), ([], ["build-app.sh", "tools/x.py"]))
+        self.assertTrue(gallery.touches_build(["build-app.sh"]))
+        self.assertFalse(gallery.touches_build(["Sources/QuiteNote/Clipboard/a.swift"]))
+        self.assertFalse(gallery.touches_build(None))
+        page = gallery.render_html("t", {"run_id": "r"}, [(result("devcore"), [])], {}, "", "", SUITE_INFO, ["build-app.sh"])
+        self.assertIn("改了 Package.swift / build-app.sh，本轮全量回归", page)
+        self.assertIn("<details open><summary>基础回归", page)
+        self.assertNotIn('badge focus', page)
 
     def test_no_change_means_no_focus(self):
         self.assertEqual(gallery.focus_suites([], SUITE_INFO), ([], []))

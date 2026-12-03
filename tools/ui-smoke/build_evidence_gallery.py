@@ -112,23 +112,27 @@ def collect_screenshots(results):
 def focus_suites(changed_files, suite_info):
     """改动文件 → 要重点看的用例。
 
-    返回 (重点用例列表, 非界面改动路径)。映射规则与 run_ui_smoke.sh 增量选套件一致：
-    改到 Package.swift / build-app.sh 等于全部带 area 的用例都受影响。
+    返回 (重点用例列表, 非界面改动路径)。映射规则与 run_ui_smoke.sh 增量选套件同一份（suite_info.area），
+    只有一点不同：run_ui_smoke.sh 把 Package.swift / build-app.sh 当「全量」，画廊不把它们算成重点——
+    全是重点等于没有重点（2026-12-03 改了 build-app.sh 三行 echo，页面上 12 个重点徽章）。
+    这类文件归到非界面改动里，由 touches_build() 另行提示「本轮全量回归」。
     """
     changed = [p for p in changed_files if p]
-    everything = any(p in EVERYTHING_FILES for p in changed)
     focus, other = [], []
     for path in changed:
-        if everything or any(path.startswith(prefix) for info in suite_info.values() for prefix in info.get("area", [])):
+        if any(path.startswith(prefix) for info in suite_info.values() for prefix in info.get("area", [])):
             continue
         other.append(path)
     for suite, info in suite_info.items():
         areas = info.get("area", [])
-        if not areas:
-            continue
-        if everything or any(path.startswith(tuple(areas)) for path in changed):
+        if areas and any(path.startswith(tuple(areas)) for path in changed):
             focus.append(suite)
     return focus, other
+
+
+def touches_build(changed_files):
+    """改了 Package.swift / build-app.sh：冒烟跑了全量，页面上要说一声。"""
+    return any(p in EVERYTHING_FILES for p in changed_files or [])
 
 
 def summarize_paths(paths):
@@ -229,6 +233,8 @@ def render_html(title, manifest, per_case, thumbs, run_url, artifact_url, suite_
     else:
         titles = [suite_info.get(s, {}).get("title") or s for s in focus]
         headline = f"重点看：{'、'.join(html.escape(t) for t in titles)}" if focus else "没有界面用例受影响，看下面的基础回归即可"
+        if touches_build(changed_files):
+            headline += "；改了 Package.swift / build-app.sh，本轮全量回归"
         parts.append(f"<p><b>本轮改动</b>（{len(changed_files)} 个文件）→ {headline}</p>")
         ui_paths = [p for p in changed_files if p not in set(other)]
         if ui_paths:
