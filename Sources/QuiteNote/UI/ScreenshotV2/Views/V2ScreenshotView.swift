@@ -343,8 +343,9 @@ struct V2ScreenshotView: View {
         addLog("Saved to clipboard! Closing...")
         
         // 快门音。写进剪贴板的图会作为新条目进剪贴板历史，先吞掉随之而来的捕获音，不该再「叮」一声。
-        // 发声在后台队列上，会话照旧立即关闭，不为动画多等（2026-12-03 第一版让会话多停 0.35s 给白闪和胶囊，
-        // 既拖慢了截图、又赶上 CoreAudio 初始化卡主线程，冒烟「点复制后遮罩没收起」实锤）
+        // 会话照旧立即关闭，不为动画多等（2026-12-03 第一版让会话多停 0.35s 给白闪和胶囊，拖慢了截图；
+        // 而且那时在主线程上用 NSSound 出声，App 带着麦克风权利第一次初始化音频会弹授权框并卡住，
+        // 冒烟「点复制后遮罩没收起」实锤，见 SoundEffectManager）
         SoundEffectManager.shared.suppressNextCapture()
         SoundEffectManager.shared.play(.shutter)
 
