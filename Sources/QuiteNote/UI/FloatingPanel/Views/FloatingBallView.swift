@@ -19,7 +19,7 @@ struct FloatingBallView: View {
     /// ⌘C 捕获涟漪（常驻图层，静止时透明；两个状态都只动 scale / opacity，不加 transition）：
     /// rippleVisible = 环的起始不透明度（出现时无动画置真，下一拍动画淡出）
     @State private var rippleVisible = false
-    /// rippleExpanded = 环向外扩到 1.6 倍（动画期间置真，结束后无动画缩回）
+    /// rippleExpanded = 环向外扩到 1.4 倍（动画期间置真，结束后无动画缩回）
     @State private var rippleExpanded = false
     /// 涟漪代次：连续捕获时只让最后一片涟漪负责收尾，旧的延迟回调不再碰状态
     @State private var rippleGeneration = 0
@@ -28,11 +28,12 @@ struct FloatingBallView: View {
 
     var body: some View {
         ZStack {
-            // 捕获涟漪：⌘C 复制被记进剪贴板历史时，从球身向外扩一圈（56 → 1.6 倍）
+            // 捕获涟漪：⌘C 复制被记进剪贴板历史时，从球身向外扩一圈（56 → 1.4 倍 = 78pt；
+            // 浮球窗口固定 80x80pt，再大就贴到窗口边缘被裁）
             Circle()
                 .stroke(Color.themeGreen400, lineWidth: 2)
                 .frame(width: 56, height: 56)
-                .scaleEffect(rippleExpanded ? 1.6 : 1.0)
+                .scaleEffect(rippleExpanded ? 1.4 : 1.0)
                 .opacity(rippleVisible ? 0.6 : 0)
                 .allowsHitTesting(false)
 
