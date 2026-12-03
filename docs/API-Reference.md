@@ -2194,11 +2194,11 @@ guard spacing.rawValue > 0 else {
 
 ## 许可证
 
-MIT License
+Apache License 2.0 + Commons Clause（源码公开，非 OSI 定义的开源协议）。
 
-Copyright (c) 2024 Claude AI
+Copyright 2026 xu yingzhou
 
-详情请查看 LICENSE 文件。
+个人和企业可以免费使用、修改和内部部署；不得把本项目或其衍生品作为商品出售或收费提供。详情请查看仓库根目录的 LICENSE 文件。
 
 ---
 

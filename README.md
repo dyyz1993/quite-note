@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/dyyz1993/quite-note)](https://github.com/dyyz1993/quite-note/releases)
 ![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange)
-[![License](https://img.shields.io/badge/license-MIT-green)](#-许可证)
+[![License](https://img.shields.io/badge/license-Apache%202.0%20%2B%20Commons%20Clause-blue)](#-许可证)
 
 > macOS 原生剪切板管理器：历史记录 · AI 内容提炼 · 专业截图 · 长图拼接 —— **100% 本地运行，数据不出你的电脑**
 
@@ -59,4 +59,10 @@ swift test         # 运行测试
 
 ## 📄 许可证
 
-MIT License
+本项目采用 **Apache License 2.0 + Commons Clause**。这是“源码公开”许可证，不是 OSI 定义的开源协议；完整条款见 [LICENSE](LICENSE)。
+
+- **允许**：个人和企业免费使用、修改、内部部署，以及非商业性地分发和做分支。
+- **不允许**：把本项目或其衍生品作为商品出售或收费提供，包括收费上架应用商店、销售激活码 / 授权码、提供收费的托管或相关支持服务。
+- **保留**：版权所有者本人不受上述限制，可以自行提供付费版本或另行授予商业授权。需要商业授权请联系作者。
+
+第三方组件（Sparkle、Lucide）沿用各自的许可证。
