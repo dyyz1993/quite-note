@@ -1,5 +1,5 @@
 {
- "suite_version": "1.4.0",
+ "suite_version": "1.5.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -357,5 +357,99 @@
   "AXRole + stable AXLabel",
   "window-relative coordinate with fresh window frame",
   "screenshot/model review only for failure diagnosis"
- ]
+ ],
+ "suite_info": {
+  "permissions.accessibility": {
+   "title": "权限",
+   "summary": "辅助功能权限就绪；之后开始录屏取证",
+   "area": [],
+   "basic": true
+  },
+  "launch": {
+   "title": "应用启动",
+   "summary": "Dev 变体进程在跑、隔离存储生效、520x640 主面板真的在屏上；状态栏菜单项「剪贴板历史」可被发现",
+   "area": [
+    "Sources/QuiteNote/App/"
+   ],
+   "basic": true,
+   "shots": {
+    "after": "启动后的主面板（状态栏菜单可能停在展开状态，后续用例容忍）"
+   }
+  },
+  "flash-notes": {
+   "title": "闪记面板",
+   "summary": "闪记视图下主面板 520x640 在屏",
+   "area": [
+    "Sources/QuiteNote/Records/",
+    "Sources/QuiteNote/Search/",
+    "Sources/QuiteNote/UI/FloatingPanel/"
+   ],
+   "basic": true
+  },
+  "clipboard": {
+   "title": "剪贴板面板",
+   "summary": "从状态栏菜单打开剪贴板历史；搜索 QNUI_SMOKE_CLIP → 至少 3 段命中文本、右侧详情可见",
+   "area": [
+    "Sources/QuiteNote/Clipboard/",
+    "Sources/QuiteNoteSharedStorage/",
+    "Sources/QuiteNoteCoreService/"
+   ],
+   "basic": true,
+   "shots": {
+    "after": "搜索后的剪贴板面板：左侧命中列表，右侧详情"
+   }
+  },
+  "launcher": {
+   "title": "应用启动器",
+   "summary": "打开启动器；搜索 quite → 结果里出现被测应用 Quite Note Dev（等扫描结束）",
+   "area": [
+    "Sources/QuiteNote/AppLauncher/"
+   ],
+   "basic": true,
+   "shots": {
+    "after": "搜索 quite 后的启动器：结果列表里是 Quite Note Dev（已停止扫描；此前这张截图拍到的都是「正在扫描应用目录…」）"
+   }
+  },
+  "settings": {
+   "title": "偏好设置",
+   "summary": "经状态栏菜单打开偏好设置：头部、Tab 栏在；切到剪贴板 Tab 以内容标记验证切换生效；关闭后消失",
+   "area": [
+    "Sources/QuiteNote/UI/SettingsTabs/",
+    "Sources/QuiteNote/UI/SettingsOverlayView.swift",
+    "Sources/QuiteNote/Preferences/"
+   ],
+   "basic": true,
+   "shots": {
+    "open": "刚打开、停在剪贴板 Tab 的偏好设置",
+    "after": "关闭设置后的主面板"
+   }
+  },
+  "devcore": {
+   "title": "存储隔离",
+   "summary": "DevCore 隔离存储可用（测试不碰生产数据）",
+   "area": [],
+   "basic": true
+  },
+  "screenshot-toolbar": {
+   "title": "截图标注工具栏",
+   "summary": "真鼠标拖出选区、换工具：选中高亮停在点击处（右缘选区允许 234pt 贴边让位）且主栏真的变宽；最后点「复制」结束会话",
+   "area": [
+    "Sources/QuiteNote/UI/ScreenshotV2/"
+   ],
+   "basic": true,
+   "shots": {
+    "stage1_default": "右缘选区 + 默认箭头工具；青框 = 选中高亮的检测框，红框 = 录制钮",
+    "stage2_widened": "换成文字工具后：主栏整体左移变宽（贴边让位，高亮 874→640），颜色 / 粗细二级栏展开",
+    "stage3_mid_default": "居中选区 + 默认箭头工具",
+    "stage4_mid_text": "居中选区换成文字工具：主栏左缘不动（高亮 370→370），二级栏向右展开",
+    "after": "点「复制」结束会话后的桌面"
+   }
+  },
+  "cleanup": {
+   "title": "收尾",
+   "summary": "测试结束后没有残留进程、桌面干净",
+   "area": [],
+   "basic": true
+  }
+ }
 }

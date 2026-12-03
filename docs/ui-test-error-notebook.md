@@ -340,3 +340,32 @@
   - 更新类 E2E 的本地源不需要签名也不会被提前拒——流程能完整走到下载，正好适合验证下载 UI；失败断言别盯着"签名"字样，实际报 extraction。
   - driver 侦测"下载结束"后必须继续轮询结果窗口（本driver：最长 25s、每 1.5s 一帧），确认 alert 处理完（AXPress 其按钮）再收尾，避免 launcher 的 SIGTERM 抢在取证前面。
 - Evidence: `~/.agents/projects/quite-note/e2e-update/`（README 有三轮时间线与清理清单；screenshots/2026-11-28-run3/ 有 baseline 无按钮 → 蓝色上箭头 → 圆环 20/45/70/95% → Update Error! alert → 关闭后回 idle 的全套裁片与整屏，及 driver/app/server 日志）
+
+## 2026-12-03 · 手工冒烟把测试机上的微信聊天窗口拍进了证据；占用闸门只放在 workflow 里拦不住手工跑
+
+- Version / Commit / Run: xyz-mac lab（`~/qn-lab`，产物 `QuiteNoteDev-125b51a6-universal.zip`）run `ui-20261203-03*` 三轮，当时测试机有人开着微信聊天
+- Symptom: 冒烟报告 PASS、截图里是别人的聊天窗口；整屏截图作为证据会上传到公开仓库。此前只把「有人在用就不跑」写成 `ui-smoke.yml` 的一步，手工在 lab 里跑 `run_ui_smoke.sh` 根本不经过它
+- Root cause: 闸门放错层——冒烟的入口是脚本不是 workflow。另外判断「有人在用」不能只看前台应用（人离开后前台停在微信是常态），要三路信号：IOHIDSystem 的 `HIDIdleTime`（最近 120 秒有键鼠输入）+ `CGWindowList` 层 0 的非基础设施窗口 + 前台应用（只作补充说明）
+- Fix / Prevention:
+  - `tools/ui-smoke/check_host_idle.py`（纯函数 `decide`，15 条单测、三组变异红跑）写进 `run_ui_smoke.sh` 开头，`--dry-run` 以外一律先过闸；拿不到键鼠空闲时间 / 枚举不了窗口按占用处理（退出 3 = BLOCKED）。workflow 里那一步保留（更早失败、`::error` 带重跑命令）
+  - 涉隐私的截图当场删（测试机 `~/qn-lab/tools/ui-smoke/runs/ui-*`、`/tmp/quitenote-ui-smoke/ui-*` 和本地 /tmp），没有上传
+  - 坑：冒烟自己的合成输入也会重置 `HIDIdleTime`，刚跑完一轮的 2 分钟内重跑会被自己拦——报错文案里写明「等 2 分钟」
+- Evidence: 闸门在 lab 真实流程里的输出 `测试机空闲：前台=访达 键鼠空闲=160s 屏幕上没有别的应用窗口`（run `ui-20261203-041441`，9/9）；红跑时 `{"free": false, …, "reasons": ["39 秒前还有键鼠输入"]}`
+
+## 2026-12-03 · 启动器「能搜索」第一版假绿：底栏「QuiteNote · 0 个应用」命中了「含 quite」，截图里还在转圈
+
+- Version / Commit / Run: suite 1.5.0 开发中，lab run `ui-20261203-035847-125b51a6`（PASS 但截图是「正在扫描应用目录…」）
+- Symptom: 断言写的是「面板里有文字含查询词」且排除搜索框，report 写 `search quite → 1 result text(s): QuiteNote · 0 个应用`，看截图才发现结果区是空的；接着改判据后又全部 FAIL：`panel nodes: (面板窗口不在 AX 树里…)`
+- Root cause:
+  1. 底栏统计 `QuiteNote · N 个应用` 也含查询词，"文字含 quite"证明不了出了结果
+  2. 启动器面板高度随内容自适应：扫描中 ≈ 300+，两条搜索结果只有 **220**；旧区间 300-800 把结果态筛掉了，于是「结果一出来」反而找不到面板（探针逐秒 dump 实锤：t=0 扫描中 15 节点，t=1 起 `AXDialog:(400,168,640,220)`）
+  3. 结果态下面板在 `AXWindows` 里（AXDialog），命中测试兜底只是兜底；冷缓存约 2.4 s 出结果，热缓存 0.2 s
+- Fix / Prevention: 结果行必须出现被测应用自己的名字（`Quite Note Dev`），且面板里不再有「正在扫描」；面板尺寸区间改 `620-660 x 150-800`；最长等 10 s；失败信息带全部节点和窗口尺寸。红跑：查询词改成 `zzqqxx` → FAIL 并列出「没有找到匹配 "zzqqxx" 的应用」
+- Evidence: lab run `ui-20261203-041057` / `-041441` 的 `launcher-*.png` = 「搜索结果 2 个应用：Quite Note Dev / QuickTime Player」
+
+## 2026-12-03 · `$VAR（`：macOS 自带 bash 3.2 在 UTF-8 locale 下把全角括号当成变量名的一部分
+
+- Symptom: `pages.yml` 的 Locate 步骤本地原样执行时报 `line 16: RUN_ID（: unbound variable`（`set -u` 下直接失败）；`build-app.sh` 里 `（MD5: $SOURCE_HASH）` 不报错，但打印出来 MD5 是空的、全角括号变成乱码
+- Root cause: `/bin/bash` 3.2.57 把 ≥ 0x80 的字节当作合法变量名字符（`legal_variable_char`），`LC_ALL=C` 时正常、`en_US.UTF-8` / `zh_CN.UTF-8` 时都吞；zsh 和 Linux 上的 bash 5 没这个问题（CI 上同一行跑过），所以只有本机复跑 workflow run 段时才炸
+- Fix / Prevention: 变量后面紧跟非 ASCII 字符（中文、全角标点）一律写 `${VAR}`；已修 `pages.yml` 1 处、`build-app.sh` 3 处。写 workflow 的 run 段时中文提示里的变量都加花括号
+- Evidence: `LC_ALL=en_US.UTF-8 /bin/bash -c 'X=abc; echo "（MD5: $X），"'` → `（MD5: <乱码>，`；加花括号后原样打印

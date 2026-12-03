@@ -82,15 +82,22 @@
 - 无法映射的路径、构建配置变化或无最近绿色 run：自动升级全量。
 - 当前工作区默认拒绝执行；只有显式 `--allow-dirty` 才测试 WIP，并把 diff 哈希写入 manifest。
 
-路径映射：
+路径映射只有一份：`tools/ui-smoke/operations.json` 的 `suite_info.<用例>.area`（`run_ui_smoke.sh --incremental-since` 和画廊页的「本轮重点」都读它，
+改映射只改这一处；launch / cleanup 永远跑，`Package.swift`、`build-app.sh` 改了全量）：
 
-| 变更路径 | 套件 |
+| 变更路径（area） | 套件 |
 |---|---|
-| `Sources/QuiteNote/Clipboard/`、SharedStorage、CoreService | clipboard、devcore、launch |
-| RecordStore、Search、FloatingPanel | flash-notes |
+| `Sources/QuiteNote/Clipboard/`、SharedStorage、CoreService | clipboard |
+| `Sources/QuiteNote/Records/`、Search、FloatingPanel | flash-notes |
 | AppLauncher | launcher |
-| SettingsTabs、Preferences | settings |
-| `Package.swift`、`build-app.sh` | 全量 |
+| `Sources/QuiteNote/UI/SettingsTabs/`、`SettingsOverlayView.swift`、Preferences | settings |
+| `Sources/QuiteNote/UI/ScreenshotV2/` | screenshot-toolbar |
+| `Sources/QuiteNote/App/` | launch |
+
+**测试机有人在用就不跑**（`tools/ui-smoke/check_host_idle.py`，写在 `run_ui_smoke.sh` 开头，CI 和手工都拦）：最近 120 秒有键鼠输入、
+或屏幕上有不属于冒烟基础设施的窗口（层 0、≥ 80x40、不透明）就退出 3（BLOCKED），不截屏、不合成输入——整屏截图会传到公开仓库，
+2026-12-03 有人在测试机上聊微信时跑的一次手工冒烟把聊天窗口拍了进去（未上传，已删）。被拦时等机器空出来 `gh run rerun <id> --failed`；
+刚跑过一轮冒烟的 2 分钟内也会被拦（合成输入也算键鼠输入）。拿不到键鼠空闲时间 / 枚举不了窗口一律按占用处理（`--ui-python` 要给带 PyObjC 的解释器）。
 
 ## Computer Use 最短路径
 
@@ -104,14 +111,14 @@
 - 用 `CGWindowList` 按当前 pid 检查真实 GUI 窗口；launch 用例同时轮询应用自身的 `AXWindows`（主面板从进程启动就在 AX 里，CGWindowList 在显示器刚唤醒时可能晚几秒才收录，2026-11-28 实测）。
 - 收尾检查生产版进程未被脚本管理。
 
-### 用例覆盖（suite 1.4.0，2026-11-28 起）
+### 用例覆盖（suite 1.5.0，2026-12-03 起）
 
 | 用例 | 断言的"看得见"证据 |
 |---|---|
 | launch | 至少一个应用自有窗口尺寸落在主面板区间（实测 520x640，区间 480-560 x 600-680，CG/AX 双通道）；状态栏菜单项 `剪贴板历史` 能经 AX 发现（只发现不按压，随后尽力收起菜单） |
 | flash-notes | 主面板 520x640 在屏 |
-| clipboard | 760x520 面板 + 搜索框可写入 |
-| launcher | 640 宽面板在屏 |
+| clipboard | 760x520 面板；搜索框写入 `QNUI_SMOKE_CLIP` 后，列表里要出现 ≥ 3 条含该词的行、详情面板里能看到正文（「能搜索」是真断言，2026-12-03 起） |
+| launcher | 640 宽面板在屏（高度随内容自适应：扫描中 ≈ 300+，两条结果只有 220，区间 150-800）；搜索框写入 `quite` 后，面板里要出现结果行 `Quite Note Dev` 且不再有「正在扫描应用目录…」（2026-12-03 起，冷缓存约 2.4 s 出结果）。**不能只查「面板里有文字含查询词」**——底栏 `QuiteNote · 64 个应用` 也含 quite，第一版就是这样假绿的：断言通过、截图里还在转圈 |
 | settings | 经状态栏菜单 `偏好设置` 真正打开设置 overlay：头部 `偏好设置` 文本、Tab 栏按钮（AXDescription）、面板尺寸区间三样齐备；切一次 `剪贴板` Tab 并以内容标记（`启用剪贴板历史` 出现、`AI 自动提炼…` 消失）验证切换生效；`chevron left` 关闭后断言 overlay 消失。**全程只读**：不碰任何开关、不写偏好。证据两帧：`settings-open-<ts>.png` 是打开且停稳（停在剪贴板 Tab）的样子，`settings-<ts>.png` 是关闭动画走完的样子——用例函数返回后 harness 才截后者，停稳前截到的只会是滑到一半的 overlay（2026-11-28 复核时发现） |
 | screenshot-toolbar | 四阶段像素断言（见错题本 2026-11-27）；断言所用帧逐阶段落盘 `screenshots/screenshot-toolbar-frame-<阶段>-<ts>.png` 并画检测框（青=选中高亮、红=录制钮、黄=点击目标），Evidence 列出文件名——基线里能看到工具栏本身 |
 

@@ -51,11 +51,13 @@ jobs:
       - name: Take the gallery builder from the default branch
         uses: actions/checkout@v4
         with:
-          sparse-checkout: tools/ui-smoke/build_evidence_gallery.py
+          sparse-checkout: |
+            tools/ui-smoke/build_evidence_gallery.py
+            tools/ui-smoke/operations.json
           sparse-checkout-cone-mode: false
           path: tools-src
 
-      - name: Locate the smoke run whose evidence goes on the page
+      - name: Locate the smoke run whose evidence goes on the page (and the previous green one)
         id: latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,12 +65,35 @@ jobs:
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_run" ]; then
             RUN_ID="${{ github.event.workflow_run.id }}"
+            RUN_SHA="${{ github.event.workflow_run.head_sha }}"
           else
             RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ui-smoke.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+            RUN_SHA="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)"
           fi
           [ -n "$RUN_ID" ] || { echo "找不到成功的 main 冒烟 run"; exit 1; }
+          # 上一轮成功的冒烟 = 列表里 headSha 不同于本轮的最近一条（本轮是 workflow_run 触发时它就在第二位）
+          PREV_SHA="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ui-smoke.yml --branch main --status success --limit 5 \
+            --json headSha --jq "[.[] | select(.headSha != \"$RUN_SHA\")][0].headSha")"
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "证据来自冒烟 run $RUN_ID"
+          echo "run_sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+          echo "prev_sha=${PREV_SHA:-}" >> "$GITHUB_OUTPUT"
+          echo "证据来自冒烟 run ${RUN_ID}（${RUN_SHA}）；上一轮成功的冒烟：${PREV_SHA:-无}"
+
+      - name: List files changed since the previous green smoke
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          : > changed.txt
+          RUN_SHA="${{ steps.latest.outputs.run_sha }}"
+          PREV_SHA="${{ steps.latest.outputs.prev_sha }}"
+          if [ -n "$PREV_SHA" ] && [ "$PREV_SHA" != "$RUN_SHA" ]; then
+            # compare 接口给两次提交之间的累计差异（最多 300 个文件）；拿不到就当没有改动清单，画廊照常部署
+            gh api "repos/$GITHUB_REPOSITORY/compare/$PREV_SHA...$RUN_SHA" --jq '.files[].filename' >> changed.txt \
+              || { echo "::warning::compare $PREV_SHA...$RUN_SHA 失败，画廊不显示本轮改动"; : > changed.txt; }
+          fi
+          echo "改动文件 $(wc -l < changed.txt | tr -d ' ') 个："
+          sed 's/^/  /' changed.txt | head -40
 
       - name: Download its UI evidence artifact
         # 产物可能已被收口步骤删掉（连续失败太多轮）：拿不到就只部署 appcast，画廊留一句说明
@@ -93,6 +118,7 @@ jobs:
           fi
           python3 -m pip install --quiet pillow
           python3 tools-src/tools/ui-smoke/build_evidence_gallery.py --run-dir "$RUN_DIR" --out site/ui-evidence \
+            --suite-info tools-src/tools/ui-smoke/operations.json --changed-files changed.txt \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.latest.outputs.run_id }}" \
             --artifact-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.latest.outputs.run_id }}/artifacts"
 

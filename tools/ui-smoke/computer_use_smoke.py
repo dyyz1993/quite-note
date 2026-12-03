@@ -541,6 +541,13 @@ def ensure_manifest(run: Run) -> None:
         manifest.write_text(json.dumps({"storage_root": os.environ.get("QN_TEST_STORAGE_ROOT", "/tmp/quitenote-ui-manual")}))
 
 
+CLIPBOARD_PANEL = ((700, 800), (490, 550))   # 760x520 实测
+# 640 宽；高度随内容自适应（2026-12-03 实测：扫描中 ≈ 300+，两条搜索结果只有 220——旧下限 300 会把结果态筛掉）
+LAUNCHER_PANEL = ((620, 660), (150, 800))
+LAUNCHER_QUERY = "quite"                       # 被测应用 Quite Note Dev 一定在（"finder" 在中文系统上叫「访达」查不到）
+LAUNCHER_RESULT = "quite note dev"             # 结果行里要出现被测应用自己的名字
+
+
 def smoke_clipboard(run: Run, driver: AXDriver) -> str:
     if not driver.windows():
         raise RuntimeError("app has no visible window before clipboard invocation")
@@ -564,22 +571,35 @@ def smoke_clipboard(run: Run, driver: AXDriver) -> str:
             if search is None:
                 raise RuntimeError("clipboard search field is unavailable")
             driver.set_value(search, "QNUI_SMOKE_CLIP")
-            time.sleep(0.2)
-            return "clipboard 760x520 panel exposed"
+            # 「能搜索」要断言结果，不是只把词填进去：列表里要出现命中的行，右侧详情要出来
+            # 命中的行和右侧详情都是带 QNUI_SMOKE_CLIP 的文字；搜索框本身也是，按角色排掉。
+            # 夹具里 3 条记录含这个词，所以去重后至少 3 段不同文字
+            def mentions_token(e: dict) -> bool:
+                return e["role"] != "AXTextField" and "QNUI_SMOKE_CLIP" in (e["title"] + e["value"])
+            hits = _wait_panel_texts(CLIPBOARD_PANEL, mentions_token, 3.0)
+            detail = _wait_panel_texts(CLIPBOARD_PANEL, lambda e: "左右键回归" in (e["title"] + e["value"]), 1.0)
+            texts = {e["title"] or e["value"] for e in hits}
+            if len(texts) < 3 or not detail:
+                dump = _describe_entries(_panel_entries_in(CLIPBOARD_PANEL))
+                raise RuntimeError(
+                    f"clipboard search QNUI_SMOKE_CLIP: {len(texts)} distinct hit text(s), detail {'visible' if detail else 'missing'}; panel texts: {dump}"
+                )
+            return (f"clipboard 760x520 panel exposed; search QNUI_SMOKE_CLIP → "
+                    f"{len(texts)} distinct hit text(s), detail pane visible")
         time.sleep(0.1)
     raise RuntimeError("clipboard panel not exposed after invoking menu")
+
 
 def smoke_launcher(run: Run, driver: AXDriver) -> str:
     if not driver.windows():
         raise RuntimeError("app has no visible window before launcher invocation")
 
     def panel_visible() -> bool:
-        # Launcher NSPanel is not consistently AX-readable over SSH; its width
-        # (640, uniquely in 620-660) is the deterministic smoke signal. Height is
-        # content-adaptive and clamped to 60% of screen height — measured 477 on
-        # this host (2026-11-20), which fell 3pt outside the old 480-510 window.
+        # Launcher NSPanel 的宽（640，在 620-660 里独一份）是最稳的信号。高度随内容自适应，
+        # 上限是屏幕高度的 60%：初见 477（2026-11-20）、搜索出两条结果只有 220（2026-12-03），
+        # 所以下限必须放低，否则「结果出来了」反而被判成面板不在
         return any(
-            620 <= w["frame"][2] <= 660 and 300 <= w["frame"][3] <= 800
+            LAUNCHER_PANEL[0][0] <= w["frame"][2] <= LAUNCHER_PANEL[0][1] and LAUNCHER_PANEL[1][0] <= w["frame"][3] <= LAUNCHER_PANEL[1][1]
             for w in driver.windows()
         )
 
@@ -588,9 +608,40 @@ def smoke_launcher(run: Run, driver: AXDriver) -> str:
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
         if panel_visible():
-            return "launcher panel exposed"
+            # 「能搜索」：填入查询后结果列表里要出现被测应用。面板刚打开时还在扫描应用目录
+            # （「正在扫描应用目录…」），要等扫描结束、结果行出现才算；截图在断言之后才拍，
+            # 拍到的就是结果而不是「正在扫描」
+            search = _find_ax_element_by_identifier("launcher.search_field", LAUNCHER_PANEL)
+            if search is None:
+                raise RuntimeError("launcher search field is unavailable")
+            # 查被测应用自己的名字：中英文系统都在（"finder" 在中文系统上叫「访达」，查不到）
+            driver.set_value(search, LAUNCHER_QUERY)
+
+            # 判「结果出来了」看两件事：结果行里有 Quite Note Dev，且面板上没有「正在扫描」。
+            # 不能只查「文字里含查询词」——底栏「QuiteNote · 64 个应用」也含 quite，2026-12-03 实锤
+            # 它在扫描中就让断言通过、截图拍到的还是转圈
+            def panel_state() -> tuple[bool, list[str], str]:
+                texts = [(e["title"] or e["value"] or "") for e in _panel_entries_in(LAUNCHER_PANEL)]
+                rows = {t for t in texts if LAUNCHER_RESULT in t.lower() and not t.startswith("com.")}
+                scanning = any("正在扫描" in t for t in texts)
+                header = next((t for t in texts if t.endswith("个应用") and t[0].isdigit()), "")
+                return bool(rows) and not scanning, sorted(rows), header
+
+            started = time.monotonic()
+            ready, rows, header = panel_state()
+            while not ready and time.monotonic() - started < 10.0:
+                time.sleep(0.15)
+                ready, rows, header = panel_state()
+            if not ready:
+                dump = _describe_entries(_panel_entries_in(LAUNCHER_PANEL))
+                raise RuntimeError(
+                    f"launcher search {LAUNCHER_QUERY}: no result row for {LAUNCHER_RESULT!r} within 10 s "
+                    f"(rows={rows}, header={header!r}); panel nodes: {dump}; windows: {_describe_windows()}")
+            return (f"launcher panel exposed; search {LAUNCHER_QUERY} → {header or '?'}，结果行有 {', '.join(rows)} "
+                    f"（{time.monotonic() - started:.1f}s 出结果，已停止扫描）")
         time.sleep(0.1)
     raise RuntimeError("launcher panel not exposed after invoking shortcut")
+
 
 def _activate_app() -> None:
     if NSWorkspace is not None:
@@ -695,7 +746,9 @@ def _ax_children(element):
     return list(ref) if ref is not None else []
 
 
-def _find_ax_element_by_identifier(identifier: str):
+def _find_ax_element_by_identifier(identifier: str, panel: tuple = ((700, 800), (490, 550))):
+    """按 accessibilityIdentifier / AXDescription 找控件；panel = ((宽下限, 宽上限), (高下限, 高上限))，
+    默认是剪贴板面板。在面板顶部几个点做命中探测，比递归遍历整棵树便宜且不受超长列表影响。"""
     global _target_ax_identifier
     _target_ax_identifier = identifier
     # Prefer the known clipboard panel frame (760x520) over the generic foreground
@@ -703,7 +756,7 @@ def _find_ax_element_by_identifier(identifier: str):
     # can win that heuristic while pointing AX hit probes at menu chrome.
     candidates = [
         window for window in driver_global.windows()
-        if 700 <= window["frame"][2] <= 800 and 490 <= window["frame"][3] <= 550
+        if panel[0][0] <= window["frame"][2] <= panel[0][1] and panel[1][0] <= window["frame"][3] <= panel[1][1]
     ]
     for window in candidates:
         x, y, width, height = window["frame"]
@@ -723,6 +776,106 @@ def _find_ax_element_by_identifier(identifier: str):
             if _ax_string(_ax_attribute(found, "AXRole")) == "AXTextField":
                 return found
     return None
+
+
+def _raw_ax_entries(element, max_depth: int = 20, _depth: int = 0) -> list[dict]:
+    """一棵 AX 子树里的全部带文字节点（任意角色），用来数列表行、找详情文字。
+
+    collect_ax_entries 只收按钮 / 文本 / 复选框等有标签控件；表格行常常是 AXRow → AXCell →
+    AXStaticText，所以这里不按角色过滤，收 role / title / value / description / identifier。
+    AXMenu 整支剪掉（状态栏下拉展开时有几百个节点）。
+    """
+    if _depth > max_depth:
+        return []
+    role = _ax_string(_ax_attribute(element, "AXRole"))
+    if role == "AXMenu":
+        return []
+    entry = {
+        "role": role,
+        "title": _ax_string(_ax_attribute(element, "AXTitle"))[:80],
+        "value": _ax_string(_ax_attribute(element, "AXValue"))[:80],
+        "desc": _ax_string(_ax_attribute(element, "AXDescription"))[:80],
+        "id": _ax_string(_ax_attribute(element, "AXIdentifier")),
+    }
+    out = [entry]
+    for child in _ax_children(element):
+        out += _raw_ax_entries(child, max_depth, _depth + 1)
+    return out
+
+
+def _panel_root_by_hit_test(panel: tuple):
+    """启动器面板不在 app 的 AXWindows 里（2026-12-03 实测：AX 窗口只有主面板），但从面板内部
+    任意一点做 AX 命中测试能拿到元素。沿 AXParent 往上爬，爬到尺寸落在 panel 范围内的那一层
+    （或爬到顶）就是面板子树的根。"""
+    for window in driver_global.windows():
+        x, y, width, height = window["frame"]
+        if not (panel[0][0] <= width <= panel[0][1] and panel[1][0] <= height <= panel[1][1]):
+            continue
+        for fx, fy in ((0.5, 0.5), (0.5, 0.3), (0.3, 0.6), (0.7, 0.6)):
+            element = driver_global.element_at(x + width * fx, y + height * fy)
+            if element is None:
+                continue
+            node, top = element, element
+            for _ in range(14):
+                parent = _ax_attribute(node, "AXParent")
+                if parent is None:
+                    break
+                node = parent
+                top = parent
+                frame = driver_global.bounding_frame(parent)
+                if frame and panel[0][0] <= frame[2] <= panel[0][1] and panel[1][0] <= frame[3] <= panel[1][1]:
+                    return parent
+            frame = driver_global.bounding_frame(top)
+            if frame and frame[2] >= panel[0][0] * 0.6:
+                return top
+    return None
+
+
+def _panel_entries_in(panel: tuple) -> list[dict]:
+    """面板里的全部节点：先按尺寸在 AXWindows 里找窗口；找不到（启动器面板）改用命中测试定位子树。"""
+    if driver_global is None:
+        return []
+    entries: list[dict] = []
+    for window in driver_global.ax_window_elements():
+        frame = driver_global.bounding_frame(window)
+        if not frame or not (panel[0][0] <= frame[2] <= panel[0][1] and panel[1][0] <= frame[3] <= panel[1][1]):
+            continue
+        entries += _raw_ax_entries(window)
+    if entries:
+        return entries
+    root = _panel_root_by_hit_test(panel)
+    return _raw_ax_entries(root) if root is not None else []
+
+
+def _wait_panel_texts(panel: tuple, predicate, timeout: float) -> list[dict]:
+    """轮询面板文字，直到出现满足 predicate 的节点（或超时返回当时的空结果）。"""
+    deadline = time.monotonic() + timeout
+    found: list[dict] = []
+    while time.monotonic() < deadline:
+        found = [e for e in _panel_entries_in(panel) if predicate(e)]
+        if found:
+            return found
+        time.sleep(0.15)
+    return found
+
+
+def _describe_entries(entries: list[dict], limit: int = 60) -> str:
+    """失败信息里带一份面板节点清单（角色 + 文字），免得为了看 AX 树再跑一轮。"""
+    if not entries:
+        return "(面板窗口不在 AX 树里，或者里面一个节点都没有)"
+    return "; ".join(
+        f"{e['role']}" + (f":{(e['title'] or e['value'] or e['desc'])[:40]}" if (e["title"] or e["value"] or e["desc"]) else "")
+        for e in entries[:limit]
+    ) + f" …（共 {len(entries)} 个节点）"
+
+
+def _describe_windows() -> str:
+    """app 所有 AX 窗口的尺寸，排查「面板找不到 / 尺寸过滤把它筛掉了」。"""
+    out = []
+    for window in driver_global.ax_window_elements():
+        frame = driver_global.bounding_frame(window)
+        out.append(f"{_ax_string(_ax_attribute(window, 'AXSubrole')) or _ax_string(_ax_attribute(window, 'AXRole'))}:{tuple(round(v) for v in frame) if frame else None}")
+    return ", ".join(out[:12]) or "(AXWindows 为空)"
 
 
 def collect_ax_entries(element, max_depth: int = 18, _depth: int = 0) -> list[dict]:
