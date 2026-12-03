@@ -576,9 +576,19 @@ def smoke_clipboard(run: Run, driver: AXDriver) -> str:
             # 夹具里 3 条记录含这个词，所以去重后至少 3 段不同文字
             def mentions_token(e: dict) -> bool:
                 return e["role"] != "AXTextField" and "QNUI_SMOKE_CLIP" in (e["title"] + e["value"])
-            hits = _wait_panel_texts(CLIPBOARD_PANEL, mentions_token, 3.0)
-            detail = _wait_panel_texts(CLIPBOARD_PANEL, lambda e: "左右键回归" in (e["title"] + e["value"]), 1.0)
-            texts = {e["title"] or e["value"] for e in hits}
+
+            # 等到「≥ 3 段不同命中文字 + 详情」同时成立再判，而不是出现第一条命中就判：
+            # 表格是分批上行的，2026-12-03 CI 实锤第一次轮询只看到 1 行就被判失败（之后面板里明明有 3 行）
+            hits_deadline = time.monotonic() + 3.0
+            texts: set[str] = set()
+            detail: list[dict] = []
+            while time.monotonic() < hits_deadline:
+                entries = _panel_entries_in(CLIPBOARD_PANEL)
+                texts = {e["title"] or e["value"] for e in entries if mentions_token(e)}
+                detail = [e for e in entries if "左右键回归" in (e["title"] + e["value"])]
+                if len(texts) >= 3 and detail:
+                    break
+                time.sleep(0.15)
             if len(texts) < 3 or not detail:
                 dump = _describe_entries(_panel_entries_in(CLIPBOARD_PANEL))
                 raise RuntimeError(
