@@ -210,11 +210,11 @@ if [ -f "$MACOS_DIR/$EXECUTABLE_NAME" ]; then
     TARGET_HASH=$(md5 -q "$MACOS_DIR/$EXECUTABLE_NAME")
 
     if [ "$SOURCE_HASH" != "$TARGET_HASH" ]; then
-        echo "二进制文件已变化（MD5: $SOURCE_HASH），需要更新"
+        echo "二进制文件已变化（MD5: ${SOURCE_HASH}），需要更新"
         cp "$SOURCE_BIN" "$MACOS_DIR/$EXECUTABLE_NAME"
         BINARY_CHANGED=true
     else
-        echo "二进制文件未变化（MD5: $SOURCE_HASH），跳过复制"
+        echo "二进制文件未变化（MD5: ${SOURCE_HASH}），跳过复制"
     fi
 else
     echo "首次复制二进制文件"
@@ -527,7 +527,7 @@ if [ "$BINARY_CHANGED" = true ]; then
                   || codesign --force --deep -s - "$SPARKLE_FW" 2>/dev/null || true
             fi
             codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_PATH" --identifier "$BUNDLE_ID" --entitlements "$ENTITLEMENTS_FILE"
-            echo "代码签名完成 ($SIGN_IDENTITY，权限可跨编译保留，含音频输入例外)"
+            echo "代码签名完成 (${SIGN_IDENTITY}，权限可跨编译保留，含音频输入例外)"
         else
             SPARKLE_FW="$CONTENTS/Frameworks/Sparkle.framework"
             if [ -d "$SPARKLE_FW" ]; then

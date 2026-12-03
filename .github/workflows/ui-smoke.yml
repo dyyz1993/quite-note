@@ -140,6 +140,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 测试机有人在用就不跑：冒烟会接管整块屏幕，整屏截图还会传到公开仓库（2026-12-03 实锤：
+      # 有人在上面聊微信，一次手工冒烟把聊天窗口拍了进去）。被拦下时 job 失败并写明原因，
+      # 等机器空出来 `gh run rerun <id> --failed` 只重跑这个 job
+      - name: Refuse to run while the test Mac is in use
+        run: |
+          set +e
+          OUT="$("$HOME/Desktop/QuitenoteRunnerPython.app/Contents/MacOS/Python" tools/ui-smoke/check_host_idle.py --json 2>&1)"
+          RC=$?
+          echo "$OUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "::error title=测试机正被占用，冒烟没有运行::不截屏、不合成输入。等机器空出来后 gh run rerun <run id> --failed 只重跑冒烟 job（复用 Dev 产物）"
+            exit 1
+          fi
+
       - name: Test screenshot evidence tooling
         run: python3 -m unittest discover -s tools/ui-smoke -p 'test_*.py' -v
 
