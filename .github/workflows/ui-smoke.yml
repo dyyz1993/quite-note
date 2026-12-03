@@ -223,10 +223,13 @@ jobs:
             tools/ui-smoke/runs/ui-*/screenshots/
             tools/ui-smoke/runs/ui-*/recordings/
             tools/ui-smoke/runs/ui-*/knowledge-candidate.md
-          retention-days: 30
+          # 90 = GitHub 允许的上限。日常轮靠下面的收口步骤按份数删（只留最近 5 份）；发版轮
+          # （提交上打着 tag）不删，留到这个期限到期为止——所以这里按上限给
+          retention-days: 90
           if-no-files-found: warn
 
-      # 证据只留在 Actions 产物里（按天保留 30 天），条数在这里收口：只留最近 KEEP 份，更早的删掉。
+      # 证据只留在 Actions 产物里，条数在这里收口：日常提交只留最近 KEEP 份，更早的删掉；
+      # 发版轮（提交上打着 tag）不占名额、不删，留到保留期到期。
       # 截图、录屏是构建产物，不进仓库——此前 PASS 后推到 gh-pages 的 ui-baseline/ 快照已于
       # 2026-12-03 停掉并移除（32 份 × ~100 MB 把 Pages 顶到 2.96 GB，标称上限 1 GB，而 appcast
       # 也托管在同一个 Pages 上）。GitHub 的产物保留只按天算，没有"按份数保留"的设置

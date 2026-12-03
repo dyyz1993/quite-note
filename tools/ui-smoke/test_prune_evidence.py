@@ -70,6 +70,23 @@ class SelectPruneTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prune.select_prune([], -1, "QuiteNoteUI-")
 
+    def test_tagged_release_neither_counts_nor_is_pruned(self):
+        release = "c96b7d5f20e11c0b491e61e9506911bf1fa869fe"
+        arts = [
+            artifact(1, f"QuiteNoteUI-{release}", "2026-12-02T23:47:26Z"),
+            artifact(2, "QuiteNoteUI-" + "0" * 40, "2026-12-03T00:46:31Z"),
+            artifact(3, "QuiteNoteUI-" + "1" * 40, "2026-12-03T00:58:24Z"),
+        ]
+        # 发版轮（提交上打着 tag）不占名额：留 1 份 = 日常里最新的那份，发版那份不会被删
+        self.assertEqual([a["id"] for a in prune.select_prune(arts, 1, "QuiteNoteUI-", {release})], [2])
+        # 同一批产物，提交没打 tag 时它就是普通的一份（要删的按从新到旧排）
+        self.assertEqual([a["id"] for a in prune.select_prune(arts, 1, "QuiteNoteUI-")], [2, 1])
+
+    def test_commit_sha_of_only_accepts_prefix_plus_40_lowercase_hex(self):
+        self.assertEqual(prune.commit_sha_of("QuiteNoteUI-" + "ab" * 20, "QuiteNoteUI-"), "ab" * 20)
+        self.assertIsNone(prune.commit_sha_of("QuiteNoteUI-a", "QuiteNoteUI-"))
+        self.assertIsNone(prune.commit_sha_of("QuiteNoteDev-ab-universal.zip", "QuiteNoteUI-"))
+
 
 if __name__ == "__main__":
     unittest.main()
