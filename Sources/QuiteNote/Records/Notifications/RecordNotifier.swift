@@ -32,6 +32,11 @@ final class RecordNotifier {
     /// 顶部右侧 Toast 提示
     func postToast(_ text: String, type: String = "info") {
         toast = ToastMessage(text: text, type: type)
+        // 错误 toast 是各处失败提示的统一出口，在这里补一声错误提示音。
+        // 本类不是主线程隔离的：排到主线程再播（在主线程上调用时只是晚一拍）
+        if type == "error" {
+            Task { @MainActor in SoundEffectManager.shared.play(.error) }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.toast = nil
         }

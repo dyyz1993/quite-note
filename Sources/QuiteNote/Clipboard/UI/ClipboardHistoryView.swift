@@ -360,7 +360,9 @@ struct ClipboardHistoryView: View {
         return " \(days)·上限 \(prefs.clipboardMaxEntries) 条"
     }
 
+    /// 回车 / ⌘1-9 / 双击三种粘贴方式的共同出口。写入剪贴板已登记自写抑制，不会再触发捕获音
     private func paste(_ entry: ClipboardEntry) {
+        SoundEffectManager.shared.play(.paste)
         if ClipboardPasteService.permissionDecision(hasAccessibilityPermission: ClipboardPasteService.canSimulatePaste) == .copyThenOfferAccessibility {
             ClipboardPasteService.shared.copy(entry)
             showDirectPastePermissionDialog = true
@@ -387,6 +389,7 @@ struct ClipboardHistoryView: View {
             return
         }
         if ClipboardFlashNoteService.shared.save(entry) != nil {
+            SoundEffectManager.shared.play(.save)
             showHint("已加入闪记")
         } else {
             showHint("加入闪记失败")

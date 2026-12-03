@@ -203,6 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         ClipboardHistoryStore.shared.loadIfNeeded()
         _ = ClipboardOCRQueue.shared
+        // 界面音效：首次访问即挂上 ⌘C 捕获音的监听（和 OCR 队列监听同一条「新条目入列」通知）
+        _ = SoundEffectManager.shared
         ClipboardMonitor.shared.syncWithPreferences()
 
         // Dev-only: observe the launchd-managed core. It never launches a second process.
@@ -295,6 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 读剪贴板必须在主线程；PNG 编码 + 哈希是重活，放后台，回到主线程再写记录。
     private func savePastedImage(from pasteboard: NSPasteboard) {
         guard let image = ClipboardMonitor.image(from: pasteboard) else {
+            Task { @MainActor in SoundEffectManager.shared.play(.error) }
             recordStore.postLightHint("图片读取失败")
             return
         }
@@ -312,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if ClipboardFlashNoteService.shared.saveClipboardImage(image: image, payload: payload, sourceApp: sourceApp) != nil {
                     store.postLightHint(known?.savedRecordID == nil ? "图片已加入闪记" : "这张图已经在闪记里")
                 } else {
+                    SoundEffectManager.shared.play(.error)
                     store.postLightHint("图片过大，没能保存")
                 }
             }

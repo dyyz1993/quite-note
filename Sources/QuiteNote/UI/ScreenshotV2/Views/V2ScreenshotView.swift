@@ -342,6 +342,13 @@ struct V2ScreenshotView: View {
         
         addLog("Saved to clipboard! Closing...")
         
+        // 快门音。写进剪贴板的图会作为新条目进剪贴板历史，先吞掉随之而来的捕获音，不该再「叮」一声。
+        // 会话照旧立即关闭，不为动画多等（2026-12-03 第一版让会话多停 0.35s 给白闪和胶囊，拖慢了截图；
+        // 而且那时在主线程上用 NSSound 出声，App 带着麦克风权利第一次初始化音频会弹授权框并卡住，
+        // 冒烟「点复制后遮罩没收起」实锤，见 SoundEffectManager）
+        SoundEffectManager.shared.suppressNextCapture()
+        SoundEffectManager.shared.play(.shutter)
+
         // 关闭所有调试窗口
         V2ScreenshotController.close()
     }
@@ -379,6 +386,10 @@ struct V2ScreenshotView: View {
         ScreenshotService.shared.saveScreenshotWithFile(image: finalImage)
 
         addLog("Saved! Closing...")
+
+        // 保存音；复制到剪贴板的路径会进剪贴板历史，同样吞掉捕获音
+        SoundEffectManager.shared.suppressNextCapture()
+        SoundEffectManager.shared.play(.save)
 
         // 关闭所有调试窗口
         V2ScreenshotController.close()

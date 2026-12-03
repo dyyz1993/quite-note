@@ -16,9 +16,27 @@ struct FloatingBallView: View {
     @State private var aiRotation: Double = 0
     @State private var isDragging = false
     @State private var isTargeted = false // 拖拽是否悬停在上方
+    /// ⌘C 捕获涟漪（常驻图层，静止时透明；两个状态都只动 scale / opacity，不加 transition）：
+    /// rippleVisible = 环的起始不透明度（出现时无动画置真，下一拍动画淡出）
+    @State private var rippleVisible = false
+    /// rippleExpanded = 环向外扩到 1.4 倍（动画期间置真，结束后无动画缩回）
+    @State private var rippleExpanded = false
+    /// 涟漪代次：连续捕获时只让最后一片涟漪负责收尾，旧的延迟回调不再碰状态
+    @State private var rippleGeneration = 0
+    /// 球身描边闪绿（常驻描边，静止时透明）
+    @State private var captureFlash = false
 
     var body: some View {
         ZStack {
+            // 捕获涟漪：⌘C 复制被记进剪贴板历史时，从球身向外扩一圈（56 → 1.4 倍 = 78pt；
+            // 浮球窗口固定 80x80pt，再大就贴到窗口边缘被裁）
+            Circle()
+                .stroke(Color.themeGreen400, lineWidth: 2)
+                .frame(width: 56, height: 56)
+                .scaleEffect(rippleExpanded ? 1.4 : 1.0)
+                .opacity(rippleVisible ? 0.6 : 0)
+                .allowsHitTesting(false)
+
             // Glow Effect - tight edge glow
             if hovering || store.isAIProcessing || pasteSuccess || aiSuccess || isTargeted {
                 Circle()
@@ -38,6 +56,12 @@ struct FloatingBallView: View {
                 .overlay(
                     Circle()
                         .stroke(isTargeted ? Color.themeBlue500 : statusColor.opacity(0.3), lineWidth: 1)
+                )
+                // 捕获时球身描边闪一下绿（常驻、静止时透明，只动 opacity）
+                .overlay(
+                    Circle()
+                        .stroke(Color.themeGreen400, lineWidth: 2)
+                        .opacity(captureFlash ? 1 : 0)
                 )
 
             // Icon with Animation
@@ -124,6 +148,10 @@ struct FloatingBallView: View {
                 triggerPasteSuccessAnimation()
             }
         }
+        // ⌘C 复制被记进剪贴板历史（与捕获音同一条通知）：外圈涟漪 + 球身描边闪绿
+        .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.clipboardEntryAdded.name)) { _ in
+            triggerCaptureAnimation()
+        }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global) // 使用全局坐标
                 .onChanged { _ in
@@ -209,6 +237,38 @@ struct FloatingBallView: View {
             withAnimation {
                 pasteSuccess = false
             }
+        }
+    }
+
+    /// 捕获涟漪（约 0.4s）+ 球身描边闪绿（约 0.3s）。动效关着时不做。
+    ///
+    /// 环和描边都是常驻图层：先无动画摆到起始态，下一拍再启动动画——同一拍里连设两次
+    /// 会被合并，新插入的视图首帧也会直接落在终值。
+    private func triggerCaptureAnimation() {
+        // 展开模式下视图已卸下，这里再守一层防模式切换瞬间的通知竞态
+        guard focus.mode == .floatingBall, PreferencesManager.shared.animationsEnabled else { return }
+
+        rippleGeneration += 1
+        let generation = rippleGeneration
+
+        // 起始态：环贴着球身、60% 不透明；描边亮起
+        rippleExpanded = false
+        rippleVisible = true
+        captureFlash = true
+
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.4)) {
+                rippleExpanded = true
+                rippleVisible = false
+            }
+            withAnimation(.easeOut(duration: ThemeDuration._300.rawValue)) {
+                captureFlash = false
+            }
+        }
+        // 收尾：环已透明，无动画缩回原位，下一次从球身起扩。被更新的涟漪取代时不动
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            guard rippleGeneration == generation else { return }
+            rippleExpanded = false
         }
     }
 }
