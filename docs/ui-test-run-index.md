@@ -2,7 +2,7 @@
 
 本文件是 UI 回归证据的长期索引。每个 Tag / 发布候选必须有一行绿色记录；普通 Commit 按增量策略记录最近绿色 run。不要把报告本体提交进仓库。
 
-**证据的存放（2026-12-03 起）**：截图和录屏是构建产物，只留在 Actions 产物 `QuiteNoteUI-<full-commit>` 里（保留期 30 天，并且每次冒烟后删到只剩最近 5 份：`tools/ui-smoke/prune_evidence_artifacts.py`），不进仓库。此前每次 PASS 后推到 gh-pages `ui-baseline/` 的快照已停并移除（32 份 × ~100 MB，Pages 站点被顶到 2.96 GB，而 appcast 托管在同一个站点）；下表 Notes 里的 `gh-pages ui-baseline/...` 路径已不存在，要翻旧截图只能从 gh-pages 提交 `ff4c1b90` 恢复（`git checkout ff4c1b90 -- ui-baseline`）。超过保留范围的 run 只剩本表的文字记录。
+**证据的存放（2026-12-03 起）**：截图和录屏是构建产物，只留在 Actions 产物 `QuiteNoteUI-<full-commit>` 里（保留期最长 90 天；每次冒烟后删到日常提交只剩最近 5 份，发版轮——提交上打着 tag——不占名额、不删：`tools/ui-smoke/prune_evidence_artifacts.py`），不进仓库。此前每次 PASS 后推到 gh-pages `ui-baseline/` 的快照已停并移除（32 份 × ~100 MB，Pages 站点被顶到 2.96 GB，而 appcast 托管在同一个站点）；下表 Notes 里的 `gh-pages ui-baseline/...` 路径已不存在，要翻旧截图只能从 gh-pages 提交 `ff4c1b90` 恢复（`git checkout ff4c1b90 -- ui-baseline`）。超过保留范围的 run 只剩本表的文字记录。
 
 ## 查看入口
 
@@ -69,4 +69,4 @@ gh run download <run-id> \
 - 发布候选：同 Tag 规则，并在 Notes 标明 RC。
 - 普通 Commit：增量回归全绿后可更新该分支最新绿色入口；不要求每个 Commit 建行。
 - 现有 `evidence=fast` 的历史绿色 run 保留为基线证据；从下一次 run 起使用 `evidence=full`，每步截图保留在 GitHub Artifact。
-- Actions 产物保留 30 天，且只留最近 5 份；超过的 run 只剩本表的文字记录，不再把截图另存到别处（截图是构建产物，不进仓库）。
+- Actions 产物最长保留 90 天：日常提交只留最近 5 份，发版轮（提交上打着 tag）不删；超过的 run 只剩本表的文字记录，不再把截图另存到别处（截图是构建产物，不进仓库）。
