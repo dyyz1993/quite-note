@@ -101,6 +101,9 @@ final class V2RecordingController: ObservableObject {
                                                   pendingMicrophone ? "开" : "关"))
 
         let countdownSeconds = PreferencesManager.shared.recordingCountdownSeconds
+        // 开始音要在采集起流前放完：Morse 的有声段约 0.11s，起流前固定还有 250ms 的稳定延迟，
+        // 倒计时关着也来得及。必须赶在 isStarting = true 之前——之后 isRunning 为真，录屏静音会把它自己吞掉
+        SoundEffectManager.shared.play(.recordStart)
         isStarting = true
         // 先把反馈 UI 放出来，再做 SCK 内容枚举、音频权限和起流。
         // 这样点击录制后马上能看到选区边界，也能在真正起流前切换音频来源。
@@ -254,6 +257,8 @@ final class V2RecordingController: ObservableObject {
         isFinalizing = true
 
         Task {
+            // 只有真正产出文件才播结束音；取消 / 太短 / 保存失败都不播
+            var didProduceFile = false
             do {
                 if let tempURL = try await engine.stop() {
                     // 停止即落盘（文件安全），随后直接进入预览工作台
@@ -268,8 +273,11 @@ final class V2RecordingController: ObservableObject {
                     let finalURL = try V2RecordingFileFinalizer.finalize(
                         tempURL: tempURL,
                         directory: directory)
+                    // 路径会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
+                    SoundEffectManager.shared.suppressNextCapture()
                     ScreenshotService.shared.announceRecordingSaved(path: finalURL.path)
                     V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
+                    didProduceFile = true
                 } else {
                     ScreenshotService.shared.announceRecordingError("录制时间太短，未生成文件")
                 }
@@ -277,6 +285,11 @@ final class V2RecordingController: ObservableObject {
                 ScreenshotService.shared.announceRecordingError("录屏保存失败：\(error.localizedDescription)")
             }
             teardown()
+            // 结束音放在收尾之后：收尾期间 isFinalizing 仍为真（引擎可能还在写最后几帧），
+            // 那时播会被录屏静音吞掉
+            if didProduceFile {
+                SoundEffectManager.shared.play(.recordStop)
+            }
         }
     }
 

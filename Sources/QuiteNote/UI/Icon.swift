@@ -106,6 +106,11 @@ enum IconName: String {
     case timer = "timer"
     // 便利贴设置
     case stickyNote = "sticky-note"
+    // 界面音效设置
+    case volume2 = "volume-2"
+    case clipboardPaste = "clipboard-paste"
+    case circleDot = "circle-dot"
+    case circleStop = "circle-stop"
 }
 
 /// SwiftUI 包装，渲染 Lucide 图标（不使用 SF Symbols 回退）

@@ -72,6 +72,16 @@ final class PreferencesManager: ObservableObject {
     var windowLock: Bool { d.object(forKey: "windowLock") == nil ? false : d.bool(forKey: "windowLock") }
     var animationsEnabled: Bool { d.object(forKey: "animationsEnabled") == nil ? true : d.bool(forKey: "animationsEnabled") }
     var rememberWindowPosition: Bool { d.object(forKey: "rememberWindowPosition") == nil ? true : d.bool(forKey: "rememberWindowPosition") }
+
+    // 界面音效（SoundEffectManager）：总开关 / 全局音量 0...1 / ⌘C 捕获提示音单独开关
+    static let defaultSoundVolume: Double = 0.35
+    var soundEnabled: Bool { d.object(forKey: "soundEnabled") == nil ? true : d.bool(forKey: "soundEnabled") }
+    /// 存量值越界（手工 defaults write 过）时钳回 0...1，不信任磁盘上的数
+    var soundVolume: Double {
+        guard d.object(forKey: "soundVolume") != nil else { return Self.defaultSoundVolume }
+        return min(max(d.double(forKey: "soundVolume"), 0), 1)
+    }
+    var soundCopyEnabled: Bool { d.object(forKey: "soundCopyEnabled") == nil ? true : d.bool(forKey: "soundCopyEnabled") }
     var attachmentsPath: String? { d.string(forKey: "attachmentsPath") }
     var preferredEditor: String { d.string(forKey: "preferredEditor") ?? "System Default" }
 
@@ -130,6 +140,16 @@ final class PreferencesManager: ObservableObject {
     func setWindowLock(_ v: Bool) { d.set(v, forKey: "windowLock") }
     func setAnimationsEnabled(_ v: Bool) { d.set(v, forKey: "animationsEnabled") }
     func setRememberWindowPosition(_ v: Bool) { d.set(v, forKey: "rememberWindowPosition") }
+    // 开关变化落日志：用户报「没声音」时能直接看出是不是关过
+    func setSoundEnabled(_ v: Bool) {
+        d.set(v, forKey: "soundEnabled")
+        DiagnosticCenter.info("Sound", v ? "界面音效已开启" : "界面音效已关闭")
+    }
+    func setSoundVolume(_ v: Double) { d.set(min(max(v, 0), 1), forKey: "soundVolume") }
+    func setSoundCopyEnabled(_ v: Bool) {
+        d.set(v, forKey: "soundCopyEnabled")
+        DiagnosticCenter.info("Sound", v ? "复制提示音已开启" : "复制提示音已关闭")
+    }
 
     // MARK: - 开机自启动（macOS 13+ SMAppService）
     // 状态以系统登录项注册表为准（不落 UserDefaults）：用户可能在「系统设置 → 通用 → 登录项」里手动增删，
@@ -479,6 +499,7 @@ final class PreferencesManager: ObservableObject {
         "enableAI", "titleLimit", "summaryTrigger", "summaryLimit",
         "dedupEnabled", "maxScreenshots", "debounceSeconds", "windowLock",
         "animationsEnabled", "rememberWindowPosition", "attachmentsPath",
+        "soundEnabled", "soundVolume", "soundCopyEnabled",
         "attachmentsDirectoryBookmark", "screenshotSaveDirectoryBookmark",
         "screenshotSaveDirectory", "openAIBaseURL", "openAIModel", "aiConnectionKind",
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",

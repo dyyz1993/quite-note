@@ -39,6 +39,13 @@ struct V2ScreenshotView: View {
     /// 通知监听器 token（onDisappear 时移除，防止闭包持有整屏截图大图导致内存泄漏）
     @State private var notificationObservers: [NSObjectProtocol] = []
 
+    /// 快门反馈（「复制」/「存入闪记」成功后、会话关闭前的那一下）；nil = 没有进行中的反馈。
+    /// 非空期间再点复制 / 保存一律忽略（已经在收尾，不重复写剪贴板、不叠音）
+    @State private var captureFeedback: CaptureFeedback?
+
+    /// 快门反馈从出现到关闭会话的时长：留够时间看清白闪和胶囊，又不让用户觉得卡
+    static let captureFeedbackDuration: TimeInterval = 0.35
+
     /// 订阅主屏幕状态变化
     @StateObject private var primaryScreenManager = V2PrimaryScreenStateManager.shared
 
@@ -332,7 +339,7 @@ struct V2ScreenshotView: View {
     // 保存到剪贴板
     private func saveToClipboard(rect: CGRect) {
         addLog("Saving selection to clipboard...")
-        
+        guard captureFeedback == nil else { return }
         guard let finalImage = generateFinalImage(rect: rect) else { return }
 
         // 写入剪贴板
@@ -342,8 +349,69 @@ struct V2ScreenshotView: View {
         
         addLog("Saved to clipboard! Closing...")
         
-        // 关闭所有调试窗口
-        V2ScreenshotController.close()
+        finishWithCaptureFeedback(text: "已复制", effect: .shutter, in: rect)
+    }
+
+    /// 复制 / 存入闪记成功后的快门反馈：提示音 + 选区白闪 + 胶囊，稍等片刻再关会话。
+    ///
+    /// 写进剪贴板的内容（图片 / 文件路径）会作为新条目进剪贴板历史，先吞掉随之而来的捕获音，
+    /// 不该在快门之后再「叮」一声。延迟关闭只对发起它的这次会话生效：这期间会话可能已被
+    /// ESC 等动作结束，甚至已经开了新会话，不能把新会话关掉。
+    private func finishWithCaptureFeedback(text: String, effect: SoundEffectManager.Effect, in rect: CGRect) {
+        SoundEffectManager.shared.suppressNextCapture()
+        SoundEffectManager.shared.play(effect)
+
+        captureFeedback = CaptureFeedback(rect: rect, text: text)
+        // 图层刚插入就在同一拍里启动动画的话，首帧会直接落在终值（白闪看不见）：拆到下一拍
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.12)) { captureFeedback?.flashOpacity = 0 }
+            withAnimation(.easeOut(duration: ThemeDuration._200.rawValue)) { captureFeedback?.reveal = 1 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.captureFeedbackDuration) {
+            guard V2ScreenshotController.currentSessionID == sessionID else { return }
+            V2ScreenshotController.close()
+        }
+    }
+
+    /// 快门反馈图层：盖住选区的白闪 + 选区正中的胶囊（本屏局部坐标，左上原点）
+    private func captureFeedbackLayers(_ feedback: CaptureFeedback) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(Color.themeShutterFlash)
+                .frame(width: feedback.rect.width, height: feedback.rect.height)
+                .opacity(feedback.flashOpacity)
+                .position(x: feedback.rect.midX, y: feedback.rect.midY)
+
+            HStack(spacing: 6) {
+                LucideView(name: .check, size: 14, color: .themeShutterCapsuleText)
+                Text(feedback.text)
+                    .font(.themeBody)
+                    .foregroundColor(.themeShutterCapsuleText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            // 工具条同款双层玻璃底：内层（对比）贴着内容，外层（压暗）垫在最下面
+            .background(Color.themeOverlayGlassInner)
+            .background(Color.themeOverlayGlassOuter)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Color.themeShutterCapsuleBorder, lineWidth: 1))
+            .shadow(color: Color.themeShadowHeavy, radius: 6, y: 2)
+            .scaleEffect(0.9 + 0.1 * feedback.reveal)
+            .opacity(feedback.reveal)
+            .position(x: feedback.rect.midX, y: feedback.rect.midY)
+        }
+    }
+
+    /// 快门反馈的进度状态（只动 opacity / scale，不动布局）
+    private struct CaptureFeedback: Equatable {
+        /// 选区（本屏局部坐标）
+        let rect: CGRect
+        /// 胶囊文案
+        let text: String
+        /// 白闪不透明度：插入时为 1（无动画），下一拍起淡出到 0
+        var flashOpacity: Double = 1
+        /// 胶囊出现进度：插入时为 0（透明、略小），下一拍起放大淡入到 1
+        var reveal: Double = 0
     }
 
     // OCR 文字识别：用户的目的是取文字而非截图——
@@ -372,6 +440,7 @@ struct V2ScreenshotView: View {
     // 保存到闪记（同时导出文件到默认目录并复制路径）
     private func saveToFlashNotes(rect: CGRect) {
         addLog("Saving selection to flash notes...")
+        guard captureFeedback == nil else { return }
 
         guard let finalImage = generateFinalImage(rect: rect) else { return }
 
@@ -380,8 +449,7 @@ struct V2ScreenshotView: View {
 
         addLog("Saved! Closing...")
 
-        // 关闭所有调试窗口
-        V2ScreenshotController.close()
+        finishWithCaptureFeedback(text: "已存入闪记", effect: .save, in: rect)
     }
 
     var body: some View {
@@ -427,6 +495,15 @@ struct V2ScreenshotView: View {
                     V2FloatingToolbar(selection: selection, screen: screen)
                         .zIndex(1000) // ⚠️ 最顶层：工具栏始终可点击
                         .allowsHitTesting(true) // ⚠️ 关键：显式启用工具栏事件接收
+                }
+
+                // 快门反馈：选区白闪 + 「已复制 / 已存入闪记」胶囊（复制 / 存入闪记成功后）。
+                // 只画在选区所在屏（selectionScreen 是会话所属屏，不用 NSScreen.main）；
+                // 不做 transition——图层瞬时插入，之后只动 opacity / scale
+                if let feedback = captureFeedback, primaryScreenManager.selectionScreen == screen {
+                    captureFeedbackLayers(feedback)
+                        .zIndex(1500)
+                        .allowsHitTesting(false)
                 }
                 
                 // ✨ 新增：Toast 提示层
