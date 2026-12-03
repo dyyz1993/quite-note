@@ -10,9 +10,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  # write：PASS 后的基线快照要推 gh-pages 的 ui-baseline/（read 时 git 被 403 拒绝，
-  # 2026-11-25 实锤——冒烟 9/9 全过但归档步骤失败）
-  contents: write
+  contents: read
+  # write：冒烟结束后把证据产物删到只剩最近几份（tools/ui-smoke/prune_evidence_artifacts.py）。
+  # 截图不再进仓库：此前 PASS 后推 gh-pages 的 ui-baseline/ 快照已于 2026-12-03 停掉并移除
+  actions: write
 
 concurrency:
   group: ui-smoke-${{ github.ref }}
@@ -140,7 +141,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Test screenshot evidence tooling
-        run: python3 -m unittest discover -s tools/ui-smoke -p 'test_evidence.py' -v
+        run: python3 -m unittest discover -s tools/ui-smoke -p 'test_*.py' -v
 
       - name: 取产物（局域网副本优先）
         id: fetch
@@ -225,52 +226,17 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      # 成功时的截图基准快照：推到 gh-pages 的 ui-baseline/（持久，不受 artifact 30 天限制），
-      # 供后续回归对比：https://dyyz1993.github.io/quite-note/ui-baseline/
-      - name: Snapshot UI baseline (PASS only)
-        if: success()
+      # 证据只留在 Actions 产物里（按天保留 30 天），条数在这里收口：只留最近 KEEP 份，更早的删掉。
+      # 截图、录屏是构建产物，不进仓库——此前 PASS 后推到 gh-pages 的 ui-baseline/ 快照已于
+      # 2026-12-03 停掉并移除（32 份 × ~100 MB 把 Pages 顶到 2.96 GB，标称上限 1 GB，而 appcast
+      # 也托管在同一个 Pages 上）。GitHub 的产物保留只按天算，没有"按份数保留"的设置
+      - name: Prune old UI evidence artifacts (keep latest 5)
+        if: always()
+        # 收口失败不影响冒烟结论；但"跳过"和"成功"同色，改过这一步要读日志确认真的删了
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          KEEP: 5
         run: |
-          RUN_DIR="$(find tools/ui-smoke/runs -maxdepth 1 -type d -name 'ui-*' -print -quit)"
-          [[ -n "$RUN_DIR" ]] || { echo "UI run directory missing" >&2; exit 2; }
-          GH_DIR="$RUNNER_TEMP/gh-pages-baseline"
-          rm -rf "$GH_DIR"
-          # 只取 latest.json，不取历史截图：基线每版 80 多 MB、已积累十几版，而测试机到
-          # GitHub 的 git 链路只有几十 KB/s——整分支克隆曾拖到几十分钟甚至几小时，
-          # 后面排队的 run 全被堵住（2026-11-27 实测 12 分钟只下了 33MB）。
-          #   --filter=blob:none  历史截图的文件内容不下（只拿目录树）
-          #   --sparse            克隆后先只铺顶层文件
-          #   sparse-checkout     工作区只留 ui-baseline/latest.json（快照脚本只写这一个
-          #                       文件，新基线目录是整目录新增，用不到旧截图的内容）
-          # HTTP/1.1 必须在克隆前配置（HTTP/2 大传输在本机链路上会被中途掐断，
-          # 2026-11-25 实锤 "HTTP/2 stream was not closed cleanly"）+ 失败重试一次；
-          # 仍失败则跳过基线快照（冒烟结果与证据上传不受影响）
-          git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone --depth 1 --filter=blob:none --sparse --branch gh-pages \
-            "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" "$GH_DIR" \
-            || { sleep 10; rm -rf "$GH_DIR"; git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone --depth 1 --filter=blob:none --sparse --branch gh-pages \
-                   "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" "$GH_DIR"; } \
-            || { echo "gh-pages 克隆失败（网络），跳过基线快照"; exit 0; }
-          git -C "$GH_DIR" sparse-checkout set --no-cone '/ui-baseline/latest.json'
-          python3 tools/ui-smoke/snapshot_ui_baseline.py "$RUN_DIR" "$GH_DIR" \
-            || { echo "快照未生成（非 PASS？）"; exit 0; }
-          cd "$GH_DIR"
-          # 本机到 GitHub 的链路慢且不稳：基线截图的包超过默认 1MB postBuffer 时
-          # 推送会被 400 拒（RPC failed; HTTP 400，2026-11-25 实锤）。放大缓冲 +
-          # 锁 HTTP/1.1 + 失败重试一次
-          git config http.postBuffer 524288000
-          git config http.version HTTP/1.1
-          if git status --porcelain | grep -q .; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            # --sparse：新基线目录在稀疏检出范围之外，不加这个 git 会拒绝添加
-            git add --sparse ui-baseline
-            git commit -m "ui-baseline: ${GITHUB_SHA::8} [skip ci]"
-            # 推送直连：runner 进程配了代理后下载快、上传慢（基线 80 多 MB 实测经代理 42 秒、直连 25 秒），
-            # 这一条用空的 http.proxy 把环境变量里的代理顶掉
-            git -c http.proxy= push origin gh-pages || { sleep 15; git -c http.proxy= push origin gh-pages; }
-            echo "基线已推送到 gh-pages"
-          else
-            echo "基线无变化"
-          fi
+          python3 tools/ui-smoke/prune_evidence_artifacts.py --keep "$KEEP"
