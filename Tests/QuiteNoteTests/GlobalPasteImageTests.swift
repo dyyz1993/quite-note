@@ -114,7 +114,10 @@ final class GlobalPasteImageTests: XCTestCase {
         // 再按一次 ⌘V：历史里已能按哈希找回这条，返回同一条记录，不重复建
         let second = try XCTUnwrap(service.saveClipboardImage(image: image, payload: payload, sourceApp: "Tests"))
         XCTAssertEqual(second, first)
-        XCTAssertEqual(store.records.filter { $0.type == .image }.count, 1)
+        // 只数这张图的记录：测试进程共用一个隔离库，别的用例落过盘的图片记录可能在本用例跑到一半时被
+        // RecordStore 的后台加载读进来（2026-12-03 CI 实锤：负载高时数到 3）。「不重复」问的是同一张图
+        // 是否只建了一条，不是库里总共有没有别的图
+        XCTAssertEqual(store.records.filter { $0.type == .image && $0.hash == payload.hash }.count, 1)
     }
 
     func testSaveClipboardImageRejectsFailedOrOversizedPayload() {
