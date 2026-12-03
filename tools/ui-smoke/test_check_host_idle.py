@@ -61,6 +61,43 @@ class DecideTests(unittest.TestCase):
         self.assertFalse(idle.decide(300, "访达", {}, idle_limit=600, is_desktop=True)[0])
 
 
+class OwnRunInputTests(unittest.TestCase):
+    """冒烟自己的合成输入也算键鼠输入：落在上一轮冒烟的时间窗里就不算有人在用。"""
+
+    WINDOW = (1000.0, 1060.0)   # 上一轮冒烟 1000 开始、1060 结束
+    NOW = 1100.0
+
+    def test_input_inside_the_previous_run_window_is_ours(self):
+        self.assertTrue(idle.input_belongs_to_own_run(50, self.WINDOW, now=self.NOW))    # 1050：跑的过程中
+        self.assertTrue(idle.input_belongs_to_own_run(38, self.WINDOW, now=self.NOW))    # 1062：收尾 + 时钟误差
+        self.assertFalse(idle.input_belongs_to_own_run(30, self.WINDOW, now=self.NOW))   # 1070：结束后有人碰了
+        self.assertFalse(idle.input_belongs_to_own_run(105, self.WINDOW, now=self.NOW))  # 995：开始之前
+        self.assertFalse(idle.input_belongs_to_own_run(50, None, now=self.NOW))          # 没有上一轮记录
+        self.assertFalse(idle.input_belongs_to_own_run(-1, self.WINDOW, now=self.NOW))
+
+    def test_decide_ignores_our_own_input_but_keeps_everything_else(self):
+        self.assertEqual(idle.decide(idle=50, front="访达", foreign={}, is_desktop=True, own_run=self.WINDOW, now=self.NOW), (True, []))
+        # 窗口外的输入照常拦
+        free, reasons = idle.decide(idle=30, front="微信", foreign={}, own_run=self.WINDOW, now=self.NOW)
+        self.assertEqual((free, reasons), (False, ["30 秒前还有键鼠输入", "前台应用是「微信」"]))
+        # 自己的输入不能盖过屏幕上的别的窗口
+        free, reasons = idle.decide(idle=50, front="访达", foreign={"微信": 1}, is_desktop=True, own_run=self.WINDOW, now=self.NOW)
+        self.assertEqual((free, reasons), (False, ["屏幕上有别的应用的窗口：微信（1 个）"]))
+
+    def test_marker_file_is_read_defensively(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "last-run.json"
+            self.assertIsNone(idle.last_run_window(marker))                     # 没有文件
+            marker.write_text(json.dumps({"run_id": "ui-x", "start": 1000.0, "end": 1060.0}), encoding="utf-8")
+            self.assertEqual(idle.last_run_window(marker), (1000.0, 1060.0))
+            marker.write_text(json.dumps({"run_id": "ui-x", "start": 1000.0, "end": None}), encoding="utf-8")
+            self.assertIsNone(idle.last_run_window(marker))                     # 还没跑完（没写 end）
+            marker.write_text("{not json", encoding="utf-8")
+            self.assertIsNone(idle.last_run_window(marker))
+            marker.write_text(json.dumps({"run_id": "ui-x", "start": 1060.0, "end": 1000.0}), encoding="utf-8")
+            self.assertIsNone(idle.last_run_window(marker))                     # 坏记录
+
 class ForeignWindowsTests(unittest.TestCase):
     def test_counts_only_normal_layer_opaque_windows_of_other_apps(self):
         windows = [
@@ -125,6 +162,14 @@ class MainExitCodeTests(unittest.TestCase):
     def test_idle_seconds_flag_is_honoured(self):
         self.assertEqual(self._main("Finder", 200, {}, "--idle-seconds", "600", bundle="com.apple.finder")[0], 3)
         self.assertEqual(self._main("Finder", 200, {}, "--idle-seconds", "120", bundle="com.apple.finder")[0], 0)
+
+    def test_main_uses_the_marker(self):
+        # 没有上一轮记录：45 秒前的输入就是有人在用
+        self.assertEqual(self._main("访达", 45, {}, bundle="com.apple.finder")[0], 3)
+        with mock.patch.object(idle, "last_run_window", return_value=(idle.time.time() - 300, idle.time.time() - 10)):
+            code, out = self._main("访达", 45, {}, bundle="com.apple.finder")
+        self.assertEqual(code, 0)
+        self.assertIn("上一轮冒烟自己的", out)
 
     def test_front_app_parses_lsappinfo_output(self):
         sample = '"LSDisplayName"="访达"\n"CFBundleIdentifier"="com.apple.finder"\n'

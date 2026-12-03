@@ -10,6 +10,10 @@
   2. 屏幕上有不属于冒烟基础设施的窗口（按窗口 owner 判断，层 0、尺寸 ≥ 80x40、不透明）；
   3. 前台应用不是访达 / 桌面（只记录；和 1 同时成立才停——人离开后前台停在别的应用是常态）。
 
+冒烟自己的合成输入也会重置 HIDIdleTime，所以连续两轮 CI 冒烟背靠背时，第二轮会被信号 1 误拦。
+run_ui_smoke.sh 把每一轮的 [开始, 结束] 写进 LAST_RUN_MARKER；最近一次输入落在这个窗口里就是
+上一轮冒烟自己的，不算有人在用。窗口之外（冒烟结束后有人碰了键鼠）照常拦。
+
 用法（需要带 PyObjC 的 Python，比如测试机的 QuitenoteRunnerPython）:
   python3 check_host_idle.py            # 空闲 → exit 0；占用 → 打印原因，exit 3
   python3 check_host_idle.py --idle-seconds 120 --json
@@ -22,6 +26,7 @@ import collections
 import json
 import subprocess
 import sys
+import time
 
 try:
     from Quartz import CGWindowListCopyWindowInfo, kCGWindowListOptionOnScreenOnly, kCGNullWindowID
@@ -35,6 +40,21 @@ ALLOWED_OWNERS = {
 }
 # 「前台是桌面」按 bundle id 判：中文系统上访达显示为「访达」，按名字比会把它当成别的应用
 DESKTOP_BUNDLE = "com.apple.finder"
+# 上一轮冒烟自己写的 {"run_id", "start", "end"}（epoch 秒）。run_ui_smoke.sh 里是同一个路径，改一处要改两处
+LAST_RUN_MARKER = "/tmp/quitenote-ui-smoke/last-run.json"
+# 冒烟结束时刻之后这么久以内的输入仍算冒烟自己的（收尾点击 / 时钟误差）
+OWN_RUN_SLACK_SECONDS = 2.0
+
+
+def last_run_window(path=LAST_RUN_MARKER):
+    """上一轮冒烟的 (开始, 结束) 墙钟时间；没有记录 / 记录坏了返回 None。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        start, end = float(data["start"]), float(data["end"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (start, end) if start <= end else None
 
 
 def front_app() -> tuple[str, str]:
@@ -80,12 +100,22 @@ def foreign_windows(owners_allowed=ALLOWED_OWNERS, enumerate_windows=None) -> di
     return dict(owners)
 
 
-def decide(idle: int, front: str, foreign: dict, idle_limit: int = 120, is_desktop: bool = False) -> tuple[bool, list[str]]:
+def input_belongs_to_own_run(idle: int, own_run=None, now=None, slack: float = OWN_RUN_SLACK_SECONDS) -> bool:
+    """最近一次键鼠输入（now - idle）是否落在上一轮冒烟的 [开始, 结束 + slack] 里。"""
+    if own_run is None or idle < 0:
+        return False
+    last_input_at = (time.time() if now is None else now) - idle
+    return own_run[0] <= last_input_at <= own_run[1] + slack
+
+
+def decide(idle: int, front: str, foreign: dict, idle_limit: int = 120, is_desktop: bool = False,
+           own_run=None, now=None) -> tuple[bool, list[str]]:
     """返回 (是否空闲, 原因列表)。纯函数，单测在这里下功夫。
 
-    front 只用于显示；is_desktop 表示前台是桌面（访达），由调用方按 bundle id 判。"""
+    front 只用于显示；is_desktop 表示前台是桌面（访达），由调用方按 bundle id 判；
+    own_run = 上一轮冒烟的 (开始, 结束)，最近一次输入若是它自己的合成输入就不算有人在用。"""
     reasons = []
-    if 0 <= idle < idle_limit:
+    if 0 <= idle < idle_limit and not input_belongs_to_own_run(idle, own_run, now):
         reasons.append(f"{idle} 秒前还有键鼠输入")
         if not is_desktop and front:
             reasons.append(f"前台应用是「{front}」")
@@ -104,13 +134,16 @@ def main(argv=None) -> int:
 
     front, front_bundle = front_app()
     idle, foreign = idle_seconds(), foreign_windows()
-    free, reasons = decide(idle, front, foreign, args.idle_seconds, is_desktop=front_bundle == DESKTOP_BUNDLE)
+    own_run = last_run_window()
+    free, reasons = decide(idle, front, foreign, args.idle_seconds, is_desktop=front_bundle == DESKTOP_BUNDLE, own_run=own_run)
     result = {"free": free, "front": front, "front_bundle": front_bundle, "idle_seconds": idle,
-              "foreign_windows": foreign, "reasons": reasons}
+              "foreign_windows": foreign, "last_run": own_run, "reasons": reasons}
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif free:
-        print(f"测试机空闲：前台={front or '桌面'} 键鼠空闲={idle}s 屏幕上没有别的应用窗口")
+        own = f"，最近一次输入是上一轮冒烟自己的（结束于 {int(time.time() - own_run[1])} 秒前）" \
+            if own_run and 0 <= idle < args.idle_seconds else ""
+        print(f"测试机空闲：前台={front or '桌面'} 键鼠空闲={idle}s 屏幕上没有别的应用窗口{own}")
     else:
         print("测试机正被占用，冒烟不运行——" + "；".join(reasons))
     return 0 if free else 3

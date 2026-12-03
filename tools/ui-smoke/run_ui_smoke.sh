@@ -149,6 +149,19 @@ APP_PATH="$WORKTREE/Quite Note Dev.app"
 mkdir -p "$RUN_DIR/screenshots" "$STORAGE_ROOT"
 mkdir -p "$RUN_DIR/recordings"
 
+# 记下这一轮的 [开始, 结束]：冒烟自己的合成输入会重置键鼠空闲时间，下一轮的占用闸门
+# （check_host_idle.py，同一个 LAST_RUN_MARKER）据此不把背靠背的下一轮误拦成「有人在用」
+LAST_RUN_MARKER="/tmp/quitenote-ui-smoke/last-run.json"
+python3 - "$LAST_RUN_MARKER" "$RUN_ID" <<'PY'
+import json, sys, time
+path, run_id = sys.argv[1:]
+with open(path + ".tmp", "w", encoding="utf-8") as fh:
+    json.dump({"run_id": run_id, "start": time.time(), "end": None}, fh)
+import os; os.replace(path + ".tmp", path)
+PY
+write_run_end() { python3 -c 'import json,sys,time; p=sys.argv[1]; d=json.load(open(p)); d["end"]=time.time(); json.dump(d, open(p+".tmp","w")); import os; os.replace(p+".tmp", p)' "$LAST_RUN_MARKER" 2>/dev/null || true; }
+trap write_run_end EXIT   # 第 600 行附近的 cleanup 会接管 trap，那里把 write_run_end 一起带上
+
 # 全量用例及执行顺序（computer_use_smoke.py 的 suite_map 按这个顺序执行）
 ALL_SUITES=(launch flash-notes clipboard launcher settings devcore screenshot-toolbar cleanup)
 
@@ -584,7 +597,7 @@ cleanup() {
   fi
   if [[ "$KEEP_DATA" != true ]]; then rm -rf "$STORAGE_ROOT"; fi
 }
-trap cleanup EXIT INT TERM
+trap 'write_run_end; cleanup' EXIT INT TERM
 
 if [[ ! -d "$STORAGE_ROOT" ]]; then
   echo "BLOCKED: isolated storage root was not created: $STORAGE_ROOT" >&2
