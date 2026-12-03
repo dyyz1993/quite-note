@@ -1,0 +1,118 @@
+name: Pages
+
+# 站点每次整站重新合成，两部分来源不同：
+#   appcast.xml    在线更新源。release.yml 往 gh-pages 分支推（那个分支只剩这一个文件）
+#   ui-evidence/   最新一轮 main 冒烟的截图画廊。从 Actions 产物现场生成（tools/ui-smoke/build_evidence_gallery.py），
+#                  不进 git
+# 触发：
+#   gh-pages 有新提交           → appcast 变；画廊取「最新一次成功的冒烟」的产物（通常不变）
+#   UI Smoke 在 main 上跑成功   → 画廊变；appcast 取 gh-pages 当时的 HEAD
+# 两条触发共用一个并发组（不取消进行中的），串行 + 现取现合成，谁都不会把对方的老版本盖回去。
+# 回滚到「分支出站」：gh api -X PUT repos/dyyz1993/quite-note/pages \
+#   -f build_type=legacy -f 'source[branch]=gh-pages' -f 'source[path]=/'
+on:
+  push:
+    branches: [gh-pages]
+  workflow_run:
+    workflows: ["UI Smoke"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pages-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Compose site and deploy to Pages
+    runs-on: ubuntu-latest
+    # 冒烟失败不重新部署（线上留着上一轮成功的画廊）
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Take appcast.xml from gh-pages (latest commit only)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+          sparse-checkout: appcast.xml
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Take the gallery builder from the default branch
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/ui-smoke/build_evidence_gallery.py
+          sparse-checkout-cone-mode: false
+          path: tools-src
+
+      - name: Locate the smoke run whose evidence goes on the page
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            RUN_ID="${{ github.event.workflow_run.id }}"
+          else
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ui-smoke.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          [ -n "$RUN_ID" ] || { echo "找不到成功的 main 冒烟 run"; exit 1; }
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "证据来自冒烟 run $RUN_ID"
+
+      - name: Download its UI evidence artifact
+        # 产物可能已被收口步骤删掉（连续失败太多轮）：拿不到就只部署 appcast，画廊留一句说明
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: QuiteNoteUI-*
+          run-id: ${{ steps.latest.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: evidence
+          merge-multiple: true
+
+      - name: Build the screenshot gallery (appcast must ship regardless)
+        run: |
+          set -uo pipefail
+          mkdir -p site/ui-evidence
+          RUN_DIR="$(dirname "$(find evidence/ -maxdepth 3 -name manifest.json -print -quit 2>/dev/null)")"
+          if [ -z "$RUN_DIR" ] || [ ! -f "$RUN_DIR/manifest.json" ]; then
+            echo "::warning::冒烟 run ${{ steps.latest.outputs.run_id }} 的证据产物已不在，画廊只放说明页"
+            echo "<!doctype html><meta charset=utf-8><p>冒烟 run ${{ steps.latest.outputs.run_id }} 的证据产物已不在（产物只保留最近几份），页面暂时无法展示截图。</p>" > site/ui-evidence/index.html
+            exit 0
+          fi
+          python3 -m pip install --quiet pillow
+          python3 tools-src/tools/ui-smoke/build_evidence_gallery.py --run-dir "$RUN_DIR" --out site/ui-evidence \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.latest.outputs.run_id }}" \
+            --artifact-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.latest.outputs.run_id }}/artifacts"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify the live appcast is what we just deployed
+        run: |
+          set -uo pipefail
+          WANT="$(shasum -a 256 site/appcast.xml | cut -d' ' -f1)"
+          for i in $(seq 1 18); do
+            GOT="$(curl -fsSL -H 'Cache-Control: no-cache' "https://dyyz1993.github.io/quite-note/appcast.xml?t=$(date +%s)" 2>/dev/null | shasum -a 256 | cut -d' ' -f1)"
+            if [ "$GOT" = "$WANT" ]; then echo "线上 appcast 与 gh-pages HEAD 一致（第 $i 次检查）"; exit 0; fi
+            echo "线上 appcast 还没更新（第 $i 次检查），等 CDN…"; sleep 10
+          done
+          echo "::error title=appcast 没有更新::部署后 3 分钟，线上 appcast 仍与 gh-pages HEAD 不一致"
+          exit 1

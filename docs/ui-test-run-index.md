@@ -2,9 +2,11 @@
 
 本文件是 UI 回归证据的长期索引。每个 Tag / 发布候选必须有一行绿色记录；普通 Commit 按增量策略记录最近绿色 run。不要把报告本体提交进仓库。
 
-**证据的存放（2026-12-03 起）**：截图和录屏是构建产物，只留在 Actions 产物 `QuiteNoteUI-<full-commit>` 里（保留期最长 90 天；每次冒烟后删到日常提交只剩最近 5 份，发版轮——提交上打着 tag——不占名额、不删：`tools/ui-smoke/prune_evidence_artifacts.py`），不进仓库。此前每次 PASS 后推到 gh-pages `ui-baseline/` 的快照已停并移除（32 份 × ~100 MB，Pages 站点被顶到 2.96 GB，而 appcast 托管在同一个站点）；下表 Notes 里的 `gh-pages ui-baseline/...` 路径已不存在，要翻旧截图只能从 gh-pages 提交 `ff4c1b90` 恢复（`git checkout ff4c1b90 -- ui-baseline`）。超过保留范围的 run 只剩本表的文字记录。
+**证据的存放（2026-12-03 起）**：截图和录屏是构建产物，只留在 Actions 产物 `QuiteNoteUI-<full-commit>` 里（保留期最长 90 天；每次冒烟后删到日常提交只剩最近 5 份，发版轮——提交上打着 tag——不占名额、不删：`tools/ui-smoke/prune_evidence_artifacts.py`），不进仓库。此前每次 PASS 后推到 gh-pages `ui-baseline/` 的快照已停并移除（32 份 × ~100 MB，Pages 站点被顶到 2.96 GB，而 appcast 托管在同一个站点）；下表 Notes 里的 `gh-pages ui-baseline/...` 路径已不存在，要翻旧截图只能从 gh-pages 提交 `ff4c1b90` 恢复（`git checkout ff4c1b90 -- ui-baseline`）。超过保留范围的 run 只剩本表的文字记录。站点（`appcast.xml` + `ui-evidence/`）由 `pages.yml` 每次整站重新合成：gh-pages 有新提交或 UI Smoke 在 main 上跑成功时触发。
 
 ## 查看入口
+
+想在浏览器里直接看图：<https://dyyz1993.github.io/quite-note/ui-evidence/>——最新一轮 main 冒烟的截图画廊（Pages 工作流从 Actions 产物现场生成，每次冒烟后覆盖，不进仓库；`pages.yml`）。
 
 1. 打开本文件，按 Tag / Commit 找到对应 GitHub Run。
 2. 进入 Run URL 的 Artifacts 区域。
