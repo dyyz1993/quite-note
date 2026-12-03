@@ -34,7 +34,8 @@ env:
   NOTARY_PROFILE: quitenote-notary
 
 permissions:
-  contents: write   # 允许 GITHUB_TOKEN 创建 Release
+  contents: write   # 允许 GITHUB_TOKEN 创建 Release、推 gh-pages
+  actions: write    # 允许派发 pages.yml（发版后线上 appcast 靠它部署，见「部署 GitHub Pages」步骤）
 
 jobs:
   release:
@@ -175,6 +176,31 @@ jobs:
           git commit -m "appcast: ${TAG_NAME} [skip ci]" || { echo "appcast 无变化"; exit 0; }
           git push origin gh-pages
           echo "appcast 已推送 gh-pages"
+
+      # Pages 站点自 2026-12-03 起由 pages.yml 整站合成部署（appcast + 画廊）。用 GITHUB_TOKEN 推 gh-pages
+      # 不会触发 push 事件（GitHub 防递归），pages.yml 的 push 触发器对这里推的提交永远不响——所以显式派发一次，
+      # 并盯到它结束。v1.9.0 发版实锤：gh-pages 已有 1.9.0，线上 appcast 还停在 1.8.1，手工派发才上线
+      - name: 部署 GitHub Pages（线上 appcast 靠这一步才更新）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 留 2 分钟时钟误差：runner 和 GitHub 的钟不一定对得齐，卡得太死会把刚派发的 run 认成旧的
+          SINCE_EPOCH=$(( $(date -u +%s) - 120 ))
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+          # 派发到入队有几秒延迟；按创建时间认出这一次，别盯到旧的
+          RUN_ID=""
+          for _ in $(seq 1 12); do
+            RUN_ID="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pages.yml --event workflow_dispatch --limit 3 \
+              --json databaseId,createdAt --jq "[.[] | select((.createdAt | fromdateiso8601) >= $SINCE_EPOCH)][0].databaseId")"
+            [ -n "$RUN_ID" ] && break
+            sleep 5
+          done
+          [ -n "$RUN_ID" ] || { echo "::error title=pages.yml 没有入队::派发后 60 秒内没看到 run，线上 appcast 可能没更新"; exit 1; }
+          echo "pages.yml run: $RUN_ID"
+          gh run watch "$RUN_ID" --repo "$GITHUB_REPOSITORY" --exit-status \
+            || { echo "::error title=Pages 部署失败::线上 appcast 可能没更新，看 run $RUN_ID 的日志"; exit 1; }
+          echo "Pages 部署完成，线上 appcast 已更新（pages.yml 自带部署后比对）"
 
       - name: 清理临时钥匙串
         if: always()
