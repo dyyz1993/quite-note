@@ -1,56 +1,45 @@
 import AppKit
-import AVFoundation
+import AudioToolbox
 
 /// 跑在 XCTest 进程里时不真发声：`swift test` 跑在开发机 / 测试机上，不该突然响
 private let soundSilencedForTestRunner = NSClassFromString("XCTestCase") != nil
 
-/// 音效播放器的最小抽象（包一层 AVAudioPlayer；单测用假对象）
+/// 音效播放器的最小抽象（包一层 AudioServices 系统音效；单测用假对象）
 protocol SoundPlaying: AnyObject {
-    /// 按系统音效名（`/System/Library/Sounds/<name>.aiff`）载入；找不到返回 nil
+    /// 按系统音效名（`/System/Library/Sounds/<name>.aiff`）登记；文件不存在返回 nil
     static func load(name: String) -> Self?
-    /// 音量 0...1
-    var volume: Float { get set }
-    /// 预热：把音频队列建好（进程里第一次会初始化 CoreAudio，可能卡好几秒），不发声
-    func prepare()
-    func stop()
     func play()
 }
 
-/// macOS 系统音效播放器。所有方法只在 `SoundEffectManager.playbackQueue` 上被调用。
+/// macOS 系统音效播放器，走 `AudioServicesPlaySystemSound`（由系统的声音服务在进程外播放）。
 ///
-/// 不用 `NSSound`：它底下就是 AVAudioPlayer，而且第一次 `play()` 会在调用线程上同步初始化 CoreAudio
-/// （2026-12-03 测试机 hang-sample 实锤：`-[NSSound play]` → `AudioQueueNewOutput` → `HALSystem::InitializeDevices`
-/// → `AudioDriverPlugInOpen` → `IOServiceOpen`，主线程卡了 ≥ 2 秒）。
+/// 为什么不用 `NSSound` / `AVAudioPlayer`：它们在本进程里初始化 CoreAudio、直接打开音频设备。App 带着
+/// hardened runtime + `com.apple.security.device.audio-input`（录屏要麦克风）时，这一步会触发麦克风授权框，
+/// 并且卡到用户点掉为止——哪怕只是放一声提示音（2026-12-03 在测试机 GUI 会话里用探针 App 实锤：
+/// 同一个带权利的签名身份，AVAudioPlayer 第一次 `play()` 弹「想要访问麦克风」并阻塞，AudioServices 两次都不弹）。
+/// AudioServices 的代价是没有音量接口：响度跟随系统「提示音」音量。
 final class SystemSoundPlayer: SoundPlaying {
-    private let player: AVAudioPlayer
+    private let soundID: SystemSoundID
 
-    private init(player: AVAudioPlayer) {
-        self.player = player
+    private init(soundID: SystemSoundID) {
+        self.soundID = soundID
     }
 
     static func load(name: String) -> SystemSoundPlayer? {
         let url = URL(fileURLWithPath: "/System/Library/Sounds/\(name).aiff")
-        guard FileManager.default.fileExists(atPath: url.path),
-              let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
-        return SystemSoundPlayer(player: player)
-    }
-
-    var volume: Float {
-        get { player.volume }
-        set { player.volume = newValue }
-    }
-
-    func prepare() {
-        player.prepareToPlay()
-    }
-
-    func stop() {
-        player.stop()
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        var soundID: SystemSoundID = 0
+        guard AudioServicesCreateSystemSoundID(url as CFURL, &soundID) == noErr else { return nil }
+        // 当作界面提示音：跟随系统设置的「提示音音量」，用户关掉「播放用户界面音效」时也一起安静
+        var isUISound: UInt32 = 1
+        AudioServicesSetProperty(kAudioServicesPropertyIsUISound, UInt32(MemoryLayout<SystemSoundID>.size), &soundID,
+                                 UInt32(MemoryLayout<UInt32>.size), &isUISound)
+        return SystemSoundPlayer(soundID: soundID)
     }
 
     func play() {
         guard !soundSilencedForTestRunner else { return }
-        player.play()
+        AudioServicesPlaySystemSound(soundID)
     }
 }
 
@@ -58,11 +47,8 @@ final class SystemSoundPlayer: SoundPlaying {
 ///
 /// 全部用 macOS 系统音效，不打包资源。用法：`SoundEffectManager.shared.play(.capture)`（主线程）。
 /// 播不播由纯函数 `decide` 决定，顺序固定：
-/// 总开关 → 「复制时响」→ 录屏静音 → 下一次捕获抑制 → 同效果 120ms 节流 → 音量（全局 × 效果系数）。
-///
-/// 决策在主线程，**发声在后台串行队列**：进程里第一次出声要初始化 CoreAudio，慢的机器上要好几秒
-/// （2026-12-03 测试机实锤卡主线程 ≥ 2 秒，冒烟「点复制后截图遮罩没有收起」）。启动时就在这条队列上
-/// 把全部音效预热一遍，用户第一次触发时通常已经就绪。
+/// 总开关 → 「复制时响」→ 录屏静音 → 下一次捕获抑制 → 同效果 120ms 节流。
+/// 响度跟随系统「提示音」音量，App 内不单独调（见 `SystemSoundPlayer` 的说明）。
 @MainActor
 final class SoundEffectManager {
     static let shared = SoundEffectManager()
@@ -81,33 +67,25 @@ final class SoundEffectManager {
         /// 操作失败的提示（错误 toast）
         case error
 
-        /// 本效果对应的映射表那一行；表里缺这一行时退回 Tink（`SoundEffectTests` 钉住每个效果都有行）
-        var mapping: Mapping {
-            SoundEffectManager.mappings[self] ?? Mapping(sound: "Tink", scale: 1.0)
+        /// 本效果对应的系统音效名；表里缺这一行时退回 Tink（`SoundEffectTests` 钉住每个效果都有行）
+        var soundName: String {
+            SoundEffectManager.mappings[self] ?? "Tink"
         }
     }
 
-    /// 映射表的一行：系统音效名 + 相对音量系数
-    struct Mapping: Equatable {
-        /// `/System/Library/Sounds` 下的文件名（不带 .aiff）
-        let sound: String
-        /// 相对全局音量的系数 0...1
-        let scale: Double
-    }
-
-    /// 效果 → 系统音效。一行一个效果，换音色 / 调相对音量只改这张表。
-    /// 名字必须真实存在（`SoundEffectTests` 逐个载入验证），写错只会静默跳过并告警一次。
-    nonisolated static let mappings: [Effect: Mapping] = [
-        .capture:     Mapping(sound: "Tink",    scale: 0.6),
-        .paste:       Mapping(sound: "Sosumi",  scale: 1.0),
-        .save:        Mapping(sound: "Glass",   scale: 1.0),
-        .shutter:     Mapping(sound: "Pop",     scale: 1.0),
-        .recordStart: Mapping(sound: "Morse",   scale: 1.0),
-        .recordStop:  Mapping(sound: "Bottle",  scale: 1.0),
-        .error:       Mapping(sound: "Basso",   scale: 0.5),
+    /// 效果 → `/System/Library/Sounds` 下的文件名（不带 .aiff）。一行一个效果，换音色只改这张表。
+    /// 名字必须真实存在（`SoundEffectTests` 逐个登记验证），写错只会静默跳过并告警一次。
+    nonisolated static let mappings: [Effect: String] = [
+        .capture:     "Tink",
+        .paste:       "Sosumi",
+        .save:        "Glass",
+        .shutter:     "Pop",
+        .recordStart: "Morse",
+        .recordStop:  "Bottle",
+        .error:       "Basso",
     ]
 
-    /// 同一个效果两次播放的最小间隔（连续 ⌘C 时不叠音）
+    /// 同一个效果两次播放的最小间隔（连续 ⌘C 时不叠音；AudioServices 也停不下来，只能靠节流）
     nonisolated static let throttleInterval: TimeInterval = 0.12
     /// `suppressNextCapture()` 的有效期：截图写进剪贴板后，图片条目要等后台编码完才进历史
     nonisolated static let captureSuppressWindow: TimeInterval = 2.0
@@ -121,8 +99,6 @@ final class SoundEffectManager {
         var enabled: Bool
         /// 设置里的「复制时响」
         var copyEnabled: Bool
-        /// 设置里的全局音量 0...1
-        var volume: Double
         /// 录屏进行中（倒计时 / 起流 / 录制 / 暂停 / 收尾）
         var isRecordingActive: Bool
         /// 这一次 `.capture` 在 `suppressNextCapture()` 的有效期内
@@ -134,8 +110,7 @@ final class SoundEffectManager {
     }
 
     enum PlaybackDecision: Equatable {
-        /// 播放；音量 = 全局音量 × 效果系数
-        case play(volume: Double)
+        case play
         case skip(SkipReason)
 
         enum SkipReason: Equatable {
@@ -147,7 +122,7 @@ final class SoundEffectManager {
         }
     }
 
-    /// 播不播、多大声。只做判断，不碰 NSSound、不读偏好——单测直接喂输入。
+    /// 播不播。只做判断，不碰音频、不读偏好——单测直接喂输入。
     nonisolated static func decide(_ query: PlaybackQuery) -> PlaybackDecision {
         guard query.enabled else { return .skip(.disabled) }
         if query.effect == .capture, !query.copyEnabled { return .skip(.copySoundDisabled) }
@@ -157,8 +132,7 @@ final class SoundEffectManager {
         if let last = query.lastPlayedAt, query.now - last < throttleInterval {
             return .skip(.throttled)
         }
-        let scale = mappings[query.effect]?.scale ?? 1.0
-        return .play(volume: query.volume * scale)
+        return .play
     }
 
     // MARK: - 状态
@@ -167,7 +141,7 @@ final class SoundEffectManager {
     /// 录制 / 暂停 / 收尾），单测注入常值。
     var isRecordingActive: @MainActor () -> Bool = { V2RecordingController.shared.isRunning }
 
-    /// 发声队列：播放器的 prepare / stop / play 只在这条串行队列上跑，主线程永远不等 CoreAudio
+    /// 发声队列：登记 / 播放只在这条串行队列上跑，主线程不等任何系统音频服务
     nonisolated static let playbackQueue = DispatchQueue(label: "com.quitenote.sound.playback", qos: .userInitiated)
 
     /// 按系统音效名取播放器（默认系统音效；单测注入假对象）
@@ -177,7 +151,7 @@ final class SoundEffectManager {
     /// 把一段「真正发声」的工作派到后台（单测注入同步执行 / 只记录不执行）
     private let dispatch: (@escaping () -> Void) -> Void
 
-    /// 已载入的播放器，按音效名缓存（多个效果共用同一个音时也只载一次）
+    /// 已登记的播放器，按音效名缓存（多个效果共用同一个音时也只登记一次）
     private var players: [String: SoundPlaying] = [:]
     /// 各效果上一次真正播出的时刻（被跳过的请求不记）
     private var lastPlayedAt: [Effect: TimeInterval] = [:]
@@ -190,18 +164,11 @@ final class SoundEffectManager {
     init(
         loader: @escaping (String) -> SoundPlaying? = SystemSoundPlayer.load(name:),
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        prewarm: Bool = true,
         dispatch: @escaping (@escaping () -> Void) -> Void = { SoundEffectManager.playbackQueue.async(execute: $0) }
     ) {
         self.loader = loader
         self.clock = clock
         self.dispatch = dispatch
-        // 预热：把全部用到的音效载入并在后台建好音频队列（进程里第一次 = 初始化 CoreAudio）。放在 init 里
-        // 而不是等第一次 play：那时用户正等着看结果，卡 1~2 秒就是一次卡顿
-        if prewarm {
-            let players = Effect.allCases.compactMap { player(for: $0) }
-            dispatch { players.forEach { $0.prepare() } }
-        }
         // ⌘C 捕获音：监听历史库的「新条目入列」通知，不碰 ClipboardMonitor 的轮询热路径
         clipboardObserver = QuiteNoteNotification.observe(.clipboardEntryAdded, observer: self) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -209,7 +176,7 @@ final class SoundEffectManager {
             }
         }
         let prefs = PreferencesManager.shared
-        DiagnosticCenter.info("Sound", "界面音效已启动：总开关 \(prefs.soundEnabled ? "开" : "关") · 音量 \(Int((prefs.soundVolume * 100).rounded()))% · 复制时响 \(prefs.soundCopyEnabled ? "开" : "关")")
+        DiagnosticCenter.info("Sound", "界面音效已启动：总开关 \(prefs.soundEnabled ? "开" : "关") · 复制时响 \(prefs.soundCopyEnabled ? "开" : "关")")
     }
 
     deinit {
@@ -224,7 +191,7 @@ final class SoundEffectManager {
         captureSuppressUntil = clock() + Self.captureSuppressWindow
     }
 
-    /// 播放一个效果（主线程）。是否播、音量多大由 `decide` 决定。
+    /// 播放一个效果（主线程）。播不播由 `decide` 决定；真正的 `play()` 派到后台队列。
     func play(_ effect: Effect) {
         let timestamp = clock()
 
@@ -240,28 +207,24 @@ final class SoundEffectManager {
             effect: effect,
             enabled: prefs.soundEnabled,
             copyEnabled: prefs.soundCopyEnabled,
-            volume: prefs.soundVolume,
             isRecordingActive: isRecordingActive(),
             captureSuppressed: captureSuppressed,
             lastPlayedAt: lastPlayedAt[effect],
             now: timestamp
         ))
 
-        guard case .play(let volume) = decision else { return }
+        guard decision == .play else { return }
         guard let player = player(for: effect) else { return }
-        // 节流按「派发时刻」记：后台队列即使还在等 CoreAudio，连点也不会攒出一串音
+        // 节流按「派发时刻」记：后台队列即使还没轮到，连点也不会攒出一串音
         lastPlayedAt[effect] = timestamp
         dispatch {
-            // 上一次还没播完时 play() 不会从头重放，先停再播
-            player.stop()
-            player.volume = Float(volume)
             player.play()
         }
     }
 
     /// 取播放器（按音效名缓存）。找不到就静默跳过：同名只告警一次，不刷日志。
     private func player(for effect: Effect) -> SoundPlaying? {
-        let name = effect.mapping.sound
+        let name = effect.soundName
         if let cached = players[name] { return cached }
         guard let player = loader(name) else {
             if unavailableSounds.insert(name).inserted {

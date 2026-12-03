@@ -93,13 +93,12 @@ struct WindowSettingsTab: View {
     }
 }
 
-/// 「音效与反馈」小节：启用开关 / 音量 / 「复制时响」开关 / 各效果试听，全部即时写入。
+/// 「音效与反馈」小节：启用开关 / 「复制时响」开关 / 各效果试听，全部即时写入。
 ///
-/// 音量滑杆和「试听」放在同一张卡片里——调完音量顺手点一下就能听到效果，不用来回找。
-/// 关掉「启用音效」后音量和试听一并置灰；「复制」的试听还受「复制时响」控制（关着时本来就不播）。
+/// 响度跟随系统「提示音」音量（系统设置 → 声音），App 内没有音量滑杆——原因见 `SoundEffectManager`。
+/// 关掉「启用音效」后试听一并置灰；「复制」的试听还受「复制时响」控制（关着时本来就不播）。
 private struct SoundFeedbackSection: View {
     @State private var enabled = true
-    @State private var volume = PreferencesManager.defaultSoundVolume
     @State private var copyEnabled = true
 
     /// 试听项：图标 + 短名（顺序即显示顺序）
@@ -130,7 +129,7 @@ private struct SoundFeedbackSection: View {
                     PreferencesManager.shared.setSoundEnabled(newValue)
                 }
 
-            volumeAndPreviewCard
+            previewCard
 
             // 总开关关着时「复制时响」没有意义：一并禁用压暗，开关状态原样保留
             ToggleRow(title: "复制时响", subtitle: "⌘C 复制的内容被记进剪贴板历史时响一声", isOn: $copyEnabled)
@@ -144,7 +143,6 @@ private struct SoundFeedbackSection: View {
         .onAppear {
             let prefs = PreferencesManager.shared
             enabled = prefs.soundEnabled
-            volume = prefs.soundVolume
             copyEnabled = prefs.soundCopyEnabled
         }
     }
@@ -158,27 +156,9 @@ private struct SoundFeedbackSection: View {
             .padding(.leading, 4)
     }
 
-    /// 音量滑杆 + 试听。关闭音效时整体置灰禁用
-    private var volumeAndPreviewCard: some View {
+    /// 试听卡片。关闭音效时整体置灰禁用
+    private var previewCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                LucideView(name: .volume2, size: 12, color: enabled ? .themeTextSecondary : .themeGray500)
-                Text("音量")
-                    .font(.themeCaption)
-                    .foregroundColor(enabled ? .themeTextSecondary : .themeGray500)
-                NativeSlider(value: $volume, range: 0...1) { PreferencesManager.shared.setSoundVolume($0) }
-                    .frame(minWidth: 120, maxWidth: .infinity)
-                    .frame(height: 16)
-                    .disabled(!enabled)
-                    // NSSlider 禁用后旋钮仍然偏亮，再压一层不透明度让禁用态一眼可辨
-                    .opacity(enabled ? 1 : 0.5)
-                Text("\(Int((volume * 100).rounded()))%")
-                    .font(.themeMono)
-                    .monospacedDigit()
-                    .foregroundColor(enabled ? .themeBlue400 : .themeGray500)
-                    .frame(width: 40, alignment: .trailing)
-            }
-
             HStack(alignment: .top, spacing: 10) {
                 // 标签对齐第一行试听按钮的中线（按钮高约 22pt）
                 HStack(spacing: 6) {
@@ -201,6 +181,9 @@ private struct SoundFeedbackSection: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            Text("响度跟随系统「提示音」音量：系统设置 → 声音")
+                .font(.themeCaptionSmall)
+                .foregroundColor(.themeTextTertiary)
         }
         .padding(16)
         .background(Color.themeHoverLight)

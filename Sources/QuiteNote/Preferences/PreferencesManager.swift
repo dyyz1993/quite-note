@@ -73,14 +73,9 @@ final class PreferencesManager: ObservableObject {
     var animationsEnabled: Bool { d.object(forKey: "animationsEnabled") == nil ? true : d.bool(forKey: "animationsEnabled") }
     var rememberWindowPosition: Bool { d.object(forKey: "rememberWindowPosition") == nil ? true : d.bool(forKey: "rememberWindowPosition") }
 
-    // 界面音效（SoundEffectManager）：总开关 / 全局音量 0...1 / ⌘C 捕获提示音单独开关
-    static let defaultSoundVolume: Double = 0.35
+    // 界面音效（SoundEffectManager）：总开关 / ⌘C 捕获提示音单独开关。响度跟随系统「提示音」音量，
+    // App 内不单独存音量（走 AudioServices 系统音效，没有音量接口，见 SoundEffectManager）
     var soundEnabled: Bool { d.object(forKey: "soundEnabled") == nil ? true : d.bool(forKey: "soundEnabled") }
-    /// 存量值越界（手工 defaults write 过）时钳回 0...1，不信任磁盘上的数
-    var soundVolume: Double {
-        guard d.object(forKey: "soundVolume") != nil else { return Self.defaultSoundVolume }
-        return min(max(d.double(forKey: "soundVolume"), 0), 1)
-    }
     var soundCopyEnabled: Bool { d.object(forKey: "soundCopyEnabled") == nil ? true : d.bool(forKey: "soundCopyEnabled") }
     var attachmentsPath: String? { d.string(forKey: "attachmentsPath") }
     var preferredEditor: String { d.string(forKey: "preferredEditor") ?? "System Default" }
@@ -145,7 +140,6 @@ final class PreferencesManager: ObservableObject {
         d.set(v, forKey: "soundEnabled")
         DiagnosticCenter.info("Sound", v ? "界面音效已开启" : "界面音效已关闭")
     }
-    func setSoundVolume(_ v: Double) { d.set(min(max(v, 0), 1), forKey: "soundVolume") }
     func setSoundCopyEnabled(_ v: Bool) {
         d.set(v, forKey: "soundCopyEnabled")
         DiagnosticCenter.info("Sound", v ? "复制提示音已开启" : "复制提示音已关闭")
@@ -499,7 +493,7 @@ final class PreferencesManager: ObservableObject {
         "enableAI", "titleLimit", "summaryTrigger", "summaryLimit",
         "dedupEnabled", "maxScreenshots", "debounceSeconds", "windowLock",
         "animationsEnabled", "rememberWindowPosition", "attachmentsPath",
-        "soundEnabled", "soundVolume", "soundCopyEnabled",
+        "soundEnabled", "soundCopyEnabled",
         "attachmentsDirectoryBookmark", "screenshotSaveDirectoryBookmark",
         "screenshotSaveDirectory", "openAIBaseURL", "openAIModel", "aiConnectionKind",
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",

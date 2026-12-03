@@ -107,7 +107,6 @@ enum IconName: String {
     // 便利贴设置
     case stickyNote = "sticky-note"
     // 界面音效设置
-    case volume2 = "volume-2"
     case clipboardPaste = "clipboard-paste"
     case circleDot = "circle-dot"
     case circleStop = "circle-stop"
