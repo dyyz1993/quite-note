@@ -16,6 +16,7 @@ spec.loader.exec_module(idle)
 
 
 def window(owner="微信", width=800, height=600, layer=0, alpha=1.0):
+    # 默认参数：普通应用窗口在层 0；系统弹窗（授权框）在层 8
     return {"kCGWindowOwnerName": owner, "kCGWindowBounds": {"Width": width, "Height": height},
             "kCGWindowLayer": layer, "kCGWindowAlpha": alpha}
 
@@ -112,8 +113,17 @@ class ForeignWindowsTests(unittest.TestCase):
             window("微信", width=60),                         # 太小：不算
             window("微信", height=20),                        # 太小：不算
             window("微信", alpha=0),                          # 透明：不算
+            window("UserNotificationCenter", width=260, height=212, layer=8),   # 系统授权框：任何层都算
         ]
-        self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: windows), {"微信": 2, "Safari": 1})
+        self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: windows),
+                         {"微信": 2, "Safari": 1, "UserNotificationCenter": 1})
+
+    def test_system_prompt_owners_are_busy_even_when_allowed_as_window_owners(self):
+        # 2026-12-03：麦克风授权框（UserNotificationCenter，层 8）在屏上挂了 14 分钟，层 0 过滤把它漏了
+        windows = [window("UserNotificationCenter", width=260, height=212, layer=8), window("Dock", layer=20)]
+        self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: windows), {"UserNotificationCenter": 1})
+        self.assertEqual(idle.foreign_windows(owners_allowed=idle.ALLOWED_OWNERS | {"UserNotificationCenter"},
+                                              enumerate_windows=lambda: windows), {"UserNotificationCenter": 1})
 
     def test_empty_screen_has_nothing_foreign(self):
         self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: []), {})

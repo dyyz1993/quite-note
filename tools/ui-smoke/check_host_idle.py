@@ -7,7 +7,8 @@
 
 判「有人在用」的三个信号，任一命中即停：
   1. 最近 120 秒内有键盘 / 鼠标 / 触控板输入（IOHIDSystem 的 HIDIdleTime）；
-  2. 屏幕上有不属于冒烟基础设施的窗口（按窗口 owner 判断，层 0、尺寸 ≥ 80x40、不透明）；
+  2. 屏幕上有不属于冒烟基础设施的窗口（按窗口 owner 判断，层 0、尺寸 ≥ 80x40、不透明；系统弹窗
+     UserNotificationCenter / CoreServicesUIAgent 不分层，只要在屏就算）；
   3. 前台应用不是访达 / 桌面（只记录；和 1 同时成立才停——人离开后前台停在别的应用是常态）。
 
 冒烟自己的合成输入也会重置 HIDIdleTime，所以连续两轮 CI 冒烟背靠背时，第二轮会被信号 1 误拦。
@@ -38,6 +39,9 @@ ALLOWED_OWNERS = {
     "Finder", "Dock", "SystemUIServer", "Control Center", "NotificationCenter", "Window Server",
     "Cua Driver", "Quite Note Dev", "QuiteNote", "Python", "python3", "Python.app",
 }
+# 系统弹窗（TCC 授权框、提示框）挂在高窗口层，按「层 0」过滤会漏：2026-12-03 一个麦克风授权框在屏幕上
+# 挂了 14 分钟、跨了两轮冒烟，截图里全有它，闸门一次没拦。这些进程的窗口只要在屏就算占用
+PROMPT_OWNERS = {"UserNotificationCenter", "CoreServicesUIAgent"}
 # 「前台是桌面」按 bundle id 判：中文系统上访达显示为「访达」，按名字比会把它当成别的应用
 DESKTOP_BUNDLE = "com.apple.finder"
 # 上一轮冒烟自己写的 {"run_id", "start", "end"}（epoch 秒）。run_ui_smoke.sh 里是同一个路径，改一处要改两处
@@ -91,11 +95,13 @@ def foreign_windows(owners_allowed=ALLOWED_OWNERS, enumerate_windows=None) -> di
     owners = collections.Counter()
     for w in enumerate_windows() or []:
         bounds = w.get("kCGWindowBounds", {})
-        if (w.get("kCGWindowLayer", 0) != 0 or bounds.get("Width", 0) < 80 or bounds.get("Height", 0) < 40
-                or w.get("kCGWindowAlpha", 1) <= 0):
-            continue
         owner = w.get("kCGWindowOwnerName", "?")
-        if owner not in owners_allowed:
+        if bounds.get("Width", 0) < 80 or bounds.get("Height", 0) < 40 or w.get("kCGWindowAlpha", 1) <= 0:
+            continue
+        if w.get("kCGWindowLayer", 0) != 0 and owner not in PROMPT_OWNERS:
+            continue
+        # 系统弹窗不能被白名单放行：它挂在屏上就说明机器处在意外状态
+        if owner in PROMPT_OWNERS or owner not in owners_allowed:
             owners[owner] += 1
     return dict(owners)
 

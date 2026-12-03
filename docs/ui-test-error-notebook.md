@@ -349,6 +349,7 @@
 - Fix / Prevention:
   - `tools/ui-smoke/check_host_idle.py`（纯函数 `decide`，15 条单测、三组变异红跑）写进 `run_ui_smoke.sh` 开头，`--dry-run` 以外一律先过闸；拿不到键鼠空闲时间 / 枚举不了窗口按占用处理（退出 3 = BLOCKED）。workflow 里那一步保留（更早失败、`::error` 带重跑命令）
   - 涉隐私的截图当场删（测试机 `~/qn-lab/tools/ui-smoke/runs/ui-*`、`/tmp/quitenote-ui-smoke/ui-*` 和本地 /tmp），没有上传
+  - 2026-12-03 补：系统弹窗（TCC 麦克风授权框）挂在层 8，按「层 0」过滤漏掉了——它在屏上挂了 14 分钟、跨了两轮冒烟，截图里全有它。`UserNotificationCenter` / `CoreServicesUIAgent` 的窗口现在任何层都算占用且不能白名单
   - 坑：冒烟自己的合成输入也会重置 `HIDIdleTime`，刚跑完一轮的 2 分钟内重跑会被自己拦。CI 的测试机 runner 是串行的，两轮冒烟背靠背时第二轮必被误拦 → `run_ui_smoke.sh` 把每轮 `[开始, 结束]` 写进 `/tmp/quitenote-ui-smoke/last-run.json`，闸门只把落在这个窗口（+2 秒）内的输入当成上一轮自己的
 - Evidence: 闸门在 lab 真实流程里的输出 `测试机空闲：前台=访达 键鼠空闲=160s 屏幕上没有别的应用窗口`（run `ui-20261203-041441`，9/9）；红跑时 `{"free": false, …, "reasons": ["39 秒前还有键鼠输入"]}`
 
