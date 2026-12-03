@@ -5,7 +5,7 @@
 > [app-store-release.md](app-store-release.md)，商店文案素材见
 > [app-store-metadata-draft.md](app-store-metadata-draft.md)。
 
-**最近更新：2026-12-03（1.8.0 已提审，等待 Apple 审核；过审后自动发布）**
+**最近更新：2026-12-03（1.8.0 已提审，等待 Apple 审核；过审后自动发布。同日 DMG 渠道已发 1.8.1，商店未追）**
 
 > ✅ **2026-12-01 01:35 1.8.0 已提审**（审核提交 `e3f985a4-0570-4685-b9a0-4e00263f8f2b`，版本与提交项均 `READY_FOR_REVIEW`；2026-12-03 API 回读确认）。**过审后自动上架**：版本记录用 API 新建时 `releaseType` 默认是 `MANUAL`（过审后会卡在「等待开发者发布」），2026-12-03 已 PATCH 成 `AFTER_APPROVAL`（与 1.1.0 一致）——**以后用 API 建版本记录，建完顺手改 releaseType**。
 
@@ -81,10 +81,10 @@
 
 | 渠道 | 身份 | 当前版本 | 说明 |
 |---|---|---|---|
-| 官网/GitHub DMG | Developer ID + 公证 | 1.8.0 | `./build-release.sh <版本>` |
+| 官网/GitHub DMG | Developer ID + 公证 | 1.8.1（2026-12-03 发版） | `./build-release.sh <版本>` |
 | Mac App Store | Apple Distribution + 沙盒 | 1.8.0（审核中） | `./build-app-store.sh <版本> [--upload]` |
 
-2026-12-01 起两渠道版本号保持一致（1.8.0）。商店版后续发版：`./build-app-store.sh <版本> --upload` → 等 Apple 处理到 `VALID` → 用 `tools/asc-api.py` / `tools/asc_next_180.py` 同款步骤建版本记录（**建完把 `releaseType` 改成 `AFTER_APPROVAL`**）、写 What's New、关联构建 → 网页「添加以供审核」+「提交」（可按上面 12-01 的方法自动点）。
+2026-12-01 起两渠道版本号保持一致（1.8.0）。2026-12-03 DMG 渠道先发了 1.8.1（悬停浮球按 ⌘V 存图片的修复），商店仍是审核中的 1.8.0，**1.8.1 没有提审**；商店不必为这一处修复单独追审，下次提审时追到当时的最新版本即可。商店版后续发版：`./build-app-store.sh <版本> --upload` → 等 Apple 处理到 `VALID` → 用 `tools/asc-api.py` / `tools/asc_next_180.py` 同款步骤建版本记录（**建完把 `releaseType` 改成 `AFTER_APPROVAL`**）、写 What's New、关联构建 → 网页「添加以供审核」+「提交」（可按上面 12-01 的方法自动点）。
 
 ## 常用命令
 
