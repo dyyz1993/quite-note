@@ -1095,6 +1095,28 @@ def quick_entry_log_written(storage_root: Path, marker: str) -> bool:
     return any(marker in path.read_text(errors="replace") for path in sorted(logs_dir.glob("app-*.log")))
 
 
+def clear_search_field(driver: AXDriver, token: str, entries_of=None) -> str:
+    """把值等于 token 的那个输入框清空，返回一句给报告用的话。
+
+    「清掉了」必须回读确认，不能因为调过 set_value 就这么写：2026-12-05 之前这里是
+    `search_cleared = "cleared" if box is not None else …`，而实测 AX 写入返回成功、SwiftUI 的搜索框
+    却没变——搜索词一直留到本轮结束，报告和归档行都在转述一件没发生的事（账本 ERR-20261206-002）。
+    这是收尾动作不是断言：清不掉也不判红，但报告里要如实写。
+
+    entries_of：取当前 AX 快照的函数（默认真查；自测传一个返回假节点的）
+    """
+    def field():
+        return find_entry((entries_of or (lambda: collect_window_entries(driver)))(),
+                          role="AXTextField", value_equals=token)
+
+    box = field()
+    if box is None:
+        return "left as is"
+    driver.set_value(box["ref"], "")
+    time.sleep(0.3)
+    return "cleared" if field() is None else "left as is (the field still holds the query)"
+
+
 def _open_external_url(url: str) -> None:
     """像别的 App / 浏览器那样把 URL 交给 LaunchServices。指定被测 App 的包路径（-a）：
     机器上可能还装着同 bundle id 的旧 Dev 包，不指定的话 `open` 可能把旧包拉起来。"""
@@ -1172,11 +1194,8 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"quitenote://search: no text field in the main panel holds {QUICK_ENTRY_TOKEN!r} within "
             f"{QUICK_ENTRY_TIMEOUT_SECONDS:.0f} s; panel nodes: {_describe_entries(_panel_entries_in(MAIN_PANEL_SIZE))}")
     # Best effort: leave the search box empty for the suites that follow (not an assertion —
-    # the filter is transient UI state that dies with the process).
-    box = find_entry(collect_window_entries(driver), role="AXTextField", value_equals=QUICK_ENTRY_TOKEN)
-    if box is not None:
-        driver.set_value(box["ref"], "")
-    search_cleared = "cleared" if box is not None else "left as is"
+    # the filter is transient UI state that dies with the process). 清没清掉以回读为准。
+    search_cleared = clear_search_field(driver, QUICK_ENTRY_TOKEN)
 
     # 4. settings → 「快捷入口」: its markers are visible (read-only; the toggle is not touched)
     _press_status_menu_item("偏好设置")
