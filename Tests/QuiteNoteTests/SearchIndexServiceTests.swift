@@ -113,6 +113,36 @@ final class SearchIndexServiceTests: XCTestCase {
         wait(for: [oldResult], timeout: 0.3)
     }
 
+    /// 上面两条只覆盖「取消发生在后台开查之前」。另一个窗口：结果在后台队列上判完「仍是最新」、已经派发到主线程
+    /// 但还没交付时，调用方取消。平时这个窗口只有几微秒；2026-12-06 开发机负载 287 时它们就是从这儿红的。
+    /// 这里把窗口撑开：测试线程就是主线程，不跑 run loop，派发到主线程的交付就一直挂着——先让后台查完，再取消。
+    func testSearchAlreadyQueuedForDeliveryIsDroppedByCancel() {
+        let service = SearchIndexService<Doc>(documents: [doc("one", title: "needle one")])
+        let delivered = expectation(description: "search result delivered after cancel")
+        delivered.isInverted = true
+
+        service.search("needle") { _ in delivered.fulfill() }
+        Thread.sleep(forTimeInterval: 0.2)
+        service.cancel()
+
+        wait(for: [delivered], timeout: 0.3)
+    }
+
+    func testRebuildCompletionAlreadyQueuedForDeliveryIsDroppedByCancel() {
+        let service = SearchIndexService<Doc>()
+        let completed = expectation(description: "rebuild completion delivered after cancel")
+        completed.isInverted = true
+
+        service.rebuild(using: { [self] in [doc("v1", title: "needle")] }) { _ in
+            completed.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        service.cancel()
+
+        wait(for: [completed], timeout: 0.3)
+        XCTAssertEqual(service.searchSync("needle").documents.map(\.payload.value), ["v1"], "取消只是不交付回调，已写入的快照要留着")
+    }
+
     func testLargeIndexSearchStaysFast() {
         let documents = (0..<10_000).map { index -> Doc in
             doc("item-\(index)", title: "needle-\(index % 100) item-\(index)")
