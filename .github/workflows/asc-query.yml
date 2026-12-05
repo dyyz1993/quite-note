@@ -90,7 +90,8 @@ jobs:
           d = avail.get("data")
           if d:
               aid = (d[0] if isinstance(d, list) else d)["id"]
-              terr = get("/v1/appAvailabilities/%s/availableTerritories?limit=200" % aid)
+              related = (((d[0] if isinstance(d, list) else d).get("relationships") or {}).get("availableTerritories") or {}).get("links", {}).get("related")
+              terr = get((related or "/v1/apps/%s/appAvailabilityV2/availableTerritories" % app_id).split("apple.com", 1)[1] + "?limit=200")
               ids = [t["id"] for t in terr.get("data", [])]
               print("availableInNewTerritories:", avail["data"]["attributes"].get("availableInNewTerritories"), "| available in %d territories: %s" % (len(ids), ids or terr))
           else:
