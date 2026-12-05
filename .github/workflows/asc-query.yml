@@ -90,12 +90,13 @@ jobs:
           if d:
               obj = d[0] if isinstance(d, list) else d
               print("availability:", json.dumps(obj, ensure_ascii=False)[:1500])
-              related = ((obj.get("relationships") or {}).get("availableTerritories") or {}).get("links", {}).get("related", "")
+              related = ((obj.get("relationships") or {}).get("territoryAvailabilities") or {}).get("links", {}).get("related", "")
               path = related.split("apple.com", 1)[-1]
               if path.startswith("/"):
-                  terr = get(path + ("&limit=200" if "?" in path else "?limit=200"))
-                  ids = [t["id"] for t in terr.get("data", [])]
-                  print("available in %d territories: %s" % (len(ids), ids or terr))
+                  terr = get(path + ("&limit=200&include=territory" if "?" in path else "?limit=200&include=territory"))
+                  included = {t["id"]: t["id"] for t in terr.get("included", [])}
+                  ids = [x["id"] for x in terr.get("included", []) if x.get("type") == "territories"]
+                  print("available territories (%d): %s" % (len(ids), ids or terr))
           PYEOF
           python3 /tmp/ascq.py
           echo "=== 构建列表 ==="
