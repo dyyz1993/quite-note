@@ -48,6 +48,7 @@ CUA = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
 SETTLE_SECONDS = 0.35
 _target_ax_identifier = ""
 driver_global = None
+app_path_global = None    # the Dev bundle under test (--app-path); quick entry hands URLs to that exact bundle
 
 
 class BlockedError(RuntimeError):
@@ -1052,6 +1053,182 @@ def smoke_flash_notes(run: Run, driver: AXDriver) -> str:
         raise RuntimeError(f"main panel not exposed; windows={windows}")
     hover = _check_sidebar_hover_labels(run, driver, panel)
     return f"main {int(panel[2])}x{int(panel[3])} panel exposed; {hover}"
+
+
+# ---------------------------------------------------------------------------
+# Quick entry through the quitenote:// URL scheme (2026-12-05). The URL is handed
+# to LaunchServices exactly as another app, a script or a browser would hand it
+# over, so the whole chain is under test: Info.plist CFBundleURLTypes →
+# application(_:open:) → QuickEntryCommand.parse → QuickEntryService →
+# RecordStore.addRecord. "Visible" is asserted in layers — the record's text is in
+# the main panel's AX tree, the panel is on screen, and the app's own [QuickEntry]
+# log line says the record was written (a record that arrived by another road, e.g.
+# clipboard capture, cannot pass this case).
+# ---------------------------------------------------------------------------
+QUICK_ENTRY_TOKEN = "QNUI_SMOKE_URL_SCHEME"
+QUICK_ENTRY_TIMEOUT_SECONDS = 6.0
+QUICK_ENTRY_LOG_MARKER = "URL scheme 写入记录"      # QuickEntryService.performSave 的 info 日志
+QUICK_ENTRY_SETTINGS_TAB = "快捷入口"               # TabButtonLucide 的 AXDescription（zh-Hans）
+MAIN_PANEL_SIZE = (MAIN_PANEL_WIDTH_RANGE, MAIN_PANEL_HEIGHT_RANGE)   # ((宽下限, 宽上限), (高下限, 高上限))
+QUICK_ENTRY_SETTINGS_MARKERS = (                   # 设置页「快捷入口」里必须看得见的文字（zh-Hans）
+    "当前版本",                                    # 分区标题
+    "quitenote://save?text=",                      # 可复制的地址例子
+    "允许其它 App 通过 URL scheme 写入",            # 写入开关
+)
+# 输入框的角色：搜索词自己就含 token，找记录文字时要排掉
+TEXT_INPUT_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
+
+
+def quick_entry_texts(entries: list[dict], token: str) -> list[str]:
+    """面板里提到 token 的文字节点（输入框除外）。返回列表而不是集合：同一条记录出现两次
+    （去重失效）时长度会变，集合会把它们并成一条。"""
+    return [e["title"] or e["value"] for e in entries
+            if e["role"] not in TEXT_INPUT_ROLES and token in (e["title"] + e["value"])]
+
+
+def quick_entry_log_written(storage_root: Path, marker: str) -> bool:
+    """App 自己的诊断日志（<storage_root>/Logs/app-*.log）里有没有这条收件记录。"""
+    logs_dir = storage_root / "Logs"
+    if not logs_dir.is_dir():
+        return False
+    return any(marker in path.read_text(errors="replace") for path in sorted(logs_dir.glob("app-*.log")))
+
+
+def _open_external_url(url: str) -> None:
+    """像别的 App / 浏览器那样把 URL 交给 LaunchServices。指定被测 App 的包路径（-a）：
+    机器上可能还装着同 bundle id 的旧 Dev 包，不指定的话 `open` 可能把旧包拉起来。"""
+    command = ["/usr/bin/open"]
+    if app_path_global is not None:
+        command += ["-a", str(app_path_global)]
+    else:
+        command += ["-b", "com.quitenote.app.dev"]
+    result = subprocess.run(command + [url], capture_output=True, text=True, timeout=20)
+    if result.returncode != 0:
+        raise RuntimeError(f"open {url!r} exited {result.returncode}: {result.stderr.strip()}")
+
+
+def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
+    dismissed = _dismiss_quick_panels()
+
+    def main_panel():
+        return find_panel_frame([w["frame"] for w in driver.windows()]) \
+            or find_panel_frame([w["frame"] for w in driver.ax_windows()])
+
+    if main_panel() is None:
+        raise RuntimeError(f"main panel not exposed before quick entry; windows={driver.windows()}")
+    if quick_entry_texts(_panel_entries_in(MAIN_PANEL_SIZE), QUICK_ENTRY_TOKEN):
+        raise RuntimeError(f"{QUICK_ENTRY_TOKEN} is already in the main panel before any URL was sent")
+    manifest = json.loads((run.run_dir / "manifest.json").read_text())
+    storage_root = Path(manifest["storage_root"])
+
+    # 1. save → the record is in the main panel (AX), the panel is on screen, the app logged it
+    _open_external_url(f"quitenote://save?text={QUICK_ENTRY_TOKEN}")
+    deadline = time.monotonic() + QUICK_ENTRY_TIMEOUT_SECONDS
+    texts: list[str] = []
+    while time.monotonic() < deadline:
+        texts = quick_entry_texts(_panel_entries_in(MAIN_PANEL_SIZE), QUICK_ENTRY_TOKEN)
+        if texts:
+            break
+        time.sleep(0.15)
+    if not texts:
+        raise RuntimeError(
+            f"quitenote://save: {QUICK_ENTRY_TOKEN} not in the main panel AX tree within "
+            f"{QUICK_ENTRY_TIMEOUT_SECONDS:.0f} s; panel nodes: "
+            f"{_describe_entries(_panel_entries_in(MAIN_PANEL_SIZE))}")
+    panel = main_panel()
+    if panel is None:
+        raise RuntimeError("quitenote://save: record is in the AX tree but the main panel is not on screen")
+    if not quick_entry_log_written(storage_root, QUICK_ENTRY_LOG_MARKER):
+        raise RuntimeError(
+            f"quitenote://save: record is visible but the app log has no {QUICK_ENTRY_LOG_MARKER!r} line under "
+            f"{storage_root / 'Logs'} — it did not arrive through the quick entry path")
+    time.sleep(SETTINGS_SETTLE_SECONDS)
+    # Count once the card has settled: a card that is still rendering can expose its
+    # text nodes one after another, and the duplicate check below compares against this.
+    texts = quick_entry_texts(_panel_entries_in(MAIN_PANEL_SIZE), QUICK_ENTRY_TOKEN) or texts
+    saved_frame = run.capture("quick-entry-saved")
+
+    # 2. the same URL again is deduplicated: no second card for the same content
+    _open_external_url(f"quitenote://save?text={QUICK_ENTRY_TOKEN}")
+    again: list[str] = []
+    for _ in range(6):          # a transient toast may mention the token for a moment; give it time to leave
+        time.sleep(0.5)
+        again = quick_entry_texts(_panel_entries_in(MAIN_PANEL_SIZE), QUICK_ENTRY_TOKEN)
+        if sorted(again) == sorted(texts):
+            break
+    if sorted(again) != sorted(texts):
+        raise RuntimeError(f"quitenote://save twice: {texts} → {again} text node(s) mention "
+                           f"{QUICK_ENTRY_TOKEN}; the duplicate was not deduplicated")
+
+    # 3. search → the query lands in the main panel's search field
+    _open_external_url(f"quitenote://search?q={QUICK_ENTRY_TOKEN}")
+    field = _wait_panel_texts(
+        MAIN_PANEL_SIZE,
+        lambda e: e["role"] in TEXT_INPUT_ROLES and e["value"] == QUICK_ENTRY_TOKEN,
+        QUICK_ENTRY_TIMEOUT_SECONDS)
+    if not field:
+        raise RuntimeError(
+            f"quitenote://search: no text field in the main panel holds {QUICK_ENTRY_TOKEN!r} within "
+            f"{QUICK_ENTRY_TIMEOUT_SECONDS:.0f} s; panel nodes: {_describe_entries(_panel_entries_in(MAIN_PANEL_SIZE))}")
+    # Best effort: leave the search box empty for the suites that follow (not an assertion —
+    # the filter is transient UI state that dies with the process).
+    box = find_entry(collect_window_entries(driver), role="AXTextField", value_equals=QUICK_ENTRY_TOKEN)
+    if box is not None:
+        driver.set_value(box["ref"], "")
+    search_cleared = "cleared" if box is not None else "left as is"
+
+    # 4. settings → 「快捷入口」: its markers are visible (read-only; the toggle is not touched)
+    _press_status_menu_item("偏好设置")
+    tab = None
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        entries = collect_window_entries(driver)
+        tab = find_entry(entries, role="AXButton", desc=QUICK_ENTRY_SETTINGS_TAB)
+        header = find_entry(entries, role="AXStaticText", value_equals=SETTINGS_OPEN_MARKER)
+        if tab is not None and header is not None:
+            break
+        time.sleep(0.2)
+    if tab is None:
+        raise RuntimeError(f"settings opened but the {QUICK_ENTRY_SETTINGS_TAB} tab button is not in the AX tree; "
+                           f"tree={summarize_entries(entries)}")
+    driver.press(tab["ref"])
+
+    def missing_markers(snapshot: list[dict]) -> set[str]:
+        texts_in_tree = [e["title"] + e["value"] + e["desc"] for e in snapshot]
+        return {marker for marker in QUICK_ENTRY_SETTINGS_MARKERS
+                if not any(marker in text for text in texts_in_tree)}
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        entries = collect_window_entries(driver)
+        missing = missing_markers(entries)
+        if not missing:
+            break
+        time.sleep(0.2)
+    if missing:
+        raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB} opened but its markers are missing: "
+                           f"{sorted(missing)}; tree={summarize_entries(entries)}")
+    time.sleep(SETTINGS_SETTLE_SECONDS)
+    settings_frame = run.capture("quick-entry-settings")
+
+    close = find_entry(entries, role="AXButton", desc=SETTINGS_CLOSE_DESC)
+    if close is None:
+        raise RuntimeError("settings close button (chevron left) not found")
+    driver.press(close["ref"])
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline and settings_overlay_present(collect_window_entries(driver)):
+        time.sleep(0.2)
+    if settings_overlay_present(collect_window_entries(driver)):
+        raise RuntimeError("settings overlay still visible after close")
+    time.sleep(SETTINGS_SETTLE_SECONDS)
+    return (f"quitenote://save → {QUICK_ENTRY_TOKEN} in the main panel AX tree ({len(texts)} text node(s)), "
+            f"panel {int(panel[2])}x{int(panel[3])} on screen, app log has {QUICK_ENTRY_LOG_MARKER!r}; "
+            f"same URL again → the same {len(texts)} text node(s) (deduplicated); "
+            f"quitenote://search → query in the main search field ({search_cleared}); "
+            f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed"
+            + (f"; saved-frame={saved_frame}" if saved_frame else "")
+            + (f"; settings-frame={settings_frame}" if settings_frame else "")
+            + (f" (dismissed quick panels first: {dismissed})" if dismissed else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -2336,8 +2513,9 @@ def main() -> int:
             run.record("launch.app", lambda: (_ for _ in ()).throw(RuntimeError(str(exc))))
             return 1
 
-        global driver_global
+        global driver_global, app_path_global
         driver_global = driver
+        app_path_global = args.app_path
 
         suite_map = {
             "launch": lambda: smoke_launch(run, driver),
@@ -2346,6 +2524,7 @@ def main() -> int:
             "launcher": lambda: smoke_launcher(run, driver),
             "settings": lambda: smoke_settings(run, driver),
             "devcore": lambda: smoke_devcore(run, driver),
+            "quick-entry": lambda: smoke_quick_entry(run, driver),
             "screenshot-toolbar": lambda: smoke_screenshot_toolbar(run, driver),
             "cleanup": lambda: smoke_cleanup(run, driver),
         }

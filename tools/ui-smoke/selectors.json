@@ -1,5 +1,5 @@
 {
- "suite_version": "1.7.0",
+ "suite_version": "1.8.0",
  "identifier_policy": "AXIdentifier first; AXRole+AXLabel second; window-relative coordinates last",
  "app": {
   "bundle_id": "com.quitenote.app.dev",
@@ -55,6 +55,11 @@
   "settings.close": "AXButton AXDescription 'chevron left' in the settings header (AXPress closes; panel-header gear desc 'settings' is the fallback toggle)",
   "settings.initial_tab_marker": "AXStaticText AXValue starting with AI 自动提炼 (AI tab)",
   "settings.switched_tab_marker": "AXStaticText AXValue 启用剪贴板历史 (clipboard tab only)",
+  "quick_entry.open_url": "/usr/bin/open -a <Dev bundle under test> <url>: LaunchServices routes the URL to the running Dev app, which is what another app, a script or a browser does. -a pins the bundle: an older Dev copy with the same bundle id may sit on the machine",
+  "quick_entry.record_text": "any AX text node of the main panel (480-560x600-680) whose title/value contains QNUI_SMOKE_URL_SCHEME, text fields excluded (after quitenote://search the search box holds the same token)",
+  "quick_entry.search_field": "the main panel's text field (AXTextField / AXSearchField) whose AXValue equals the query",
+  "quick_entry.app_log": "<QN_TEST_STORAGE_ROOT>/Logs/app-YYYY-MM-DD.log contains URL scheme 写入记录 (QuickEntryService.performSave writes it through DiagnosticCenter)",
+  "quick_entry.settings_markers": "settings tab 快捷入口 (AXButton AXDescription): the section title 当前版本, the example URL text starting with quitenote://save?text=, and the write toggle label 允许其它 App 通过 URL scheme 写入",
   "floating_ball.shrink_button": "yellow 12pt circle in the panel header, help text 缩小到浮球 (ShrinkButton: Circle + onTapGesture, not an AXButton). It sits right of the 64pt sidebar, NOT in the window's top-left corner: measured ≈ panel origin + (106, 24) (red close dot ≈ + (83, 23)). Find it by AXHelp inside the header strip x∈[+64,+200] y∈[0,+46]pt; fallback: centroid of the yellow cluster (r>165, g>120, b<80, r>g>b) in that strip of a full-display shot (measured (754.0, 87.0) on archived frames). A real mouse click shrinks the panel to the ball",
   "floating_ball.expand": "a real mouse click on the ball window's centre (no drag) restores the main panel"
  },

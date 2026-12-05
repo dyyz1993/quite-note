@@ -1,5 +1,5 @@
 {
- "suite_version": "1.7.0",
+ "suite_version": "1.8.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -242,6 +242,107 @@
    {
     "action": "close",
     "selector": "settings.close"
+   }
+  ],
+  "quick-entry": [
+   {
+    "action": "dismiss",
+    "selector": "quick_panels",
+    "purpose": "launcher/clipboard panels of earlier suites hide on focus loss; they would cover the main panel whose AX tree is read here"
+   },
+   {
+    "action": "assert",
+    "selector": "windows.main_panel",
+    "condition": "main-panel window 480-560x600-680 visible before any URL is sent, and QNUI_SMOKE_URL_SCHEME is not yet in its AX tree"
+   },
+   {
+    "action": "open_url",
+    "selector": "quick_entry.open_url",
+    "value": "quitenote://save?text=QNUI_SMOKE_URL_SCHEME",
+    "purpose": "LaunchServices hands the URL to the Dev bundle exactly as another app, a script or a browser would: CFBundleURLTypes → application(_:open:) → QuickEntryCommand.parse → QuickEntryService → RecordStore.addRecord are all under test"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry.record_text",
+    "condition": "a text node of the main panel (text fields excluded) mentions QNUI_SMOKE_URL_SCHEME",
+    "timeout_ms": 6000
+   },
+   {
+    "action": "assert",
+    "selector": "windows.main_panel",
+    "condition": "main-panel window on screen after the save"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry.app_log",
+    "condition": "<storage_root>/Logs/app-*.log contains URL scheme 写入记录 — the record came in through the quick entry path, not by clipboard capture",
+    "timeout_ms": 6000
+   },
+   {
+    "action": "archive",
+    "selector": "quick_entry.shot_saved",
+    "purpose": "main panel right after the save: the new record at the top"
+   },
+   {
+    "action": "open_url",
+    "selector": "quick_entry.open_url",
+    "value": "quitenote://save?text=QNUI_SMOKE_URL_SCHEME",
+    "purpose": "the same URL a second time"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry.record_text",
+    "condition": "exactly as many text nodes mention the token as after the first save — the duplicate was deduplicated by content hash",
+    "timeout_ms": 2000
+   },
+   {
+    "action": "open_url",
+    "selector": "quick_entry.open_url",
+    "value": "quitenote://search?q=QNUI_SMOKE_URL_SCHEME"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry.search_field",
+    "condition": "a text field of the main panel has AXValue QNUI_SMOKE_URL_SCHEME",
+    "timeout_ms": 6000
+   },
+   {
+    "action": "set_value",
+    "selector": "quick_entry.search_field",
+    "value": "",
+    "note": "best effort: empty the search box for the suites that follow; not an assertion"
+   },
+   {
+    "action": "ax_press",
+    "selector": "menu.preferences",
+    "value": "偏好设置"
+   },
+   {
+    "action": "ax_press",
+    "selector": "settings.tab_bar",
+    "value": "快捷入口",
+    "policy": "read-only: the write toggle is not touched"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry.settings_markers",
+    "condition": "当前版本 / quitenote://save?text= / 允许其它 App 通过 URL scheme 写入 all present in the settings AX tree",
+    "timeout_ms": 5000
+   },
+   {
+    "action": "archive",
+    "selector": "quick_entry.shot_settings",
+    "purpose": "settings → 快捷入口 at rest"
+   },
+   {
+    "action": "ax_press",
+    "selector": "settings.close",
+    "value": "chevron left"
+   },
+   {
+    "action": "assert",
+    "condition": "settings overlay gone",
+    "timeout_ms": 4000
    }
   ],
   "cleanup": [
@@ -557,6 +658,21 @@
    "summary": "DevCore 隔离存储可用（测试不碰生产数据）",
    "area": [],
    "basic": true
+  },
+  "quick-entry": {
+   "title": "快捷入口（URL scheme）",
+   "summary": "像别的 App 那样把 quitenote://save?text=… 交给系统（LaunchServices → Dev 包）：主面板 AX 树里出现这条记录、面板在屏、App 日志里有收件记录；同一地址再发一次不出现第二张卡片（按内容去重）；quitenote://search?q=… 把搜索词写进主面板搜索框；设置页「快捷入口」Tab 打开后分区标题、地址例子、写入开关三样文字都在（只读，不碰开关）",
+   "area": [
+    "Sources/QuiteNote/QuickEntry/",
+    "Sources/QuiteNote/UI/SettingsTabs/QuickEntrySettingsTab.swift",
+    "Sources/QuiteNote/App/AppEdition.swift"
+   ],
+   "basic": true,
+   "shots": {
+    "saved": "quitenote://save 之后的主面板：刚存进来的记录在最上面",
+    "settings": "设置 → 快捷入口（当前版本、入口清单、可复制的地址、写入开关）",
+    "after": "关闭设置后的主面板"
+   }
   },
   "screenshot-toolbar": {
    "title": "截图标注工具栏",
