@@ -394,6 +394,40 @@ class BundleInfoTest(unittest.TestCase):
             self.assertNotIn(v.SERVICE_TITLE, v.strings_table_keys(localization, language),
                               f"{language} 的 Localizable.strings 里不该再有服务名（系统不查这张表）")
 
+    # ---------- 商店版风味的最小包必须过同一份校验 ----------
+    def store_flavor_info(self):
+        """把 ci_app_store_flavor.sh 里那段 Python 原样跑一遍，返回它写出来的 Info.plist。"""
+        repo = Path(v.__file__).resolve().parent.parent
+        script = (repo / "tools" / "ci_app_store_flavor.sh").read_text(encoding="utf-8")
+        block = re.search(r"<<'PY'\n(.*?)\nPY\n", script, re.S).group(1)
+        app = self.root / "flavor.app"
+        (app / "Contents").mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, "-", str(app)], input=block, text=True, check=True)
+        with open(app / "Contents" / "Info.plist", "rb") as f:
+            return plistlib.load(f)
+
+    def test_store_flavor_stub_passes_the_shared_checks(self):
+        # 已知坏样本（2026-12-06）：产物校验加了 NSServices，商店版风味用的这份最小 Info.plist 没跟上，
+        # PR CI 里的商店版风味 job 当场红。这里不许两处再各走各的
+        # 照脚本的做法：最小 Info.plist + 仓库里真实的译文表 + 一份好的元数据，走完整的产物校验
+        import shutil
+        repo = Path(v.__file__).resolve().parent.parent
+        self.store_flavor_info()
+        app = self.root / "flavor.app"
+        for folder in (repo / "Sources" / "QuiteNote" / "Resources" / "Localization").glob("*.lproj"):
+            shutil.copytree(folder, app / "Contents" / "Resources" / folder.name)
+        self.write_actions(app, good_actions())
+        self.assertEqual(v.validate(app, "app-store"), [], "商店版风味的最小包过不了产物校验——PR CI 里那个 job 会红")
+
+    def test_services_declaration_is_the_same_in_both_scripts(self):
+        # build-app.sh 的模板和风味脚本的最小 plist 里的 NSServices 必须一字不差
+        repo = Path(v.__file__).resolve().parent.parent
+        build = (repo / "build-app.sh").read_text(encoding="utf-8")
+        start = build.index("<key>NSServices</key>")
+        end = build.index("<key>NSSupportsAutomaticGraphicsSwitching</key>", start)
+        template = plistlib.loads("<plist><dict>" + build[start:end].strip() + "</dict></plist>")["NSServices"]
+        self.assertEqual(self.store_flavor_info()["NSServices"], template)
+
     def test_parameter_and_shortcut_and_description_keys_are_checked(self):
         # 三处各有坏样本：参数标题、shortTitle、描述
         for index, mutate in enumerate((
