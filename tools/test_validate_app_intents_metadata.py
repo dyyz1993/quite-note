@@ -156,6 +156,23 @@ class DiscoveryTests(unittest.TestCase):
         got = self.fields(self.discover(["arm64"]))
         self.assertEqual(got["objects_dir"], str((self.build / app).parent.parent))
 
+    def test_hosted_runner_whole_module_constvals_are_named_master(self):
+        # 2026-12-06 托管 macos-15 的实物（run 47562971801 失败日志里打出来的）：
+        # 同一个 Release 构建，开发机叫 QuiteNote-primary，托管机叫 QuiteNote-master。
+        # 只认 -primary 的那一版脚本在这个样本上让发版构建终止
+        hosted = "apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNote.build/Objects-normal/x86_64/QuiteNote-master.swiftconstvalues"
+        self.constvals(hosted, source=False)
+        got = self.fields(self.discover(["x86_64", "arm64"]))
+        self.assertEqual(got["objects_dir"], str((self.build / hosted).parent.parent))
+        self.assertTrue(got["sample"].endswith("/QuiteNote-master.swiftconstvalues"))
+        # 整模块优化下的测试 target：QuiteNoteTests-master，不认
+        (self.build / hosted).unlink()
+        tests = "apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNoteTests.build/Objects-normal/x86_64/QuiteNoteTests-master.swiftconstvalues"
+        self.constvals(tests, source=False)
+        run = self.discover(["x86_64"])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("QuiteNoteTests-master.swiftconstvalues", run.stderr)
+
     def test_whole_module_constvals_named_after_the_module_alone(self):
         # 整模块优化的那份还有一种写法：直接叫 <模块名>.swiftconstvalues（别的 Swift 版本）；同样按模块名认
         hosted = "apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNote.build/Objects-normal/x86_64/QuiteNote.swiftconstvalues"
