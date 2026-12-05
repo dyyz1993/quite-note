@@ -85,6 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 诊断中心最先启动：检测上次异常退出 + 崩溃捕获 + 卡死看门狗 + 文件日志
         DiagnosticCenter.shared.start()
 
+        // 系统「服务」菜单：登记接收者。要尽早——服务消息可能在启动还没走完时就送到
+        NSApp.servicesProvider = self
+
         // Sparkle 在线更新：启动后台检查（appcast 比对，有新版时自动弹窗 +
         // UpdateManager.updateAvailable 驱动主面板顶栏更新按钮）
         // App Store 沙盒版不用 Sparkle（商店版更新走 ASC）
@@ -271,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
         
-        // 快捷指令动作 → 同一个收件口（URL scheme 用的也是它）
+        // 快捷指令动作 / 服务菜单 → 同一个收件口（URL scheme 用的也是它）
         QuickEntryRelay.install { [weak self] result, source in
             self?.quickEntry.perform(result, source: source) ?? .failed(.malformedURL)
         }
@@ -288,6 +291,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let created = QuickEntryService(environment: .live(store: recordStore, floatingPanel: floatingPanelController))
         quickEntryStorage = created
         return created
+    }
+
+    /// 系统「服务」菜单的接收方法（Info.plist `NSServices` 的 `NSMessage`）：别的 App 里选中文字 → 服务 →
+    /// 「存入 Quite Note」时系统调用，App 没在跑会先被拉起来。只收纯文本；交给和 URL scheme 同一个收件口。
+    /// 这里可能早于 `applicationDidFinishLaunching` 结束，所以经 `QuickEntryRelay` 等 App 就绪。
+    @objc func saveSelectionToQuiteNote(_ pasteboard: NSPasteboard, userData: String, error: NSErrorPointer) -> Bool {
+        let text = pasteboard.string(forType: .string) ?? ""
+        Task { @MainActor in
+            if await QuickEntryRelay.dispatch(QuickEntryCommand.servicesSave(text: text), source: .services) == nil {
+                DiagnosticCenter.error("QuickEntry", "服务菜单写入失败：App 没能在 10 秒内启动完成")
+            }
+        }
+        return true
     }
 
     /// 快捷入口的唯一入口：系统把 `quitenote://…` 交给 App 时调用（两个版本都带，解析与执行在 QuickEntry/）。

@@ -153,11 +153,12 @@ class Step:
 
 
 class Run:
-    def __init__(self, run_dir: Path, evidence: str, video_recorder: ScreenRecorder | None = None):
+    def __init__(self, run_dir: Path, evidence: str, video_recorder: ScreenRecorder | None = None, planned: int | None = None):
         self.run_dir = run_dir
         self.evidence = evidence
         self.video_recorder = video_recorder
         self.results: list[Step] = []
+        self.planned = planned
 
     def record(self, name: str, fn) -> None:
         started = time.monotonic()
@@ -208,14 +209,22 @@ class Run:
         statuses = [r.status for r in self.results]
         blocked = any(r.status == "BLOCKED" for r in self.results)
         overall = "BLOCKED" if blocked else ("PASS" if statuses and all(s in ("PASS", "SKIP") for s in statuses) else "FAIL")
+        # 每个用例跑完都会重写这份报告：计划数没跑满之前它只是中间快照，抬头不能写 PASS
+        # （2026-12-06 一份 9 / 11 的快照被当成了结论）。driver 收尾时把 planned 清掉，之后写出的才是结论。
+        in_progress = self.planned is not None and len(self.results) < self.planned
         report = {
-            "status": overall,
+            "status": "IN PROGRESS" if in_progress else overall,
+            "planned_cases": self.planned,
             "started_at": self.results[0].name if False else None,
             "results": [asdict(r) for r in self.results],
         }
         (self.run_dir / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
 
-        lines = ["# Quite Note UI Smoke Report", "", f"Result: **{overall}**", ""]
+        if in_progress:
+            verdict = f"Result: **IN PROGRESS**（已跑 {len(self.results)} / 计划 {self.planned} 个用例，跑完才有结论；已跑的里面：{overall}）"
+        else:
+            verdict = f"Result: **{overall}**"
+        lines = ["# Quite Note UI Smoke Report", "", verdict, ""]
         lines += ["| Case | Result | ms | Selector | Evidence / reason |", "|---|---|---:|---|---|"]
         for r in self.results:
             detail = f"{r.evidence} ({r.reason})" if r.evidence and r.reason else (r.evidence or r.reason)
@@ -1070,11 +1079,14 @@ QUICK_ENTRY_TOKEN = "QNUI_SMOKE_URL_SCHEME"
 QUICK_ENTRY_TIMEOUT_SECONDS = 6.0
 QUICK_ENTRY_LOG_MARKER = "URL scheme 写入记录"      # QuickEntryService.performSave 的 info 日志
 QUICK_ENTRY_SETTINGS_TAB = "快捷入口"               # TabButtonLucide 的 AXDescription（zh-Hans）
+QUICK_ENTRY_SERVICES_CARD = "服务菜单要勾选一次"     # 设置页最后一张卡的标题：系统默认不勾选新 App 的服务，要用户去系统设置勾一次
+QUICK_ENTRY_SERVICES_STATES = ("已启用", "还没勾选", "只勾了一处")   # 卡片里状态标签的开头（随测试机的系统设置而变，只记录不断言）
 MAIN_PANEL_SIZE = (MAIN_PANEL_WIDTH_RANGE, MAIN_PANEL_HEIGHT_RANGE)   # ((宽下限, 宽上限), (高下限, 高上限))
-QUICK_ENTRY_SETTINGS_MARKERS = (                   # 设置页「快捷入口」里必须看得见的文字（zh-Hans）
+QUICK_ENTRY_SETTINGS_MARKERS = (                   # 设置页「快捷入口」里必须在 AX 树里的文字（zh-Hans）
     "当前版本",                                    # 分区标题
     "quitenote://save?text=",                      # 可复制的地址例子
     "允许其它 App 通过 URL scheme 写入",            # 写入开关
+    QUICK_ENTRY_SERVICES_CARD,                     # 「服务菜单要勾选一次」卡片标题（在内容区最下面，见 scroll_services_card_into_view）
 )
 # 输入框的角色：搜索词自己就含 token，找记录文字时要排掉
 TEXT_INPUT_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
@@ -1123,6 +1135,63 @@ def search_field_clear_outcome(driver: AXDriver, token: str, entries_of=None) ->
     return "left as is (the field still holds the query)"
 
 
+def scroll_wheel_at(x: float, y: float, lines: int) -> None:
+    """在 (x, y) 处发一次滚轮事件（lines 为负 = 向下滚）。
+
+    冒烟环境里键盘事件到不了应用，滚轮事件到得了（2026-12-06 测试机 lab 实测：每次 -5 行滚 50pt）。
+    点要传 CGPoint：传元组 PyObjC 报参数个数不对。
+    """
+    if Quartz is None:
+        raise BlockedError("PyObjC is required on the UI execution Mac")
+    point = Quartz.CGPointMake(x, y)
+    move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
+    event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, lines)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+
+
+def scroll_entry_into_view(find, frame_of, viewport, point, scroll=scroll_wheel_at, max_rounds=24, settle=0.35, bottom=None):
+    """把一个 AX 元素（连同它下面属于同一条内容的部分）滚进内容区，返回这个元素最后的 frame；滚不进去返回 None。
+
+    只在 AX 树里查到不等于看见：设置页 520x640 的内容区装不下「快捷入口」Tab，最后一张卡在静止时完全在折叠区下面
+    （2026-12-06 这张卡上线前没有任何一帧拍到过它）。viewport 是内容区的 (上沿, 下沿)——标题 + Tab 栏在上面、
+    footer 在下面，都是不随内容滚动的。
+    find()：取当前这个元素的函数（每滚一次重新找一次，SwiftUI 重绘后旧的引用不保证还在）；
+    frame_of(entry)：取它的屏幕坐标；scroll(x, y, lines)：发一次滚动。
+    bottom()：可选，取同一条内容里最下面那个要看见的元素。元素自己进了内容区不等于整条内容都看得见
+    （2026-12-06 lab r6：卡片标题进来就停，状态行和按钮还压在 footer 底下，那一帧只拍到卡片开头）。
+    它一直取不到就只按元素自己判断。
+    页面滚不动（连续两轮位置不变）就停，按当时的位置下结论，不猜。
+    """
+    def inside(frame) -> bool:
+        return bool(frame) and frame[1] >= viewport[0] and frame[1] + frame[3] <= viewport[1]
+
+    last_top, stalled, foot_seen = None, 0, False
+    for _ in range(max_rounds):
+        entry = find()
+        frame = frame_of(entry) if entry is not None else None
+        foot = None
+        if frame is not None and bottom is not None:
+            foot_entry = bottom()
+            if foot_entry is not None:
+                foot_seen = True
+                foot = frame_of(foot_entry)
+        if frame is not None and inside(frame) and (bottom is None or not foot_seen or inside(foot)):
+            return frame
+        if frame is not None and frame[1] < viewport[0]:
+            break                                   # 已经滚过内容区上沿了，再滚也看不见
+        if frame is not None and last_top is not None and abs(frame[1] - last_top) < 1:
+            stalled += 1
+            if stalled >= 2:
+                break
+        else:
+            stalled = 0
+        last_top = frame[1] if frame is not None else None
+        scroll(point[0], point[1], -8)
+        time.sleep(settle)
+    return None
+
+
 def _open_external_url(url: str) -> None:
     """像别的 App / 浏览器那样把 URL 交给 LaunchServices。指定被测 App 的包路径（-a）：
     机器上可能还装着同 bundle id 的旧 Dev 包，不指定的话 `open` 可能把旧包拉起来。"""
@@ -1137,6 +1206,7 @@ def _open_external_url(url: str) -> None:
 
 
 def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
+    menu_closed = _close_status_menu(driver, "the quitenote:// event would not be delivered")
     dismissed = _dismiss_quick_panels()
 
     def main_panel():
@@ -1237,6 +1307,40 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
     time.sleep(SETTINGS_SETTLE_SECONDS)
     settings_frame = run.capture("quick-entry-settings")
 
+    # 4b. 「服务菜单要勾选一次」在内容区最下面，静止时看不到：滚到它、拍一张。
+    # AX 树里有这个标题只说明它存在；标题和它下面的状态行都落进内容区、截图里看得见才算看见
+    # （lab r6 的教训：只看标题，那一帧拍到的是卡片开头，状态行还压在 footer 底下）。
+    # 卡里的状态（已启用 / 还没勾选 / 只勾了一处）取决于这台机器的系统设置，只记进报告，不断言。
+    def card_bottom():
+        # 卡片里最下面要看见的：状态标签；读不到状态（没这个标签）时退到同一行的「打开系统设置」按钮
+        for e in collect_window_entries(driver):
+            text = str(e.get("value") or e.get("title") or e.get("desc") or "")
+            if text.startswith(QUICK_ENTRY_SERVICES_STATES) or (e.get("role") == "AXButton" and "打开系统设置" in text):
+                return e
+        return None
+
+    card_find = lambda: find_entry(collect_window_entries(driver), value_equals=QUICK_ENTRY_SERVICES_CARD)  # noqa: E731
+    card_frame = scroll_entry_into_view(card_find, lambda e: driver.bounding_frame(e["ref"]),
+                                        viewport=(panel[1] + 112, panel[1] + panel[3] - 70),
+                                        point=(panel[0] + panel[2] / 2, panel[1] + panel[3] * 0.55),
+                                        bottom=card_bottom)
+    if card_frame is None:
+        raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB}: the {QUICK_ENTRY_SERVICES_CARD!r} card could not be "
+                           f"scrolled into the content viewport in {panel[2]:.0f}x{panel[3]:.0f}; tree="
+                           f"{summarize_entries(collect_window_entries(driver))}")
+    time.sleep(SETTINGS_SETTLE_SECONDS)
+    card_texts = [str(e.get("value") or "") for e in collect_window_entries(driver)]
+    card_state = next((text for text in card_texts if text.startswith(QUICK_ENTRY_SERVICES_STATES)), "unknown")
+    foot_entry = card_bottom()
+    foot_frame = driver.bounding_frame(foot_entry["ref"]) if foot_entry is not None else None
+    # 状态行（或按钮）的下沿必须也在内容区里，否则那一帧拍不到它
+    if foot_entry is not None and not (foot_frame[1] + foot_frame[3] <= panel[1] + panel[3] - 70):
+        raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB}: the {QUICK_ENTRY_SERVICES_CARD!r} status row is still "
+                           f"below the content viewport (bottom {foot_frame[1] + foot_frame[3] - panel[1]:.0f}pt from the "
+                           f"panel top, viewport ends at {panel[3] - 70:.0f}pt); tree="
+                           f"{summarize_entries(collect_window_entries(driver))}")
+    services_card_frame = run.capture("quick-entry-services-card")
+
     close = find_entry(entries, role="AXButton", desc=SETTINGS_CLOSE_DESC)
     if close is None:
         raise RuntimeError("settings close button (chevron left) not found")
@@ -1252,9 +1356,14 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"panel {int(panel[2])}x{int(panel[3])} on screen, app log has {QUICK_ENTRY_LOG_MARKER!r}; "
             f"same URL again → the same {len(texts)} text node(s) (deduplicated); "
             f"quitenote://search → query in the main search field ({search_cleared}); "
-            f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed"
+            f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed; "
+            f"{QUICK_ENTRY_SERVICES_CARD} card scrolled into view (title y={card_frame[1] - panel[1]:.0f}pt, "
+            f"status row bottom y={(foot_frame[1] + foot_frame[3] - panel[1]) if foot_frame else float('nan'):.0f}pt from the panel top), "
+            f"status tag on this machine: {card_state}"
+            + ("; closed the status menu an earlier case left open" if menu_closed else "")
             + (f"; saved-frame={saved_frame}" if saved_frame else "")
             + (f"; settings-frame={settings_frame}" if settings_frame else "")
+            + (f"; services-card-frame={services_card_frame}" if services_card_frame else "")
             + (f" (dismissed quick panels first: {dismissed})" if dismissed else ""))
 
 
@@ -1401,7 +1510,7 @@ def _cursor_position():
         return None
 
 # ---------------------------------------------------------------------------
-# shortcuts-actions（套件 1.9.0）：原生「快捷指令」动作，系统认不认。
+# shortcuts-actions（套件 1.9.0 / 1.10.0 加了服务菜单这一半）：原生「快捷指令」动作 + 系统「服务」菜单的声明，系统认不认。
 #
 # 不操作界面，用系统自己的信号（2026-12-05 在 xyz-mac macOS 13.7.8 上实测定下来的）：
 # linkd 只在 LaunchServices 报「装了 / 换了包」时才去读包里的 App Intents 元数据，读到就记
@@ -1419,6 +1528,15 @@ SHORTCUTS_ACTIONS_TIMEOUT_SECONDS = 60.0
 SHORTCUTS_ACTIONS_LINKD_MARKERS = ("Found static metadata file", "Registering")   # 两条都要有
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 SHORTCUTS_ACTIONS_PROBE_ID = "com.quitenote.app.dev.appintents-probe"     # 只给这个用例用，固定值：不在 linkd 里越积越多
+
+# 服务菜单这一半（2026-12-05 从原型 5c17772 移植）：`pbs -read_bundle <包>`——系统服务管理器自己读这个包的 NSServices。
+# 只证明「系统认这份声明」，**不证明**任何 App 的「服务」子菜单里真的出现、点了真的存进去（真路径在原型里就没验证通过，
+# 见那次提交说明）。不依赖包放在哪、LaunchServices 认不认，所以读被测包本身，不用探针拷贝。
+# `pbs -dump` 是按 bundle id 去重的缓存，机器上还有同 id 的旧 Dev 包时列出来的可能是别的副本，所以只记不断言。
+# 只用 `pbs -flush` 不够：刚解出来的新包 flush 完 67 秒都不在 dump 里，`-update` 之后才有。
+SERVICES_MENU_TITLE = "存入 Quite Note"                       # Info.plist NSServices → NSMenuItem default（zh-Hans）
+SERVICES_MENU_MESSAGE = "saveSelectionToQuiteNote"           # NSServices → NSMessage（AppDelegate 里的接收方法）
+PBS = "/System/Library/CoreServices/pbs"
 
 
 def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
@@ -1439,6 +1557,26 @@ def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
 def shortcuts_actions_linkd_missing(lines: list[str]) -> list[str]:
     """linkd 日志里缺哪些登记标记（空 = 齐了）。纯函数，test_evidence 拿真日志和已知坏样本盯它。"""
     return [marker for marker in SHORTCUTS_ACTIONS_LINKD_MARKERS if not any(marker in line for line in lines)]
+
+
+def shortcuts_actions_pbs_output(app_path: Path) -> tuple[str, str, str]:
+    """(read_bundle 的输出, dump 的输出, 跑过的命令)。-update 让 pbs 重扫已装应用，-dump 才有新解出来的包。"""
+    read = subprocess.run([PBS, "-read_bundle", str(app_path)], capture_output=True, text=True, timeout=120)
+    subprocess.run([PBS, "-update"], capture_output=True, text=True, timeout=120)
+    time.sleep(3)
+    subprocess.run([PBS, "-flush"], capture_output=True, text=True, timeout=60)
+    time.sleep(2)
+    dump = subprocess.run([PBS, "-dump"], capture_output=True, text=True, timeout=120)
+    commands = (f"$ {PBS} -read_bundle {app_path} → exit {read.returncode}; "
+                f"$ {PBS} -update; -flush; $ {PBS} -dump → exit {dump.returncode}")
+    return read.stdout + read.stderr, dump.stdout + dump.stderr, commands
+
+
+def shortcuts_actions_pbs_lists_service(read_output: str) -> bool:
+    """`pbs -read_bundle` 的输出里有没有这条服务。pbs 可能把中文印成反斜杠 U 转义，也可能原样印（都实测到过）。
+    纯函数，test_evidence 拿真输出和已知坏样本盯它。"""
+    text = read_output.replace("\\U5b58\\U5165", "存入")
+    return SERVICES_MENU_MESSAGE in text and SERVICES_MENU_TITLE in text
 
 
 def shortcuts_actions_probe_dir() -> Path:
@@ -1529,11 +1667,25 @@ def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
             f"never logged {missing} within {SHORTCUTS_ACTIONS_TIMEOUT_SECONDS:.0f} s (exit {registered.returncode}) — the system "
             f"did not ingest the App Intents metadata in this bundle; setup={setup}; linkd lines={len(lines)}; "
             f"raw: {linkd_detail[-2500:]}")
+    # 服务菜单：系统服务管理器读**被测包本身**的 NSServices，要列出「存入 Quite Note」。
+    # 在快捷指令那半之后（那半失败就先报那半的；顺序别挪到前面——上面的 finally 要先清掉探针拷贝）
+    read_output, dump_output, pbs_commands = shortcuts_actions_pbs_output(app_path)
+    (run.run_dir / "shortcuts-actions-pbs.txt").write_text(
+        f"{pbs_commands}\n--- read_bundle\n{read_output}\n--- dump\n{dump_output}", encoding="utf-8")
+    if not shortcuts_actions_pbs_lists_service(read_output):
+        raise RuntimeError(
+            f"Services menu: `pbs -read_bundle` does not list {SERVICES_MENU_TITLE!r} ({SERVICES_MENU_MESSAGE}) for "
+            f"{app_path}; {pbs_commands}; raw: {read_output[-2000:]}")
+    dump_count = dump_output.count(SERVICES_MENU_MESSAGE)
+
     found = [line for line in lines if "Found static metadata file" in line]
     registering = [line for line in lines if "Registering" in line and "metadata store" in line]
     return (f"lsregister -f (probe copy, {SHORTCUTS_ACTIONS_PROBE_ID}) → linkd: {len(found)} × 'Found static metadata file', "
             f"{len(registering)} × 'Registering … in the metadata store' ({len(lines)} linkd line(s) since {since_wall}); "
-            f"raw in shortcuts-actions-linkd.txt")
+            f"raw in shortcuts-actions-linkd.txt; "
+            f"pbs -read_bundle lists {SERVICES_MENU_TITLE!r} ({SERVICES_MENU_MESSAGE}); "
+            f"pbs -dump after -update has {dump_count} entry for it (recorded, not asserted: the dump is de-duplicated by "
+            f"bundle id and an older Dev copy may be listed instead)")
 
 
 
@@ -1565,6 +1717,25 @@ def _status_menu_open(driver: AXDriver) -> bool:
     if not items:
         return False
     return bool(driver.attribute("AXChildren", items[0]) or [])
+
+
+def _close_status_menu(driver: AXDriver, reason: str) -> bool:
+    """状态菜单开着就点一下空桌面把它收掉；返回「刚才是不是开着」。
+
+    launch 常把状态菜单留着。开着的时候交给 App 的 quitenote:// 地址不会送达：2026-12-06 单独跑
+    launch + quick-entry（lab r5），截图里菜单开着、等满 6 秒主面板里没有记录、App 日志没有收件行；
+    全量顺序里前面的用例点过空桌面，所以只有单独跑才撞得上。
+    """
+    if not _status_menu_open(driver):
+        return False
+    _, height = _main_display_size()
+    _click_overlay(SIDEBAR_HOVER_PARK_X, height / 2.0)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and _status_menu_open(driver):
+        time.sleep(0.2)
+    if _status_menu_open(driver):
+        raise RuntimeError(f"status menu stays open after the desktop click; {reason}")
+    return True
 
 
 def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
@@ -2675,7 +2846,7 @@ def main() -> int:
     args = parser.parse_args()
 
     recorder = None
-    run = Run(args.run_dir, args.evidence)
+    run = Run(args.run_dir, args.evidence, planned=1 + len(args.suites))
     try:
         recorder = ScreenRecorder(args.run_dir)
         run.video_recorder = recorder
@@ -2711,7 +2882,8 @@ def main() -> int:
         append_timeline(args.run_dir, "video.stop", {"evidence": video_evidence})
         if not video_evidence or video_evidence.endswith(".unavailable.txt"):
             run.results.append(Step("evidence.capture", "BLOCKED", 0, reason="No readable video or timestamped window frames"))
-            run.write()
+        run.planned = None  # 收尾：这份就是结论
+        run.write()
 
     report = json.loads((args.run_dir / "report.json").read_text())
     if report["status"] == "PASS":

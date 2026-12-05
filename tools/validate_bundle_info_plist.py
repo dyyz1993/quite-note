@@ -12,6 +12,7 @@
   两版都必须：
     - CFBundleURLTypes 里有一个条目的 CFBundleURLSchemes 含 `quitenote`（快捷入口，两版共有）
     - LSUIElement 为真（菜单栏应用）
+    - NSServices 里有「存入 Quite Note」（NSMessage / NSPortName / NSMenuItem default / 只收纯文本的 NSSendTypes）
     - Contents/Resources/Metadata.appintents/extract.actionsdata 在、是合法 JSON，且 actions 与 autoShortcuts
       都非空——SwiftPM 不会自动产出它，build-app.sh 靠 tools/build_app_intents_metadata.sh 生成；
       「空壳元数据」是已知坏样本：文件在但动作列表是空的，快捷指令里照样查不到
@@ -36,6 +37,8 @@ import xml.parsers.expat
 from pathlib import Path
 
 URL_SCHEME = "quitenote"
+SERVICE_TITLE = "存入 Quite Note"           # Info.plist NSServices → NSMenuItem default（zh-Hans）
+SERVICE_SEND_TYPES = {"NSStringPboardType", "public.utf8-plain-text"}   # 只收纯文本
 APP_INTENTS_DIR = "Contents/Resources/Metadata.appintents"
 APP_INTENTS_ACTIONS = APP_INTENTS_DIR + "/extract.actionsdata"
 # 必须在元数据里的动作（Sources/QuiteNote/QuickEntry/Intents/QuickEntryIntents.swift）
@@ -73,10 +76,10 @@ def metadata_title_keys(data):
     return found
 
 
-def strings_table_keys(resources: Path, language):
-    """resources/<language>.lproj/Localizable.strings 的全部键（resources 可以是包的 Contents/Resources，
+def strings_table_entries(resources: Path, language, name="Localizable"):
+    """resources/<language>.lproj/<name>.strings 的全部键值（resources 可以是包的 Contents/Resources，
     也可以是仓库的 Sources/QuiteNote/Resources/Localization）；表不在 / 读不了返回 None。"""
-    table = resources / f"{language}.lproj" / "Localizable.strings"
+    table = resources / f"{language}.lproj" / f"{name}.strings"
     if not table.is_file():
         return None
     with open(table, "rb") as f:
@@ -92,7 +95,26 @@ def strings_table_keys(resources: Path, language):
             entries = json.loads(done.stdout) if done.returncode == 0 else None
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
-    return set(entries) if isinstance(entries, dict) else None
+    return entries if isinstance(entries, dict) else None
+
+
+def strings_table_keys(resources: Path, language):
+    """Localizable.strings 的全部键（只要键的调用方用这个）。"""
+    entries = strings_table_entries(resources, language)
+    return set(entries) if entries is not None else None
+
+
+def service_title_errors(app: Path):
+    """服务菜单项的名字在英文系统下要被本地化：系统拿 NSMenuItem default 的原文当键，去包里的
+    <语言>.lproj/InfoPlist.strings 查译文（不是 Localizable.strings——2026-12-06 评审前的实物就放错了表）。"""
+    entries = strings_table_entries(app / "Contents" / "Resources", "en", "InfoPlist")
+    if entries is None:
+        return [f"包里读不到 en.lproj/InfoPlist.strings——英文系统下「{SERVICE_TITLE}」这个服务菜单项只能显示中文"]
+    value = entries.get(SERVICE_TITLE)
+    if not isinstance(value, str) or not value.strip() or value == SERVICE_TITLE:
+        return [f"en.lproj/InfoPlist.strings 里「{SERVICE_TITLE}」没有英文译名（现在是 {value!r}）"
+                "——英文系统下服务菜单项会显示中文"]
+    return []
 
 
 def localization_errors(app: Path):
@@ -141,6 +163,30 @@ def has_url_scheme(info, scheme=URL_SCHEME):
     return False
 
 
+def service_errors(info):
+    """系统「服务」菜单的登记：Info.plist NSServices。"""
+    errors = []
+    services = info.get("NSServices")
+    if not isinstance(services, list) or not services:
+        return ["NSServices 不存在或是空的——系统「服务」菜单里不会有「存入 Quite Note」"]
+    match = None
+    for entry in services:
+        menu = entry.get("NSMenuItem") if isinstance(entry, dict) else None
+        if isinstance(menu, dict) and SERVICE_TITLE in (menu.get("default"),):
+            match = entry
+            break
+    if match is None:
+        return [f"NSServices 里没有菜单名为「{SERVICE_TITLE}」的服务（只有 {[e.get('NSMenuItem') for e in services if isinstance(e, dict)]}）"]
+    for key in ("NSMessage", "NSPortName"):
+        if not isinstance(match.get(key), str) or not match[key]:
+            errors.append(f"NSServices「{SERVICE_TITLE}」缺 {key}（系统找不到接收方法 / 端口）")
+    send_types = set(match.get("NSSendTypes") or [])
+    if not send_types or not send_types <= SERVICE_SEND_TYPES:
+        errors.append(f"NSServices「{SERVICE_TITLE}」的 NSSendTypes 是 {sorted(send_types)}：只收纯文本 {sorted(SERVICE_SEND_TYPES)}"
+                      "（文件路径类型在商店版沙盒里拿不到，两版一致）")
+    return errors
+
+
 def app_intents_errors(app: Path):
     """「快捷指令」动作的元数据：目录在、文件在、能解析、动作和默认短语都非空。"""
     path = app / APP_INTENTS_ACTIONS
@@ -178,6 +224,7 @@ def app_intents_errors(app: Path):
 def common_errors(info, allowed_bundle_id=None):
     """两版都必须满足的断言。返回错误列表（空 = 通过）。"""
     errors = []
+    errors += service_errors(info)
     if not has_url_scheme(info):
         errors.append(f"CFBundleURLTypes 里没有 scheme `{URL_SCHEME}`——两版共有的快捷入口被构建吃掉了")
     if not _is_true(info.get("LSUIElement")):
@@ -227,6 +274,7 @@ def validate(app: Path, edition, allowed_bundle_id=None):
     errors += common_errors(info, allowed_bundle_id)
     errors += app_intents_errors(app)
     errors += localization_errors(app)
+    errors += service_title_errors(app)
     errors += EDITION_RULES[edition](app, info)
     return errors
 

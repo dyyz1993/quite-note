@@ -5,19 +5,30 @@ import AppKit
 ///
 /// 本 Tab 的偏好即时写入，footer 不放保存按钮。卡片用共享的 `SettingsSectionCard`，
 /// 文案一律 `L("quickentry.*", fallback:)` 并补两份 Localizable.strings。
-/// 入口清单里 URL scheme 和快捷指令动作是实的；系统服务菜单还没落地，是「即将到来」的纯说明文字。
+/// 入口清单里三个入口都是实的：URL scheme、快捷指令动作（App Intents）、系统服务菜单。
 struct QuickEntrySettingsTab: View {
     @ObservedObject private var prefs = PreferencesManager.shared
     /// 刚复制的那条例目（显示对勾，稍后复原）
     @State private var copiedKey: String?
+    /// 服务菜单在系统设置里勾没勾（系统默认不勾）：回到本 App 时重新读
+    @State private var servicesStatus: ServicesMenuStatus.State = .unknown
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             editionSection
             entriesSection
             examplesSection
+            servicesSection
             writeToggleSection
         }
+        .onAppear(perform: refreshServicesStatus)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshServicesStatus()
+        }
+    }
+
+    private func refreshServicesStatus() {
+        servicesStatus = ServicesMenuStatus.current()
     }
 
     // MARK: - 当前版本
@@ -72,8 +83,8 @@ struct QuickEntrySettingsTab: View {
                   available: true),
             Entry(id: "services", icon: .textCursorInput,
                   title: L("quickentry.entry.services.title", fallback: "服务菜单"),
-                  detail: L("quickentry.entry.services.detail", fallback: "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。"),
-                  available: false),
+                  detail: L("quickentry.entry.services.detail", fallback: "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。第一次要先在系统设置里勾选一次，见下方。"),
+                  available: true),
         ]
     }
 
@@ -106,6 +117,78 @@ struct QuickEntrySettingsTab: View {
                 }
             }
         }
+    }
+
+    // MARK: - 服务菜单（系统默认不勾选，要用户勾一次）
+
+    private var servicesSection: some View {
+        SettingsSectionCard(title: L("quickentry.services.title", fallback: "服务菜单要勾选一次"), icon: .textCursorInput) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("quickentry.services.note", fallback: "系统默认不勾选新 App 提供的服务。勾一次以后，任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note 就能用了。"))
+                    .font(.themeCaption)
+                    .foregroundColor(.themeTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L("quickentry.services.steps", fallback: "系统设置 → 键盘 → 键盘快捷键… → 服务 → 文本 → 勾选「存入 Quite Note」"))
+                    .font(.themeCaption)
+                    .foregroundColor(.themeTextTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    servicesStatusLabel
+                    Spacer(minLength: 0)
+                    openSettingsButton
+                }
+                if servicesStatus == .disabled {
+                    Text(L("quickentry.services.after", fallback: "勾完回到这里会自动重新检测。列表里找不到这一项时，在「终端」里执行 /System/Library/CoreServices/pbs -flush 后再看。"))
+                        .font(.themeCaptionSmall)
+                        .foregroundColor(.themeTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var servicesStatusLabel: some View {
+        switch servicesStatus {
+        case .enabled:
+            statusTag(L("quickentry.services.state.enabled", fallback: "已启用"), color: .themeStatusSuccess)
+        case .partial:
+            statusTag(L("quickentry.services.state.partial", fallback: "只勾了一处，另一个菜单里看不到"), color: .themeYellow500)
+        case .disabled:
+            statusTag(L("quickentry.services.state.disabled", fallback: "还没勾选"), color: .themeYellow500)
+        case .unknown:
+            EmptyView()
+        }
+    }
+
+    private func statusTag(_ text: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(.themeCaptionSmall)
+                .foregroundColor(color)
+        }
+    }
+
+    private var openSettingsButton: some View {
+        Button {
+            ServicesMenuStatus.openSettings()
+        } label: {
+            HStack(spacing: 4) {
+                LucideView(name: .arrowUpRight, size: 11, color: .themeBlue400)
+                Text(L("quickentry.services.open", fallback: "打开系统设置"))
+            }
+            .font(.themeCaptionSmall)
+            .foregroundColor(.themeBlue400)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.themeBlue500.opacity(0.1))
+            .cornerRadius(6)
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
     }
 
     // MARK: - 可复制的 URL 例子
@@ -198,10 +281,11 @@ struct QuickEntrySettingsTab: View {
         return [
             // 实拍（2026-12-05 xyz-mac）：原先拼出来是「URL scheme: URL scheme」，标签后面跟的是自己的名字
             "URL scheme：" + on,
-            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + "：" + on,
+            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + " / "
+                + L("quickentry.entry.services.title", fallback: "服务菜单") + "：" + on,
             (enabled
-                ? L("quickentry.footer.write.on", fallback: "外部写入：已允许")
-                : L("quickentry.footer.write.off", fallback: "外部写入：已禁止")),
+                ? L("quickentry.footer.write.on", fallback: "URL scheme 写入：已允许")
+                : L("quickentry.footer.write.off", fallback: "URL scheme 写入：已禁止")),
         ]
     }
 }

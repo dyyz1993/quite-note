@@ -2,7 +2,7 @@ import XCTest
 import AppIntents
 @testable import QuiteNote
 
-/// 快捷入口第二批：快捷指令动作 → 同一个收件口。
+/// 快捷入口第二批：快捷指令动作 / 服务菜单 → 同一个收件口。
 ///
 /// 三层都打得到：三个动作的 `perform()`（装一个指向假收件口的 relay，真的调到动作本身）、
 /// 收件口对快捷指令这个来源的处理、纯函数部分（参数 → `QuickEntryCommand` 的映射、来源标记、
@@ -21,8 +21,9 @@ final class QuickEntryNativeEntryTests: XCTestCase {
         XCTAssertEqual(QuickEntryCommand.sourceMarker, "快捷入口：URL scheme")
         XCTAssertEqual(QuickEntryCommand.Source.urlScheme.marker, QuickEntryCommand.sourceMarker)
         XCTAssertEqual(QuickEntryCommand.Source.shortcuts.marker, "快捷入口：快捷指令")
+        XCTAssertEqual(QuickEntryCommand.Source.services.marker, "快捷入口：服务菜单")
         let markers = Set(QuickEntryCommand.Source.allCases.map { $0.marker })
-        XCTAssertEqual(markers.count, QuickEntryCommand.Source.allCases.count, "各入口的来源标记不能重")
+        XCTAssertEqual(markers.count, QuickEntryCommand.Source.allCases.count, "三个入口的来源标记不能重")
     }
 
     func testURLSchemeMarkerDidNotChangeForRecordInput() {
@@ -104,7 +105,22 @@ final class QuickEntryNativeEntryTests: XCTestCase {
         XCTAssertEqual(failure(QuickEntryCommand.shortcutsSearch(query: "   ")), .missingQuery)
     }
 
-    // MARK: - 收件口：快捷指令和 URL scheme 走同一段路，差别只有来源标记 / 日志
+    // MARK: - 服务菜单的文字 → 命令
+
+    func testServicesSaveMapsTheSelectedText() throws {
+        let command = try QuickEntryCommand.servicesSave(text: "选中的一段话\n第二行").get()
+        guard case .save(let save) = command else { return XCTFail("应为 save，实际 \(command)") }
+        XCTAssertEqual(save.text, "选中的一段话\n第二行")
+        XCTAssertNil(save.title)
+        XCTAssertNil(save.url)
+    }
+
+    func testServicesSaveWithNoSelectionFails() {
+        XCTAssertEqual(failure(QuickEntryCommand.servicesSave(text: "")), .missingText)
+        XCTAssertEqual(failure(QuickEntryCommand.servicesSave(text: " \n ")), .missingText)
+    }
+
+    // MARK: - 收件口：三个入口走同一段路，差别只有来源标记 / 日志 / 开关
 
     private final class Spy {
         var records: [(content: String, sourceApp: String?, sourceUrl: String?, type: RecordType)] = []
@@ -348,11 +364,30 @@ final class QuickEntryNativeEntryTests: XCTestCase {
         XCTAssertTrue(spy.logs.contains { $0.contains("快捷指令 触发截图") })
     }
 
+    func testServicesSaveWorksEvenWhenTheWriteSwitchIsOff() {
+        // 服务菜单是用户在当前 App 里亲手选的菜单项，不是「别的程序替用户写」
+        spy.writesEnabled = false
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "选中的"), source: .services), .saved(wasTruncated: false))
+        XCTAssertEqual(spy.records.count, 1)
+        XCTAssertEqual(spy.records[0].sourceApp, "快捷入口：服务菜单")
+        XCTAssertEqual(spy.records[0].content, "选中的")
+        XCTAssertTrue(spy.hints.isEmpty)
+    }
+
+    func testServicesSelectionThatIsALinkBecomesALinkRecord() {
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "https://example.com/x"), source: .services),
+                       .saved(wasTruncated: false))
+        XCTAssertEqual(spy.records[0].type, .url)
+        XCTAssertEqual(spy.records[0].sourceUrl, "https://example.com/x")
+    }
+
     func testInvalidInputIsLoggedNotSaved() {
         XCTAssertEqual(service.perform(shortcutsSave(" "), source: .shortcuts), .failed(.missingText))
         XCTAssertEqual(service.perform(QuickEntryCommand.shortcutsSearch(query: ""), source: .shortcuts), .failed(.missingQuery))
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "  "), source: .services), .failed(.missingText))
         XCTAssertTrue(spy.records.isEmpty)
-        XCTAssertEqual(spy.logs.filter { $0.contains("快捷指令 入参不合法") }.count, 2)
+        XCTAssertTrue(spy.logs.contains { $0.contains("服务菜单 入参不合法") })
+        XCTAssertTrue(spy.logs.contains { $0.contains("快捷指令 入参不合法") })
     }
 
     func testURLSchemeBehaviourDidNotChange() {
@@ -371,7 +406,7 @@ final class QuickEntryNativeEntryTests: XCTestCase {
         QuickEntryRelay.uninstall()
         XCTAssertFalse(QuickEntryRelay.isInstalled)
         let started = Date()
-        let outcome = await QuickEntryRelay.dispatch(.success(.show(callback: .none)), source: .shortcuts, timeout: 0.3)
+        let outcome = await QuickEntryRelay.dispatch(.success(.show(callback: .none)), source: .services, timeout: 0.3)
         XCTAssertNil(outcome, "App 没启动完（没有 handler）→ nil，调用方报「没就绪」")
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.25, "要等满超时，不能立刻放弃")
     }
@@ -381,11 +416,10 @@ final class QuickEntryNativeEntryTests: XCTestCase {
         let service = self.service!
         QuickEntryRelay.install { result, source in service.perform(result, source: source) }
         XCTAssertTrue(QuickEntryRelay.isInstalled)
-        let outcome = await QuickEntryRelay.dispatch(QuickEntryCommand.shortcutsSave(text: "经转发点", title: nil, url: nil),
-                                                     source: .shortcuts)
+        let outcome = await QuickEntryRelay.dispatch(QuickEntryCommand.servicesSave(text: "经转发点"), source: .services)
         XCTAssertEqual(outcome, .saved(wasTruncated: false))
         XCTAssertEqual(spy.records.map { $0.content }, ["经转发点"])
-        XCTAssertEqual(spy.records[0].sourceApp, "快捷入口：快捷指令", "入口要原样带到收件口")
+        XCTAssertEqual(spy.records[0].sourceApp, "快捷入口：服务菜单", "入口要原样带到收件口")
         QuickEntryRelay.uninstall()
     }
 

@@ -49,13 +49,21 @@ cp -R Sources/QuiteNote/Resources/Localization/*.lproj "$INTENTS_BUNDLE/Contents
 python3 - "$INTENTS_BUNDLE" <<'PY'
 import plistlib, sys
 from pathlib import Path
-# 最小的一份 Info.plist：校验只看 URL scheme / LSUIElement / bundle ID（商店版不带 Sparkle）
+# 最小的一份 Info.plist：校验看 URL scheme / LSUIElement / bundle ID / NSServices（商店版不带 Sparkle）。
+# NSServices 和 build-app.sh 的 Info.plist 模板必须一致——tools/test_validate_bundle_info_plist.py 里有钉子比对两处
 info = {
     "CFBundleIdentifier": "com.quitenote.app",
     "CFBundleExecutable": "QuiteNote",
     "LSUIElement": True,
     "CFBundleURLTypes": [{"CFBundleURLName": "com.quitenote.app.entry",
                           "CFBundleTypeRole": "Viewer", "CFBundleURLSchemes": ["quitenote"]}],
+    "NSServices": [{
+        "NSMessage": "saveSelectionToQuiteNote",
+        "NSPortName": "AppDelegate",
+        "NSSendTypes": ["NSStringPboardType", "public.utf8-plain-text"],
+        "NSReturnTypes": [],
+        "NSMenuItem": {"default": "存入 Quite Note"},
+    }],
 }
 with open(Path(sys.argv[1]) / "Contents" / "Info.plist", "wb") as handle:
     plistlib.dump(info, handle)

@@ -1,5 +1,5 @@
 {
- "suite_version": "1.9.0",
+ "suite_version": "1.10.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -310,7 +310,7 @@
     "action": "set_value",
     "selector": "quick_entry.search_field",
     "value": "",
-    "note": "best effort: empty the search box for the suites that follow; not an assertion"
+    "note": "best effort: empty the search box for the suites that follow; not an assertion — whether it took is reported from a readback taken after the settings step (the field can come back after a redraw)"
    },
    {
     "action": "ax_press",
@@ -326,13 +326,24 @@
    {
     "action": "assert",
     "selector": "quick_entry.settings_markers",
-    "condition": "当前版本 / quitenote://save?text= / 允许其它 App 通过 URL scheme 写入 all present in the settings AX tree",
+    "condition": "当前版本 / quitenote://save?text= / 允许其它 App 通过 URL scheme 写入 / 服务菜单要勾选一次 all present in the settings AX tree",
     "timeout_ms": 5000
    },
    {
     "action": "archive",
     "selector": "quick_entry.shot_settings",
     "purpose": "settings → 快捷入口 at rest"
+   },
+   {
+    "action": "scroll",
+    "selector": "quick_entry.services_card",
+    "condition": "after scroll-wheel events at the content area the 「服务菜单要勾选一次」 card title lies inside the settings content viewport (header + tab bar and footer stay fixed; the card is below the fold at rest). Presence in the AX tree alone is not visibility",
+    "note": "the card's status tag (已启用 / 还没勾选 / 只勾了一处) depends on the test Mac's System Settings and is recorded only"
+   },
+   {
+    "action": "archive",
+    "selector": "quick_entry.shot_services_card",
+    "purpose": "the services card scrolled into view: status tag on the left, 打开系统设置 button on the right"
    },
    {
     "action": "ax_press",
@@ -359,9 +370,21 @@
     "timeout_ms": 64000
    },
    {
+    "action": "shell",
+    "selector": "shortcuts_actions.pbs",
+    "value": "/System/Library/CoreServices/pbs -read_bundle <Dev bundle under test>; -update; -flush; -dump",
+    "purpose": "the system services manager reads the bundle's own NSServices (asserted); -update + -flush + -dump is recorded only (the dump is de-duplicated by bundle id). Runs after the linkd half. Proves the system accepts the declaration only, not that the Services submenu shows the item or that choosing it saves"
+   },
+   {
+    "action": "assert",
+    "selector": "shortcuts_actions.pbs_read_bundle",
+    "condition": "pbs -read_bundle output lists NSMessage saveSelectionToQuiteNote with menu title 存入 Quite Note",
+    "timeout_ms": 10000
+   },
+   {
     "action": "write_raw",
     "selector": "shortcuts_actions.raw_files",
-    "value": "shortcuts-actions-linkd.txt",
+    "value": "shortcuts-actions-pbs.txt, shortcuts-actions-linkd.txt",
     "purpose": "the raw log show output the assertion rests on; a failure message quotes it too"
    }
   ],
@@ -681,7 +704,7 @@
   },
   "quick-entry": {
    "title": "快捷入口（URL scheme）",
-   "summary": "像别的 App 那样把 quitenote://save?text=… 交给系统（LaunchServices → Dev 包）：主面板 AX 树里出现这条记录、面板在屏、App 日志里有收件记录；同一地址再发一次不出现第二张卡片（按内容去重）；quitenote://search?q=… 把搜索词写进主面板搜索框；设置页「快捷入口」Tab 打开后分区标题、地址例子、写入开关三样文字都在（只读，不碰开关）",
+   "summary": "像别的 App 那样把 quitenote://save?text=… 交给系统（LaunchServices → Dev 包）：主面板 AX 树里出现这条记录、面板在屏、App 日志里有收件记录；同一地址再发一次不出现第二张卡片（按内容去重）；quitenote://search?q=… 把搜索词写进主面板搜索框；设置页「快捷入口」Tab 打开后分区标题、地址例子、写入开关、「服务菜单要勾选一次」卡片标题四样文字都在（只读，不碰开关），最后一张卡滚进内容区再拍一张（状态标签只记录）",
    "area": [
     "Sources/QuiteNote/QuickEntry/",
     "Sources/QuiteNote/UI/SettingsTabs/QuickEntrySettingsTab.swift",
@@ -691,14 +714,16 @@
    "shots": {
     "saved": "quitenote://save 之后的主面板：刚存进来的记录在最上面",
     "settings": "设置 → 快捷入口（当前版本、入口清单、可复制的地址、写入开关）",
+    "services_card": "设置 → 快捷入口滚到底：「服务菜单要勾选一次」卡片（左边状态标签、右边「打开系统设置」）",
     "after": "关闭设置后的主面板"
    }
   },
   "shortcuts-actions": {
-   "title": "快捷入口（快捷指令动作）",
-   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）。失败信息带系统原始输出",
+   "title": "快捷入口（快捷指令动作 + 服务菜单声明）",
+   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）；系统服务管理器 pbs -read_bundle 被测包时列出「存入 Quite Note」（只证明系统认这份声明，不证明菜单里真出现、点了真存入）。失败信息带系统原始输出",
    "area": [
     "Sources/QuiteNote/QuickEntry/Intents/",
+    "Sources/QuiteNote/App/MainApp.swift",
     "build-app.sh",
     "tools/build_app_intents_metadata.sh",
     "tools/validate_bundle_info_plist.py"

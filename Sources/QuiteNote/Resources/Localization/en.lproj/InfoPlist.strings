@@ -1,3 +1,6 @@
 "NSScreenCaptureUsageDescription" = "Quite Note needs Screen Recording permission to capture and save the screen content you choose.";
 "NSAudioCaptureUsageDescription" = "Quite Note needs System Audio Recording permission to record audio in the screen content you choose.";
 "NSMicrophoneUsageDescription" = "Quite Note needs microphone access only when you choose to record narration. You can turn it off at any time in Recording settings.";
+
+/* 系统「服务」菜单项的名字：系统拿 Info.plist NSServices → NSMenuItem default 的原文当键，到这张表里查译文 */
+"存入 Quite Note" = "Save to Quite Note";
