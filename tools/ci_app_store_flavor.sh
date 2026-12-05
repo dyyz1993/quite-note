@@ -1,0 +1,32 @@
+#!/bin/bash
+# CI「App Store flavor」job 的唯一入口：带 -D APP_STORE 编译并跑全部单测，不上传任何产物。
+#
+# 为什么有这个 job（双版本护栏 #3，设计稿第 5 节）：商店版此前只在手动提审时才编译
+# （app-store-upload.yml），编不过要等到下次提审才发现——上次从 11-19 一直坏到 12-01。
+# 每个 PR 都编一遍商店版，坏了当天就知道。
+#
+# 只留这一份：test.yml 的 job 只调本脚本，workflow 里不要再内联 swift test（改了这里
+# 才不会被两处拷贝漂移坑）。官网版风味的单测命令仍在 test.yml 里（步骤名「运行全部单元测试」
+# 被 tools/ui-smoke/validate_artifact_handoff.py 断言，不要改那一步的文字）。
+#
+# 与官网版 job 的差别只有两处：加 -D APP_STORE；--scratch-path 用另一个目录
+# （两套编译条件产物不同，共用一个 scratch 会互相触发全量重编）。
+# `arch -arm64 /usr/bin/xcrun`：直接 `swift test` 会以 Rosetta 启动测试进程并假死
+# （本机实锤，见 AGENTS.md 铁律速查）。
+#
+# 单测命令的形式变了就改这里，并在 PR 说明里写明——本地跑不了商店版风味（规则护栏拦
+# `-D APP_STORE` 以外的裸 swift test / 高负载下的构建），靠这个 job 验证。
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+SCRATCH_PATH="${QN_APP_STORE_SCRATCH_PATH:-/Users/xuyingzhou/runners/qn-build/debug-tests-app-store}"
+
+# 变量后紧跟全角字符时必须写 ${VAR}：macOS 自带的 bash 3.2 会把多字节字符的首字节吞进变量名，
+# set -u 下报 "SCRATCH_PATH\xef: unbound variable"（本地验证 run 段时实锤）
+echo "App Store flavor：swift test -D APP_STORE（scratch: ${SCRATCH_PATH}）"
+arch -arm64 /usr/bin/xcrun swift test \
+    --scratch-path "$SCRATCH_PATH" \
+    -Xswiftc -D -Xswiftc APP_STORE \
+    -Xswiftc -D -Xswiftc LEGACY_CI_SDK \
+    -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000

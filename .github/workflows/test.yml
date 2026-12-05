@@ -42,13 +42,45 @@ jobs:
           -Xswiftc -D -Xswiftc LEGACY_CI_SDK
           -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
 
+      # 双版本护栏 #1：`#if APP_STORE` 只许出现在能力表 + 白名单文件里。规则与白名单在脚本里，
+      # 坏样本证明见 tools/test_validate_edition_guards.py（下一个步骤连同其它 validate_* 自测一起跑）
+      - name: 双版本护栏：编译开关白名单
+        run: |
+          python3 tools/validate_edition_guards.py
+
+      # 护栏脚本自己的自测（临时目录造样本，含已知坏样本）：改了 tools/validate_*.py 就会在这里红。
+      # -s tools 不递归，tools/ui-smoke/ 下的 test_*.py 不在此列（它们由冒烟套件自己管）
+      - name: 双版本护栏：校验脚本自测
+        run: |
+          python3 -m unittest discover -s tools -p 'test_validate_*.py'
+
+  # 双版本护栏 #3：商店版每个 PR 都要能编译、单测要过。此前只在手动提审时才编，坏了要等
+  # 下次提审才发现（11-19 坏到 12-01）。命令只在 tools/ci_app_store_flavor.sh 一份，不上传产物。
+  app-store-flavor:
+    name: App Store flavor
+    runs-on: [self-hosted, macos-heavy]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 预热背景与实现见 tools/ci-prewarm-swiftpm.sh 头注释（与上面 unit-tests / build-macos 同一份）
+      - name: 预热 SwiftPM 依赖缓存（自托管）
+        run: |
+          source "$GITHUB_WORKSPACE/tools/ci-prewarm-swiftpm.sh"
+          ci_swiftpm_prewarm
+
+      - name: 编译并跑单测（-D APP_STORE，不上传）
+        run: |
+          bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
+
   feishu-notify:
     name: Feishu Notification
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [unit-tests]
+    needs: [unit-tests, app-store-flavor]
     uses: dyyz1993/ci-tools/.github/workflows/feishu-notify.yml@main
     with:
-      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}"}'
+      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}"}'
       sha: ${{ github.sha }}
       ref: ${{ github.ref_name }}
       actor: ${{ github.actor }}
