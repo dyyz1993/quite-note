@@ -586,9 +586,13 @@ if [ "$BINARY_CHANGED" = true ] || [ "$METADATA_CHANGED" = true ] || [ "$SIGNATU
         else
             SPARKLE_FW="$CONTENTS/Frameworks/Sparkle.framework"
             if [ -d "$SPARKLE_FW" ]; then
-                codesign --force -s - "$SPARKLE_FW" 2>/dev/null || true
+                codesign --force --deep -s - "$SPARKLE_FW" 2>/dev/null || true
             fi
-            codesign --force --sign - "$APP_PATH" --identifier "$BUNDLE_ID" --entitlements "$ENTITLEMENTS_FILE"
+            # 主包必须带 --deep（和上面证书分支一样）：Frameworks 里还有嵌套的资源包（LucideIcons），
+            # 不带 --deep 时 codesign 因为「子组件没签名」拒绝签整个主包
+            # （code object is not signed at all / In subcomponent: …/LucideIcons_LucideIcons.bundle）。
+            # 2026-12-05 实锤：GitHub 托管 macos-15 上没有任何证书、只能走 ad-hoc，这个分支此前从没在 CI 上跑过
+            codesign --force --deep --sign - "$APP_PATH" --identifier "$BUNDLE_ID" --entitlements "$ENTITLEMENTS_FILE"
             echo "代码签名完成 (ad-hoc，注意: 每次编译后系统权限会失效)"
         fi
     else
