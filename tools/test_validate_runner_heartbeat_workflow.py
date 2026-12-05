@@ -201,6 +201,27 @@ class ValidatorTests(unittest.TestCase):
         self.assertTrue(problems, "改坏了却没报错")
         self.assertTrue(any("定时·API 500" in p for p in problems), problems)
 
+    # ---------- 默认环境变量的名字（2026-12-06：合并后第一次演练摘要步骤红了，本地却全绿） ----------
+    def test_default_env_is_the_documented_list_not_what_i_remember(self):
+        # 摘要文件叫 GITHUB_STEP_SUMMARY；GITHUB_SUMMARY 这个名字是我当时凭空写进模拟器的
+        self.assertIn("GITHUB_STEP_SUMMARY", v.DEFAULT_ENV)
+        self.assertNotIn("GITHUB_SUMMARY", v.DEFAULT_ENV)
+        self.assertNotIn("GITHUB_TOKEN", v.DEFAULT_ENV)
+        self.assertEqual(len(v.DEFAULT_ENV), len(set(v.DEFAULT_ENV)), "默认变量表里有重复")
+
+    def test_summary_step_writes_to_the_real_summary_file(self):
+        # 真实 workflow：摘要步骤引用的每个默认变量都真实存在
+        doc = load()
+        self.assertEqual(v.referenced_default_vars(named_step(doc, "摘要")), {"GITHUB_STEP_SUMMARY"})
+
+        # 已知坏样本（PR #57 的原稿）：写成 GITHUB_SUMMARY。静态检查直接报出来……
+        def mutate(bad):
+            summary = named_step(bad, "摘要")
+            summary["run"] = summary["run"].replace("GITHUB_STEP_SUMMARY", "GITHUB_SUMMARY")
+        self.check_mutation(mutate, "$GITHUB_SUMMARY")
+        # ……模拟器也不再凭空给这个变量：healthy 这一幕的摘要步骤会像真实环境一样失败
+        self.check_mutation(mutate, "实际失败的步骤是 summary", only=["healthy"])
+
     def test_all_scenes_are_covered(self):
         self.assertEqual(len(v.SCENES), 10)
         self.assertIn("api_error", v.SCENES)
