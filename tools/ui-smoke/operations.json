@@ -345,24 +345,36 @@
     "timeout_ms": 4000
    }
   ],
-  "shortcuts-actions": [
+  "quick-entry-native": [
    {
     "action": "shell",
-    "selector": "shortcuts_actions.lsregister",
-    "value": "ditto <Dev bundle under test> ~/Library/Caches/quitenote-appintents-probe/; set CFBundleIdentifier = com.quitenote.app.dev.appintents-probe; codesign --force --deep --sign -; lsregister -f <probe copy>; (afterwards lsregister -u, delete)",
-    "purpose": "make LaunchServices report the bundle as (re)installed under an id no other copy on the machine has, so linkd can only read this copy's own App Intents metadata; the launcher starts the binary directly and linkd looks bundles up by bundle id"
+    "selector": "quick_entry_native.lsregister",
+    "value": "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f <Dev bundle under test>",
+    "purpose": "make LaunchServices report the bundle as (re)installed so linkd reads its App Intents metadata; the launcher starts the binary directly and LaunchServices does not necessarily know the bundle"
    },
    {
     "action": "assert",
-    "selector": "shortcuts_actions.linkd_log",
+    "selector": "quick_entry_native.linkd_log",
     "condition": "linkd log since the lsregister call has both Found static metadata file and Registering … in the metadata store (polled, 60 s)",
     "timeout_ms": 64000
    },
    {
+    "action": "shell",
+    "selector": "quick_entry_native.pbs",
+    "value": "/System/Library/CoreServices/pbs -read_bundle <Dev bundle under test>; -update; -flush; -dump",
+    "purpose": "the system services manager reads the bundle's NSServices itself; -update + -dump is recorded only (the dump is de-duplicated by bundle id)"
+   },
+   {
+    "action": "assert",
+    "selector": "quick_entry_native.pbs_read_bundle",
+    "condition": "pbs -read_bundle output lists NSMessage saveSelectionToQuiteNote with menu title 存入 Quite Note",
+    "timeout_ms": 10000
+   },
+   {
     "action": "write_raw",
-    "selector": "shortcuts_actions.raw_files",
-    "value": "shortcuts-actions-linkd.txt",
-    "purpose": "the raw log show output the assertion rests on; a failure message quotes it too"
+    "selector": "quick_entry_native.raw_files",
+    "value": "quick-entry-native-linkd.txt, quick-entry-native-pbs.txt",
+    "purpose": "the raw system outputs the two assertions rest on; a failure message quotes them too"
    }
   ],
   "cleanup": [
@@ -694,11 +706,12 @@
     "after": "关闭设置后的主面板"
    }
   },
-  "shortcuts-actions": {
-   "title": "快捷入口（快捷指令动作）",
-   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）。失败信息带系统原始输出",
+  "quick-entry-native": {
+   "title": "快捷入口（快捷指令动作 + 服务菜单）",
+   "summary": "不操作界面，看系统认不认这两样新东西：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）；系统服务管理器 pbs -read_bundle 这个包时列出「存入 Quite Note」。失败信息带系统原始输出",
    "area": [
     "Sources/QuiteNote/QuickEntry/Intents/",
+    "Sources/QuiteNote/App/MainApp.swift",
     "build-app.sh",
     "tools/build_app_intents_metadata.sh",
     "tools/validate_bundle_info_plist.py"

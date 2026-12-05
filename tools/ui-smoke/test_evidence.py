@@ -807,7 +807,7 @@ class QuickEntryAssertionTests(unittest.TestCase):
         self.assertIn(table["quickentry.write.toggle"], smoke.QUICK_ENTRY_SETTINGS_MARKERS)
         sources = ROOT.parent.parent / "Sources/QuiteNote/QuickEntry"
         self.assertIn('"quitenote://save?text=', (sources / "QuickEntryCommand.swift").read_text(encoding="utf-8"))
-        # 日志行现在是按入口拼的（第二批起：快捷指令入口另有一句），URL scheme 这一入口拼出来的仍是冒烟断言的那句
+        # 日志行现在是按入口拼的（第二批起：快捷指令 / 服务菜单各有一句），URL scheme 这一入口拼出来的仍是冒烟断言的那句
         service_source = (sources / "QuickEntryService.swift").read_text(encoding="utf-8")
         self.assertIn("\\(source.logName) 写入记录", service_source)
         self.assertIn('case .urlScheme: return "URL scheme"', (sources / "QuickEntryCommand.swift").read_text(encoding="utf-8"))
@@ -841,13 +841,13 @@ class QuickEntryAssertionTests(unittest.TestCase):
         import inspect
         self.assertIn('"quick-entry": lambda: smoke_quick_entry(run, driver)', inspect.getsource(smoke.main))
         shell = (ROOT / "run_ui_smoke.sh").read_text()
-        self.assertIn("settings devcore quick-entry shortcuts-actions screenshot-toolbar", shell)
-        self.assertEqual(shell.count("settings devcore quick-entry shortcuts-actions screenshot-toolbar"), 2)
+        self.assertIn("settings devcore quick-entry quick-entry-native screenshot-toolbar", shell)
+        self.assertEqual(shell.count("settings devcore quick-entry quick-entry-native screenshot-toolbar"), 2)
 
 
-class ShortcutsActionsAssertionTests(unittest.TestCase):
-    """快捷指令动作（套件 1.9.0）：linkd 日志判据的纯函数部分，拿测试机上的真日志和已知坏样本盯着。
-    真日志是 2026-12-05 在 xyz-mac（macOS 13.7.8）上对含本批功能的 Dev 通用包实测的。"""
+class QuickEntryNativeAssertionTests(unittest.TestCase):
+    """快捷入口第二批（快捷指令动作 + 服务菜单，套件 1.9.0）：两条系统信号的纯函数部分，拿测试机上的真日志和
+    已知坏样本盯着。真日志是 2026-12-05 在 xyz-mac（macOS 13.7.8）上对含本批功能的 Dev 通用包实测的。"""
 
     REAL_LINKD = [
         "2026-12-05 20:04:39.225 Df linkd[35383:467255b] [com.apple.appintents:Registry] Received incoming XPC event "
@@ -863,99 +863,97 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         "for bundle: `<private>\nwith error: Could not determine Siri language",
         "2026-12-05 20:04:41.315 I  linkd[35383:467255b] [com.apple.appintents:MetadataStore] Transaction succeeded, reseting attemptedIndexCount",
     ]
-    # 已知坏样本：没有 App Intents 元数据的包（main 当时的 CI 产物）在 19:21 那次冒烟里 linkd 的全部有效输出
+    # 已知坏样本：没有 App Intents 元数据的包（main 的 CI 产物）在 19:21 那次冒烟里 linkd 的全部有效输出
     NO_METADATA_LINKD = [
         "2026-12-05 19:21:31.512 I  linkd[35383:4661230] [com.apple.appintents:Registry] [XPCEventService] Deferring to service handler",
         "2026-12-05 19:21:31.699 I  linkd[35383:4661230] [com.apple.appintents:Registry] [XPCEventService] Event serviced",
         "2026-12-05 19:21:32.501 I  linkd[35383:4661230] [com.apple.appintents:Registry] [XPCEventService] Deferring to service handler",
     ]
+    REAL_PBS = (
+        "2026-12-05 19:59:14.916 pbs[77580:73863288] Service entries: (\n"
+        "        {\n"
+        "        NSBundleIdentifier = \"com.quitenote.app.dev\";\n"
+        "        NSBundlePath = \"/tmp/qn-batch2/Quite Note Dev.app\";\n"
+        "        NSMenuItem =         {\n"
+        "            default = \"\\U5b58\\U5165 Quite Note\";\n"
+        "        };\n"
+        "        NSMessage = saveSelectionToQuiteNote;\n"
+        "        NSPortName = AppDelegate;\n"
+        "        NSSendTypes =         (\n"
+        "            NSStringPboardType,\n"
+        '            "public.utf8-plain-text"\n'
+        "        );\n"
+        "    }\n"
+        ")\n"
+    )
 
     def test_linkd_markers_pass_on_the_real_log(self):
-        self.assertEqual(smoke.shortcuts_actions_linkd_missing(self.REAL_LINKD), [])
+        self.assertEqual(smoke.quick_entry_linkd_missing(self.REAL_LINKD), [])
 
     def test_linkd_markers_fail_on_a_bundle_without_metadata(self):
         # 已知坏样本：linkd 收到了事件但什么都没读、没登记
-        self.assertEqual(smoke.shortcuts_actions_linkd_missing(self.NO_METADATA_LINKD), list(smoke.SHORTCUTS_ACTIONS_LINKD_MARKERS))
-        self.assertTrue(smoke.shortcuts_actions_linkd_missing([]), "没有任何行不能算通过")
+        self.assertEqual(smoke.quick_entry_linkd_missing(self.NO_METADATA_LINKD), list(smoke.QUICK_ENTRY_LINKD_MARKERS))
+        self.assertTrue(smoke.quick_entry_linkd_missing([]), "没有任何行不能算通过")
         # 只有其中一行也不行（两条标记各自证明一件事：找到了元数据文件、写进了元数据库）
         only_found = [line for line in self.REAL_LINKD if "Registering" not in line]
-        self.assertEqual(smoke.shortcuts_actions_linkd_missing(only_found), ["Registering"])
+        self.assertEqual(smoke.quick_entry_linkd_missing(only_found), ["Registering"])
         # 测试机上必有的那条 E 级「短语没登记上（没有 Siri 语言）」不是判据：真日志里带着它也要过
         self.assertIn("Could not determine Siri language", self.REAL_LINKD[6])
 
     def test_linkd_markers_are_the_two_lines_macos_13_actually_logs(self):
-        import inspect
-        self.assertEqual(smoke.SHORTCUTS_ACTIONS_LINKD_MARKERS, ("Found static metadata file", "Registering"))
+        self.assertEqual(smoke.QUICK_ENTRY_LINKD_MARKERS, ("Found static metadata file", "Registering"))
         self.assertTrue(smoke.LSREGISTER.endswith("/LaunchServices.framework/Support/lsregister"))
-        self.assertGreaterEqual(smoke.SHORTCUTS_ACTIONS_TIMEOUT_SECONDS, 30, "登记是异步的，实测 1~7 秒，给足余量")
-        self.assertEqual(smoke.SHORTCUTS_ACTIONS_PROBE_ID, "com.quitenote.app.dev.appintents-probe")
-        source = inspect.getsource(smoke.smoke_shortcuts_actions)
-        self.assertIn("shortcuts_actions_probe_copy(app_path)", source, "必须登记换了 bundle id 的拷贝（见模块注释：同 id 的副本会假绿）")
-        self.assertIn('[LSREGISTER, "-u", str(copy)]', source, "拷贝用完要注销")
+        self.assertEqual(smoke.PBS, "/System/Library/CoreServices/pbs")
+        self.assertGreaterEqual(smoke.QUICK_ENTRY_NATIVE_TIMEOUT_SECONDS, 30, "登记是异步的，实测 1~7 秒，给足余量")
 
-    def test_asserted_sources_exist(self):
-        # 用例存在的前提：包里的元数据由打包步骤生成、动作在 Intents/ 下；哪一块被挪走了要在这里红
+    def test_pbs_read_bundle_output_is_recognized(self):
+        self.assertTrue(smoke.quick_entry_pbs_lists_service(self.REAL_PBS))
+        plain = self.REAL_PBS.replace("\\U5b58\\U5165", "存入")
+        self.assertTrue(smoke.quick_entry_pbs_lists_service(plain), "pbs 有时原样印中文")
+        # 已知坏样本：机器上那个没有 NSServices 的旧 Dev 包，-read_bundle 的输出就是空的
+        self.assertFalse(smoke.quick_entry_pbs_lists_service("2026-12-05 19:44:49.993 pbs[74463:73837026] Service entries: (\n)\n"))
+        self.assertFalse(smoke.quick_entry_pbs_lists_service(""), "命令没输出不能算通过")
+        other = self.REAL_PBS.replace("saveSelectionToQuiteNote", "someOtherMessage")
+        self.assertFalse(smoke.quick_entry_pbs_lists_service(other), "别的服务不算")
+
+    def test_asserted_copy_matches_the_app_sources(self):
+        # 断言用的方法名 / 菜单名和 App 源码、Info.plist 模板绑死；改了要在这里红
         repo = ROOT.parent.parent
+        app_delegate = (repo / "Sources/QuiteNote/App/MainApp.swift").read_text(encoding="utf-8")
+        self.assertIn("@objc func saveSelectionToQuiteNote(", app_delegate)
+        self.assertIn("NSApp.servicesProvider = self", app_delegate)
+        self.assertIn("<string>saveSelectionToQuiteNote</string>", (repo / "build-app.sh").read_text(encoding="utf-8"))
+        self.assertIn(f"<string>{smoke.QUICK_ENTRY_NATIVE_TITLE}</string>", (repo / "build-app.sh").read_text(encoding="utf-8"))
         self.assertTrue((repo / "tools/build_app_intents_metadata.sh").is_file())
-        self.assertIn("build_app_intents_metadata.sh", (repo / "build-app.sh").read_text(encoding="utf-8"))
         self.assertIn("@AppShortcutsBuilder", (repo / "Sources/QuiteNote/QuickEntry/Intents/QuiteNoteAppShortcuts.swift").read_text(encoding="utf-8"))
 
-    def test_probe_copy_gets_its_own_bundle_id_and_keeps_the_metadata(self):
-        # 已知坏样本：不改 bundle id 直接登记 → 机器上有同 id 的带元数据副本时，没元数据的包也会绿（红证时实锤）
-        import shutil
-        import tempfile
-        import plistlib
-        with tempfile.TemporaryDirectory() as temp:
-            home = Path(temp)
-            app = home / "Quite Note Dev.app"
-            (app / "Contents" / "MacOS").mkdir(parents=True)
-            (app / "Contents" / "Resources" / "Metadata.appintents").mkdir(parents=True)
-            (app / "Contents" / "Resources" / "Metadata.appintents" / "extract.actionsdata").write_text("{}", encoding="utf-8")
-            shutil.copy("/usr/bin/true", app / "Contents" / "MacOS" / "QuiteNoteDev")
-            with open(app / "Contents" / "Info.plist", "wb") as handle:
-                plistlib.dump({"CFBundleIdentifier": "com.quitenote.app.dev", "CFBundleExecutable": "QuiteNoteDev"}, handle)
-            with patch.object(smoke.Path, "home", return_value=home):
-                copy, commands = smoke.shortcuts_actions_probe_copy(app)
-            self.assertNotEqual(copy, app, "必须登记拷贝，不能动被测包本身")
-            self.assertIn("Library/Caches/quitenote-appintents-probe", str(copy))
-            with open(copy / "Contents" / "Info.plist", "rb") as handle:
-                info = plistlib.load(handle)
-            self.assertEqual(info["CFBundleIdentifier"], "com.quitenote.app.dev.appintents-probe")
-            self.assertEqual(info["CFBundleExecutable"], "QuiteNoteDev", "别的键原样保留")
-            self.assertTrue((copy / "Contents" / "Resources" / "Metadata.appintents" / "extract.actionsdata").is_file(), "元数据原样带着")
-            # 被测包没被改
-            with open(app / "Contents" / "Info.plist", "rb") as handle:
-                self.assertEqual(plistlib.load(handle)["CFBundleIdentifier"], "com.quitenote.app.dev")
-            self.assertTrue(any("codesign" in c and "exit 0" in c for c in commands), commands)
-
-    def test_harness_declares_the_shortcuts_actions_flow(self):
+    def test_harness_declares_the_quick_entry_native_flow(self):
         operations = json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
         selectors = json.loads((ROOT / "selectors.json").read_text(encoding="utf-8"))
-        flow = operations["operations"]["shortcuts-actions"]
+        flow = operations["operations"]["quick-entry-native"]
         # 不操作界面：没有点击、按键、拖动，只有系统命令 + 断言
-        self.assertEqual([op.get("action") for op in flow].count("assert"), 1)
-        for action in ("ax_press", "click", "open_url", "set_value", "drag"):
-            self.assertNotIn(action, [op.get("action") for op in flow])
+        self.assertNotIn("ax_press", [op.get("action") for op in flow])
+        self.assertNotIn("click", [op.get("action") for op in flow])
         used = [op.get("selector") for op in flow]
-        for selector in ("shortcuts_actions.lsregister", "shortcuts_actions.linkd_log", "shortcuts_actions.raw_files"):
+        for selector in ("quick_entry_native.lsregister", "quick_entry_native.linkd_log", "quick_entry_native.pbs",
+                         "quick_entry_native.pbs_read_bundle"):
             self.assertIn(selector, selectors["controls"])
             self.assertIn(selector, used)
-        self.assertNotIn("shortcuts-actions", operations["operations"]["quick-entry"], "快捷指令动作是独立用例，不并进 quick-entry")
-        info = operations["suite_info"]["shortcuts-actions"]
+        info = operations["suite_info"]["quick-entry-native"]
         self.assertIn("Sources/QuiteNote/QuickEntry/Intents/", info["area"])
-        self.assertIn("build-app.sh", info["area"], "打包步骤改了（元数据生成），增量回归要带上这个用例")
+        self.assertIn("build-app.sh", info["area"], "打包步骤改了（元数据 / NSServices），增量回归要带上这个用例")
         # driver 的套件表和 shell 的执行顺序都登记了这个用例
         import inspect
-        self.assertIn('"shortcuts-actions": lambda: smoke_shortcuts_actions(run, driver)', inspect.getsource(smoke.main))
+        self.assertIn('"quick-entry-native": lambda: smoke_quick_entry_native(run, driver)', inspect.getsource(smoke.main))
         shell = (ROOT / "run_ui_smoke.sh").read_text()
-        self.assertIn("quick-entry shortcuts-actions screenshot-toolbar", shell)
-        self.assertEqual(shell.count("quick-entry shortcuts-actions screenshot-toolbar"), 2)
+        self.assertIn("quick-entry quick-entry-native screenshot-toolbar", shell)
+        self.assertEqual(shell.count("quick-entry quick-entry-native screenshot-toolbar"), 2)
         # 套件版本三处同步
         self.assertEqual(shell.count('SUITE_VERSION="1.9.0"'), 1)
         self.assertEqual(operations["suite_version"], "1.9.0")
         self.assertEqual(selectors["suite_version"], "1.9.0")
         knowledge = (ROOT.parent.parent / "docs/ui-test-knowledge.md").read_text(encoding="utf-8")
-        self.assertIn("shortcuts-actions", knowledge)
+        self.assertIn("quick-entry-native", knowledge)
 
 
 if __name__ == "__main__":

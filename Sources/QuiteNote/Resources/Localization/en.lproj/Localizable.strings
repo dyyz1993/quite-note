@@ -133,6 +133,8 @@
 "quickentry.footer.write.off" = "External writes: blocked";
 "quickentry.refused.hint" = "Ignored a write from another app. Re-enable it under Settings → Quick Entry";
 "quickentry.truncated.hint" = "Over the %ld-character limit, only the first %ld characters were saved";
+"quickentry.services.refresh.title" = "If the Services menu item is missing";
+"quickentry.services.refresh.note" = "After installing Quite Note or renaming the service, the system's services list needs one refresh before Save to Quite Note shows up: run %@ in Terminal, or log out and back in. Then confirm it is ticked under any app's Services menu → Services Settings….";
 "quickentry.intent.saved" = "Saved to Quite Note";
 "quickentry.intent.searched" = "Searching Quite Note for “%@”";
 "quickentry.intent.screenshot" = "Screenshot started — choose an area";
@@ -140,3 +142,6 @@
 "quickentry.intent.error.empty" = "Nothing to save: provide text or a link";
 "quickentry.intent.error.noquery" = "Provide a search keyword";
 "quickentry.intent.error.url" = "The link must be an http(s) address";
+
+/* 系统「服务」菜单项的名字（Info.plist NSServices → NSMenuItem default 以它为键） */
+"存入 Quite Note" = "Save to Quite Note";

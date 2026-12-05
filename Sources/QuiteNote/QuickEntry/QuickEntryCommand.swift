@@ -2,7 +2,7 @@ import Foundation
 
 /// 快捷入口的统一收件口（纯值类型 + 纯函数，不碰 AppKit）。
 ///
-/// 原生入口（URL scheme / 快捷指令）只是插头不同，后面都交给同一个
+/// 三个原生入口（URL scheme / 快捷指令 / 服务菜单）只是插头不同，后面都交给同一个
 /// `QuickEntryCommand`；执行在 `QuickEntryService`。设计稿：
 /// `docs/plans/2026-12-05-quick-entry-and-plugin-editions-design.md` 4.1 / 4.2。
 ///
@@ -39,22 +39,24 @@ enum QuickEntryCommand: Equatable {
     static let maxTextLength = 100_000
     /// 搜索词上限：主面板搜索只搜内存里的记录，超长词没有意义
     static let maxQueryLength = 200
-    /// 来源标记（写进记录的来源 App 一栏）。URL scheme 入口的；快捷指令见 `Source`
+    /// 来源标记（写进记录的来源 App 一栏）。URL scheme 入口的；快捷指令 / 服务菜单见 `Source`
     static let sourceMarker = Source.urlScheme.marker
 
-    /// 外部入口是哪一个。各入口只是插头不同，后面是同一个收件口——区别只剩来源标记和日志里的叫法
-    ///（系统「服务」菜单的入口还没落地，另开一个 PR）
+    /// 外部入口是哪一个。三个入口只是插头不同，后面是同一个收件口——区别只剩来源标记和日志里的叫法
     enum Source: String, CaseIterable {
         /// `quitenote://…`
         case urlScheme
         /// 「快捷指令」App 里的 Quite Note 动作（App Intents）
         case shortcuts
+        /// 系统服务菜单「存入 Quite Note」
+        case services
 
         /// 写进记录「来源 App」一栏的标记
         var marker: String {
             switch self {
             case .urlScheme: return "快捷入口：URL scheme"
             case .shortcuts: return "快捷入口：快捷指令"
+            case .services: return "快捷入口：服务菜单"
             }
         }
 
@@ -63,6 +65,7 @@ enum QuickEntryCommand: Equatable {
             switch self {
             case .urlScheme: return "URL scheme"
             case .shortcuts: return "快捷指令"
+            case .services: return "服务菜单"
             }
         }
     }
@@ -215,6 +218,11 @@ extension QuickEntryCommand {
     /// 快捷指令「搜索闪记」的参数 → 命令
     static func shortcutsSearch(query: String) -> Result<QuickEntryCommand, QuickEntryError> {
         makeURL(route: "search", items: [URLQueryItem(name: "q", value: query)])
+    }
+
+    /// 服务菜单交来的选中文字 → 命令。只有纯文本一种载荷
+    static func servicesSave(text: String) -> Result<QuickEntryCommand, QuickEntryError> {
+        makeURL(route: "save", items: [URLQueryItem(name: "text", value: text)])
     }
 
     /// 把入口参数拼成 `quitenote://` 地址再解析——三个入口共用一份契约，不在别处再写一遍上限和校验

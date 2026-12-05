@@ -5,7 +5,7 @@ import AppKit
 ///
 /// 本 Tab 的偏好即时写入，footer 不放保存按钮。卡片用共享的 `SettingsSectionCard`，
 /// 文案一律 `L("quickentry.*", fallback:)` 并补两份 Localizable.strings。
-/// 入口清单里 URL scheme 和快捷指令动作是实的；系统服务菜单还没落地，是「即将到来」的纯说明文字。
+/// 入口清单里三个入口都是实的：URL scheme、快捷指令动作（App Intents）、系统服务菜单。
 struct QuickEntrySettingsTab: View {
     @ObservedObject private var prefs = PreferencesManager.shared
     /// 刚复制的那条例目（显示对勾，稍后复原）
@@ -16,6 +16,7 @@ struct QuickEntrySettingsTab: View {
             editionSection
             entriesSection
             examplesSection
+            servicesRefreshSection
             writeToggleSection
         }
     }
@@ -73,7 +74,7 @@ struct QuickEntrySettingsTab: View {
             Entry(id: "services", icon: .textCursorInput,
                   title: L("quickentry.entry.services.title", fallback: "服务菜单"),
                   detail: L("quickentry.entry.services.detail", fallback: "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。"),
-                  available: false),
+                  available: true),
         ]
     }
 
@@ -105,6 +106,19 @@ struct QuickEntrySettingsTab: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: - 服务菜单刷新说明
+
+    private var servicesRefreshSection: some View {
+        SettingsSectionCard(title: L("quickentry.services.refresh.title", fallback: "服务菜单没出现时"), icon: .refreshCw) {
+            Text(String(
+                format: L("quickentry.services.refresh.note", fallback: "新装 Quite Note 或服务改名后，系统的服务列表要刷新一次才会出现「存入 Quite Note」：在「终端」里执行 %@，或者注销后重新登录。之后在 任何 App → 服务菜单 → 服务设置… 里确认它已勾选。"),
+                       "/System/Library/CoreServices/pbs -flush"))
+                .font(.themeCaption)
+                .foregroundColor(.themeTextTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -198,7 +212,8 @@ struct QuickEntrySettingsTab: View {
         return [
             // 实拍（2026-12-05 xyz-mac）：原先拼出来是「URL scheme: URL scheme」，标签后面跟的是自己的名字
             "URL scheme：" + on,
-            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + "：" + on,
+            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + " / "
+                + L("quickentry.entry.services.title", fallback: "服务菜单") + "：" + on,
             (enabled
                 ? L("quickentry.footer.write.on", fallback: "外部写入：已允许")
                 : L("quickentry.footer.write.off", fallback: "外部写入：已禁止")),

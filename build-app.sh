@@ -488,6 +488,27 @@ cat > "$CONTENTS/Info.plist" << EOF
             </array>
         </dict>
     </array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMessage</key>
+            <string>saveSelectionToQuiteNote</string>
+            <key>NSPortName</key>
+            <string>AppDelegate</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>NSStringPboardType</string>
+                <string>public.utf8-plain-text</string>
+            </array>
+            <key>NSReturnTypes</key>
+            <array/>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>存入 Quite Note</string>
+            </dict>
+        </dict>
+    </array>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>ITSAppUsesNonExemptEncryption</key>

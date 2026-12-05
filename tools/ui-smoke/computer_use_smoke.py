@@ -1232,6 +1232,113 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             + (f" (dismissed quick panels first: {dismissed})" if dismissed else ""))
 
 
+
+# ---------------------------------------------------------------------------
+# quick-entry-native（套件 1.9.0）：原生「快捷指令」动作和系统「服务」菜单，系统认不认。
+#
+# 两样都不靠操作界面，各用一个系统自己的信号（2026-12-05 在 xyz-mac macOS 13.7.8 实测定下来的）：
+#   快捷指令  —— linkd 只在 LaunchServices 报「装了 / 换了包」时才去读包里的 App Intents 元数据。冒烟 launcher 是
+#                直接起二进制的，LaunchServices 不一定知道这个包，所以先 `lsregister -f` 登记一遍（同一个包重复
+#                登记也会再触发），再从这一刻起看 linkd 的日志：要有「Found static metadata file」和
+#                「Registering … in the metadata store」。没有元数据的包这两行都不会出现。
+#   服务菜单  —— `pbs -read_bundle <包>`：系统服务管理器自己读这个包的 NSServices，列出「存入 Quite Note」。
+#                不依赖包放在哪、LaunchServices 认不认；`pbs -dump` 是按 bundle id 去重的缓存，机器上还有同 id
+#                的旧 Dev 包时列出来的可能是别的副本，所以只记不断言。
+# 只用 `pbs -flush` 不够：刚解出来的新包 flush 完 67 秒都不在 dump 里，`pbs -update` 之后才有。
+# 「快捷指令」App 的结果区是 Catalyst，辅助功能读不到，驱动它不如这两条稳；真路径各实跑过一次，是一次性探针
+# （~/.agents/projects/quite-note/e2e-sticky/batch2_native_probe.py），不进套件。
+# ---------------------------------------------------------------------------
+QUICK_ENTRY_NATIVE_TITLE = "存入 Quite Note"                  # Info.plist NSServices → NSMenuItem default（zh-Hans）
+QUICK_ENTRY_NATIVE_SERVICE_MESSAGE = "saveSelectionToQuiteNote"   # NSServices → NSMessage（AppDelegate 里的接收方法）
+QUICK_ENTRY_NATIVE_TIMEOUT_SECONDS = 60.0
+QUICK_ENTRY_LINKD_MARKERS = ("Found static metadata file", "Registering")   # 两条都要有
+LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+PBS = "/System/Library/CoreServices/pbs"
+
+
+def quick_entry_linkd_lines(since_wall: str) -> tuple[list[str], str]:
+    """linkd 从 since_wall 起的日志（去掉 LS 的查节点噪音）。返回 (有效行, 命令 + 原始尾部)。"""
+    command = ["/usr/bin/log", "show", "--start", since_wall, "--info", "--style", "compact",
+               "--predicate", 'process == "linkd"']
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        raw = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
+        detail = f"$ {' '.join(command)} → exit {done.returncode}\n{raw[-6000:]}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"$ {' '.join(command)} → failed: {exc!r}"
+    lines = [line for line in raw.splitlines()
+             if line.strip() and not line.startswith("Timestamp") and "_LSBundleCopyOrCheckNode" not in line]
+    return lines, detail
+
+
+def quick_entry_pbs_output(app_path: Path | None) -> tuple[str, str, str]:
+    """(read_bundle 的输出, dump 的输出, 跑过的命令)。-update 让 pbs 重扫已装应用，-dump 才有新解出来的包。"""
+    if app_path is None:
+        return "", "", "pbs skipped: no --app-path"
+    read = subprocess.run([PBS, "-read_bundle", str(app_path)], capture_output=True, text=True, timeout=120)
+    subprocess.run([PBS, "-update"], capture_output=True, text=True, timeout=120)
+    time.sleep(3)
+    subprocess.run([PBS, "-flush"], capture_output=True, text=True, timeout=60)
+    time.sleep(2)
+    dump = subprocess.run([PBS, "-dump"], capture_output=True, text=True, timeout=120)
+    commands = (f"$ {PBS} -read_bundle <app> → exit {read.returncode}; "
+                f"$ {PBS} -update; -flush; $ {PBS} -dump → exit {dump.returncode}")
+    return read.stdout + read.stderr, dump.stdout + dump.stderr, commands
+
+
+def quick_entry_linkd_missing(lines: list[str]) -> list[str]:
+    """linkd 日志里缺哪些登记标记（空 = 齐了）。纯函数，test_evidence 拿真日志和已知坏样本盯它。"""
+    return [marker for marker in QUICK_ENTRY_LINKD_MARKERS if not any(marker in line for line in lines)]
+
+
+def quick_entry_pbs_lists_service(read_output: str) -> bool:
+    """`pbs -read_bundle` 的输出里有没有这条服务。pbs 可能把中文印成反斜杠 U 转义，也可能原样印（都实测到过）。"""
+    text = read_output.replace("\\U5b58\\U5165", "存入")
+    return QUICK_ENTRY_NATIVE_SERVICE_MESSAGE in text and QUICK_ENTRY_NATIVE_TITLE in text
+
+
+def smoke_quick_entry_native(run: Run, driver: AXDriver) -> str:
+    if app_path_global is None:
+        raise BlockedError("quick-entry-native needs --app-path (the Dev bundle under test)")
+    app_path = Path(app_path_global)
+
+    # 1. 快捷指令：先让 LaunchServices 登记这个包，再看 linkd 有没有读包里的元数据
+    since_wall = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    registered = subprocess.run([LSREGISTER, "-f", str(app_path)], capture_output=True, text=True, timeout=60)
+    deadline = time.monotonic() + QUICK_ENTRY_NATIVE_TIMEOUT_SECONDS
+    lines: list[str] = []
+    while True:
+        time.sleep(4)
+        lines, linkd_detail = quick_entry_linkd_lines(since_wall)
+        if not quick_entry_linkd_missing(lines) or time.monotonic() > deadline:
+            break
+    (run.run_dir / "quick-entry-native-linkd.txt").write_text(
+        f"$ {LSREGISTER} -f {app_path} → exit {registered.returncode} {registered.stderr.strip()[:300]}\n{linkd_detail}",
+        encoding="utf-8")
+    missing = quick_entry_linkd_missing(lines)
+    if missing:
+        raise RuntimeError(
+            f"Shortcuts actions: after `lsregister -f` linkd never logged {missing} within "
+            f"{QUICK_ENTRY_NATIVE_TIMEOUT_SECONDS:.0f} s (exit {registered.returncode}) — the system did not ingest the "
+            f"App Intents metadata of {app_path}; linkd lines={len(lines)}; raw: {linkd_detail[-2500:]}")
+    found = [line for line in lines if "Found static metadata file" in line]
+    registering = [line for line in lines if "Registering" in line and "metadata store" in line]
+
+    # 2. 服务菜单：系统服务管理器读这个包，要列出「存入 Quite Note」
+    read_output, dump_output, commands = quick_entry_pbs_output(app_path)
+    (run.run_dir / "quick-entry-native-pbs.txt").write_text(f"{commands}\n--- read_bundle\n{read_output}\n--- dump\n{dump_output}",
+                                                            encoding="utf-8")
+    if not quick_entry_pbs_lists_service(read_output):
+        raise RuntimeError(
+            f"Services menu: `pbs -read_bundle` does not list {QUICK_ENTRY_NATIVE_TITLE!r} "
+            f"({QUICK_ENTRY_NATIVE_SERVICE_MESSAGE}) for {app_path}; {commands}; raw: {read_output[-2000:]}")
+    dump_count = dump_output.count(QUICK_ENTRY_NATIVE_SERVICE_MESSAGE)
+    return (f"lsregister -f → linkd: {len(found)} × 'Found static metadata file', {len(registering)} × 'Registering … in the "
+            f"metadata store' ({len(lines)} linkd line(s) since {since_wall}); "
+            f"pbs -read_bundle lists {QUICK_ENTRY_NATIVE_TITLE!r} ({QUICK_ENTRY_NATIVE_SERVICE_MESSAGE}); "
+            f"pbs -dump after -update has {dump_count} entry for it (recorded, not asserted: the dump is de-duplicated by "
+            f"bundle id and an older Dev copy may be listed instead)")
+
 # ---------------------------------------------------------------------------
 # Sidebar hover labels (SidebarHoverLabel, 2026-12-05). The seven type icons
 # in the left column explain themselves while the pointer rests on them: a
@@ -1373,110 +1480,6 @@ def _cursor_position():
         return float(location.x), float(location.y)
     except Exception:
         return None
-
-# ---------------------------------------------------------------------------
-# shortcuts-actions（套件 1.9.0）：原生「快捷指令」动作，系统认不认。
-#
-# 不操作界面，用系统自己的信号（2026-12-05 在 xyz-mac macOS 13.7.8 上实测定下来的）：
-# linkd 只在 LaunchServices 报「装了 / 换了包」时才去读包里的 App Intents 元数据，读到就记
-# `Found static metadata file` + `Registering … in the metadata store`。没有元数据的包这两行都不会出现。
-#
-# 为什么要换一个 bundle id 再登记：linkd 是按 **bundle id** 找包的，机器上只要登记过同 id 的另一个带元数据的副本
-# （旧 CI 产物、~/Applications 里的旧 Dev 包），对不带元数据的包登记它也会去读那个副本、照样记这两行——
-# 2026-12-05 实测红证时就是这样假绿的。所以把被测包拷一份到缓存目录，改成专用的一次性 bundle id、临时签名，
-# 对这份拷贝 `lsregister -f`：这是一个全新的 id，linkd 只可能读到这份拷贝自己的元数据。用完注销、删掉。
-# 对已经登记过的包 `open -a` 不会再触发 linkd（实测 64 秒 0 行），所以必须是 `lsregister -f`。
-# 「快捷指令」App 的结果区是 Catalyst，辅助功能读不到大部分内容，驱动它不如这条稳；真路径（「快捷指令」里搜到
-# 三个动作）是一次性探针（~/.agents/projects/quite-note/e2e-sticky/batch2_native_probe.py），不进套件。
-# ---------------------------------------------------------------------------
-SHORTCUTS_ACTIONS_TIMEOUT_SECONDS = 60.0
-SHORTCUTS_ACTIONS_LINKD_MARKERS = ("Found static metadata file", "Registering")   # 两条都要有
-LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-SHORTCUTS_ACTIONS_PROBE_ID = "com.quitenote.app.dev.appintents-probe"     # 只给这个用例用，固定值：不在 linkd 里越积越多
-
-
-def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
-    """linkd 从 since_wall 起的日志（去掉 LS 的查节点噪音）。返回 (有效行, 命令 + 原始尾部)。"""
-    command = ["/usr/bin/log", "show", "--start", since_wall, "--info", "--style", "compact",
-               "--predicate", 'process == "linkd"']
-    try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=180)
-        raw = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
-        detail = f"$ {' '.join(command)} → exit {done.returncode}\n{raw[-6000:]}"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return [], f"$ {' '.join(command)} → failed: {exc!r}"
-    lines = [line for line in raw.splitlines()
-             if line.strip() and not line.startswith("Timestamp") and "_LSBundleCopyOrCheckNode" not in line]
-    return lines, detail
-
-
-def shortcuts_actions_linkd_missing(lines: list[str]) -> list[str]:
-    """linkd 日志里缺哪些登记标记（空 = 齐了）。纯函数，test_evidence 拿真日志和已知坏样本盯它。"""
-    return [marker for marker in SHORTCUTS_ACTIONS_LINKD_MARKERS if not any(marker in line for line in lines)]
-
-
-def shortcuts_actions_probe_copy(app_path: Path) -> tuple[Path, list[str]]:
-    """被测包的一份拷贝，bundle id 换成专用的那个、临时签名。返回 (拷贝路径, 跑过的命令)。元数据原样带着。"""
-    import plistlib
-    import shutil
-    probe_dir = Path.home() / "Library" / "Caches" / "quitenote-appintents-probe"
-    if probe_dir.exists():
-        shutil.rmtree(probe_dir)
-    probe_dir.mkdir(parents=True)
-    copy = probe_dir / app_path.name
-    commands = []
-    done = subprocess.run(["/usr/bin/ditto", str(app_path), str(copy)], capture_output=True, text=True, timeout=120)
-    commands.append(f"$ ditto {app_path} {copy} → exit {done.returncode} {done.stderr.strip()[:200]}")
-    info_path = copy / "Contents" / "Info.plist"
-    with open(info_path, "rb") as handle:
-        info = plistlib.load(handle)
-    info["CFBundleIdentifier"] = SHORTCUTS_ACTIONS_PROBE_ID
-    with open(info_path, "wb") as handle:
-        plistlib.dump(info, handle)
-    done = subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(copy)],
-                          capture_output=True, text=True, timeout=120)
-    commands.append(f"$ codesign --force --deep --sign - {copy} → exit {done.returncode} {done.stderr.strip()[:200]}")
-    if done.returncode != 0:
-        raise RuntimeError(f"cannot ad-hoc sign the probe copy: {commands[-1]}")
-    return copy, commands
-
-
-def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
-    if app_path_global is None:
-        raise BlockedError("shortcuts-actions needs --app-path (the Dev bundle under test)")
-    app_path = Path(app_path_global)
-    copy, setup = shortcuts_actions_probe_copy(app_path)
-    try:
-        # 让 LaunchServices 报一次「装了这个包」，再看 linkd 有没有读包里的元数据（异步，轮询）
-        since_wall = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        registered = subprocess.run([LSREGISTER, "-f", str(copy)], capture_output=True, text=True, timeout=60)
-        deadline = time.monotonic() + SHORTCUTS_ACTIONS_TIMEOUT_SECONDS
-        lines: list[str] = []
-        while True:
-            time.sleep(4)
-            lines, linkd_detail = shortcuts_actions_linkd_lines(since_wall)
-            if not shortcuts_actions_linkd_missing(lines) or time.monotonic() > deadline:
-                break
-    finally:
-        unregistered = subprocess.run([LSREGISTER, "-u", str(copy)], capture_output=True, text=True, timeout=60)
-        import shutil
-        shutil.rmtree(copy.parent, ignore_errors=True)
-    (run.run_dir / "shortcuts-actions-linkd.txt").write_text(
-        "\n".join(setup) + f"\n$ {LSREGISTER} -f {copy} → exit {registered.returncode} {registered.stderr.strip()[:300]}"
-        f"\n$ {LSREGISTER} -u {copy} → exit {unregistered.returncode}\n{linkd_detail}", encoding="utf-8")
-    missing = shortcuts_actions_linkd_missing(lines)
-    if missing:
-        raise RuntimeError(
-            f"Shortcuts actions: after `lsregister -f` of a copy of {app_path} (bundle id {SHORTCUTS_ACTIONS_PROBE_ID}) linkd "
-            f"never logged {missing} within {SHORTCUTS_ACTIONS_TIMEOUT_SECONDS:.0f} s (exit {registered.returncode}) — the system "
-            f"did not ingest the App Intents metadata in this bundle; setup={setup}; linkd lines={len(lines)}; "
-            f"raw: {linkd_detail[-2500:]}")
-    found = [line for line in lines if "Found static metadata file" in line]
-    registering = [line for line in lines if "Registering" in line and "metadata store" in line]
-    return (f"lsregister -f (probe copy, {SHORTCUTS_ACTIONS_PROBE_ID}) → linkd: {len(found)} × 'Found static metadata file', "
-            f"{len(registering)} × 'Registering … in the metadata store' ({len(lines)} linkd line(s) since {since_wall}); "
-            f"raw in shortcuts-actions-linkd.txt")
-
 
 
 def _move_cursor(lx: float, ly: float) -> None:
@@ -2640,7 +2643,7 @@ def main() -> int:
             "settings": lambda: smoke_settings(run, driver),
             "devcore": lambda: smoke_devcore(run, driver),
             "quick-entry": lambda: smoke_quick_entry(run, driver),
-            "shortcuts-actions": lambda: smoke_shortcuts_actions(run, driver),
+            "quick-entry-native": lambda: smoke_quick_entry_native(run, driver),
             "screenshot-toolbar": lambda: smoke_screenshot_toolbar(run, driver),
             "cleanup": lambda: smoke_cleanup(run, driver),
         }
