@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **快捷入口 `x-error` 回调**：`quitenote://` 回调新增 `x-error`：解析失败或记录没能保存时，调用方给的 `x-error` 地址会收到
+  `errorCode` / `errorMessage`，不用再靠超时才知道失败。错误码：`missing_route`（缺路由）、`unknown_route`（未知路由）、
+  `missing_text`（没给文字或链接）、`invalid_parameter`（参数不合法）、`missing_query`（缺搜索词）、`save_failed`（记录没能保存）。
+  失败时只回 `x-error`；被设置开关拒绝的写入仍只回 `x-cancel`。
+
 ### 内部
 
 - **发版构建**：修了 1.10.0 第一次发版失败的问题——打包时生成「快捷指令」动作的元数据，找不到编译产物（脚本只认开发机 Xcode 的

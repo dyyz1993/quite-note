@@ -124,7 +124,7 @@
 "quickentry.example.search" = "Search notes";
 "quickentry.examples.copy" = "Copy";
 "quickentry.examples.copied" = "Copied";
-"quickentry.examples.note" = "Percent-encode text inside the address; add an x-success parameter to return to your app after saving.";
+"quickentry.examples.note" = "Percent-encode text inside the address; add an x-success parameter to return to your app after saving, and x-cancel for when the write is refused. When parsing fails or the record is not saved, the x-error address receives errorCode and errorMessage.";
 "quickentry.write.title" = "Write Access";
 "quickentry.write.toggle" = "Allow other apps to write via the URL scheme";
 "quickentry.write.toggle.detail" = "When off, incoming save requests are ignored; the other actions are unaffected";
@@ -142,6 +142,15 @@
 "quickentry.intent.error.url" = "The link must be an http(s) address";
 "quickentry.savefailed.hint" = "Couldn't save to Quite Note. Try again in a moment.";
 "quickentry.intent.error.savefailed" = "Couldn't save to Quite Note. Try again in a moment.";
+"quickentry.error.missing_route" = "No route in the address";
+"quickentry.error.unknown_route" = "Unknown route";
+"quickentry.error.missing_text" = "Nothing to save: provide text or a link";
+"quickentry.error.invalid_parameter" = "Invalid parameter: %@";
+"quickentry.error.missing_query" = "Provide a search keyword";
+"quickentry.error.save_failed" = "Couldn't save to Quite Note. Try again in a moment.";
+"quickentry.error.wrong_scheme" = "The address is not quitenote://";
+"quickentry.error.malformed_url" = "The address is malformed";
+"quickentry.error.invalid_callback" = "The callback address is invalid";
 "quickentry.intent.title.save" = "Save Note";
 "quickentry.intent.title.search" = "Search Notes";
 "quickentry.intent.title.screenshot" = "Start Screenshot";

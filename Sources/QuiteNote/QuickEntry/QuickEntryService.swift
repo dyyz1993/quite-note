@@ -60,8 +60,14 @@ final class QuickEntryService {
         switch QuickEntryCommand.parse(url) {
         case .success(let parsed): command = parsed
         case .failure(let error):
-            // 解析失败不回跳：非法输入不该帮调用方去打开任何地址
             environment.log("warning", "\(source.logName) 解析失败 \(error)：\(redact(url))")
+            // 解析失败只回 x-error（调用方自己给的、过了白名单的地址），不回 x-success / x-cancel。
+            // 回跳地址自己就不合法（invalidCallback）时什么都不打开：非法输入不该帮调用方去打开任何地址
+            var callbackIsInvalid = false
+            if case .invalidCallback = error { callbackIsInvalid = true }
+            if !callbackIsInvalid, let target = QuickEntryCommand.errorCallback(from: url) {
+                openError(target, error)
+            }
             return .failed(error)
         }
 
@@ -123,6 +129,8 @@ final class QuickEntryService {
             // 没存上就不能报成功：不亮面板、不回 x-success，给用户一句看得见的提示
             environment.log("error", "\(source.logName) 写入失败：记录没能保存")
             environment.hint(L("quickentry.savefailed.hint", fallback: "没能存进 Quite Note，请稍后再试"))
+            // 调用方在等回跳：把 save_failed 送到 x-error，不用靠超时才知道失败
+            if let target = save.callback.error { openError(target, .saveFailed) }
             return .failed(.saveFailed)
         }
         environment.log("info", "\(source.logName) 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
@@ -135,6 +143,11 @@ final class QuickEntryService {
         }
         if let success = save.callback.success { environment.openURL(success) }
         return .saved(wasTruncated: save.wasTruncated)
+    }
+
+    /// 失败回跳：`x-error` 地址 + `errorCode` / `errorMessage`（说明文字随系统语言，不含正文）
+    private func openError(_ base: URL, _ error: QuickEntryError) {
+        environment.openURL(QuickEntryCommand.errorCallbackURL(base: base, code: error.code, message: error.localizedMessage))
     }
 
     private func finish(_ callback: QuickEntryCommand.Callback) {
