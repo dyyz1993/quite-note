@@ -78,8 +78,16 @@
   `extract.actionsdata` 的 sha1 变了三次（只是 `resolvableInputTypes` 两项顺序互换，和架构无关）。产物校验新增：`Metadata.appintents/extract.actionsdata` 在、`actions` 含三个动作、`autoShortcuts` 三条短语。
   测试机实测（xyz-mac，macOS 13.7.8，Developer ID 签名的 Dev 通用包）：`lsregister -f` 之后 linkd 日志出现 `App Intents enabled bundle(s) installed → Found static metadata file → Registering … in the metadata store`
   （同一个包重复登记 3/3 都再触发）；「快捷指令」App 里搜 Quite Note 出现「存入闪记 / 开始截图 / 搜索闪记」三个动作（截图 r6 / r7）。
-  **没验证的**：动作的 `perform()` 没实际跑过（没搭快捷指令）；默认短语在测试机上登记不上（linkd：`Could not determine Siri language`，机器没设 Siri 语言）；macOS 14+ 没测。
-  冒烟新用例 `shortcuts-actions`（套件 1.9.0）只断言 linkd 日志这两行。
+  **评审后补的（2026-12-05）**：动作的标题 / 参数标题 / 描述 / `shortTitle` 改成 `LocalizedStringResource` 的键字面量，译文在 en 和 zh-Hans 两份 `Localizable.strings`
+  （此前写死中文，英文系统下「快捷指令」里显示中文）；产物校验加了「元数据里的每个标题键在两份表里都有」。
+  记录没存上时不再报成功（`QuickEntryError.saveFailed`：不回 `x-success`、不亮面板、给一句提示；动作抛错）。
+  `perform()` 有单测了：三个动作各调一次（经 `QuickEntryRelay` 到假收件口），加上入参不合法 / 被开关拒 / 没存上 / 没装 handler 四条抛错路径；
+  另有两条回归钉子——`MainApp.applicationDidFinishLaunching` 里装了 relay（读源码断言）、`QuiteNoteAppShortcuts.appShortcuts` 正好是这三个动作。
+  商店版风味覆盖了元数据：CI 的「App Store flavor」job 末尾从它自己的 Debug 中间产物生成元数据并走同一份产物校验（`tools/ci_app_store_flavor.sh`）。
+  `build-app.sh` 里元数据内容变了（或包的现有签名验不过）就重签，不再出现「资源换了、签名没换」。
+  **没验证的**：动作在「快捷指令」App 里真跑一遍（搭快捷指令）还没做，单测覆盖的是 `perform()` 本身；默认短语在测试机上登记不上
+  （linkd：`Could not determine Siri language`，机器没设 Siri 语言）；macOS 14+ 没测。
+  冒烟用例 `shortcuts-actions`（套件 1.9.0）只断言 linkd 日志这两行；探针拷贝在 `try` 里，`ditto` 非零即报错并清理。
 
 ### 4.4 系统「服务」菜单
 

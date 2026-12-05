@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,12 +33,39 @@ def good_info(bundle_id="com.quitenote.app"):
     }
 
 
+# 动作文案的键（和 Sources/QuiteNote/QuickEntry/Intents/ 里的字面量、两份 Localizable.strings 一致）
+TITLE_KEYS = {
+    "SaveToQuiteNote": {"title": "quickentry.intent.title.save", "desc": "quickentry.intent.desc.save",
+                        "params": ["quickentry.intent.param.text", "quickentry.intent.param.title", "quickentry.intent.param.url"],
+                        "short": "quickentry.intent.shorttitle.save"},
+    "SearchQuiteNote": {"title": "quickentry.intent.title.search", "desc": "quickentry.intent.desc.search",
+                        "params": ["quickentry.intent.param.query"], "short": "quickentry.intent.shorttitle.search"},
+    "StartQuiteNoteScreenshot": {"title": "quickentry.intent.title.screenshot", "desc": "quickentry.intent.desc.screenshot",
+                                 "params": [], "short": "quickentry.intent.shorttitle.screenshot"},
+}
+
+
+def all_title_keys():
+    keys = []
+    for entry in TITLE_KEYS.values():
+        keys += [entry["title"], entry["desc"], entry["short"]] + entry["params"]
+    return keys
+
+
 def good_actions(overrides=None):
-    """extract.actionsdata 的最小好样本：动作和默认短语都非空。"""
-    # 形状照实物：actions 是「动作名 → 定义」的对象，autoShortcuts 是数组
+    """extract.actionsdata 的最小好样本：动作和默认短语都非空，标题都是译文表里有的键。"""
+    # 形状照实物：actions 是「动作名 → 定义」的对象，autoShortcuts 是数组；文案字段是「键 + alternatives」
     data = {
-        "actions": {name: {"identifier": name, "title": "t"} for name in v.REQUIRED_ACTIONS},
-        "autoShortcuts": [{"actionIdentifier": name, "phraseTemplates": [{"key": "存到 ${applicationName}"}]}
+        "actions": {name: {"identifier": name,
+                           "title": {"alternatives": [], "key": TITLE_KEYS[name]["title"]},
+                           "descriptionMetadata": {"descriptionText": {"alternatives": [], "key": TITLE_KEYS[name]["desc"]},
+                                                   "searchKeywords": []},
+                           "parameters": [{"name": key.rsplit(".", 1)[-1],
+                                           "title": {"alternatives": [], "key": key}} for key in TITLE_KEYS[name]["params"]]}
+                       for name in v.REQUIRED_ACTIONS},
+        "autoShortcuts": [{"actionIdentifier": name,
+                           "phraseTemplates": [{"alternatives": [], "key": "存到 ${applicationName}"}],
+                           "shortTitle": {"alternatives": [], "key": TITLE_KEYS[name]["short"]}}
                           for name in v.REQUIRED_ACTIONS],
     }
     data.update(overrides or {})
@@ -61,9 +89,26 @@ class BundleInfoTest(unittest.TestCase):
                 plistlib.dump(info, f)
         if sparkle:
             (app / v.SPARKLE_FRAMEWORK).mkdir(parents=True, exist_ok=True)
-        # 默认带一份好的 App Intents 元数据；坏样本用 write_actions / drop_actions 改
+        # 默认带一份好的 App Intents 元数据和两份译文表；坏样本用 write_actions / drop_actions / write_tables 改
         (app / v.APP_INTENTS_DIR).mkdir(parents=True, exist_ok=True)
         (app / v.APP_INTENTS_ACTIONS).write_text(json.dumps(good_actions()), encoding="utf-8")
+        self.write_tables(app, {language: {key: f"{language}:{key}" for key in all_title_keys()}
+                                for language in v.LOCALIZATION_LANGUAGES})
+        return app
+
+    @staticmethod
+    def write_tables(app, tables):
+        """tables: {语言: {键: 译文}}；写了哪些语言就只留哪些语言的表。"""
+        for language in v.LOCALIZATION_LANGUAGES:
+            folder = app / "Contents" / "Resources" / f"{language}.lproj"
+            if folder.exists():
+                import shutil
+                shutil.rmtree(folder)
+        for language, entries in tables.items():
+            folder = app / "Contents" / "Resources" / f"{language}.lproj"
+            folder.mkdir(parents=True, exist_ok=True)
+            with open(folder / "Localizable.strings", "wb") as f:
+                plistlib.dump(entries, f)
         return app
 
     @staticmethod
@@ -201,6 +246,81 @@ class BundleInfoTest(unittest.TestCase):
                 errors = v.validate(app, "direct")
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn("autoShortcuts", errors[0])
+
+    # ---------- 动作文案的键必须在两份译文表里（已知坏样本） ----------
+    def test_title_keys_of_the_real_source_are_all_in_the_real_tables(self):
+        # 两个清单各自对着仓库里的实物：源码里的键字面量、两份 Localizable.strings。少一个键 / 两种语言不一致都红
+        repo = Path(v.__file__).resolve().parent.parent
+        intent_dir = repo / "Sources" / "QuiteNote" / "QuickEntry" / "Intents"
+        source = "".join(path.read_text(encoding="utf-8") for path in sorted(intent_dir.glob("*.swift")))
+        keys_in_source = set(re.findall(r'"(quickentry\.intent\.(?:title|desc|param|shorttitle)\.[a-z]+)"', source))
+        self.assertEqual(keys_in_source, set(all_title_keys()), "Intents/ 下的键字面量变了，TITLE_KEYS 要跟着改")
+        self.assertEqual({key for key, _ in v.metadata_title_keys(good_actions())}, set(all_title_keys()))
+        for language in v.LOCALIZATION_LANGUAGES:
+            # 读表走被测的 strings_table_keys（.strings 要用 plutil 读，Python 3.14 的 plistlib 不认旧式语法）
+            table = v.strings_table_keys(repo / "Sources" / "QuiteNote" / "Resources" / "Localization",
+                                         language)
+            self.assertIsNotNone(table, f"{language} 的 Localizable.strings 读不了")
+            missing = [key for key in all_title_keys() if key not in table]
+            self.assertEqual(missing, [], f"{language} 表里缺：{missing}")
+
+    def test_title_key_missing_from_one_table_fails(self):
+        # 已知坏样本：en 表里删掉一个键 → 英文系统下「快捷指令」显示的是键名
+        app = self.make_app(good_info())
+        self.assertEqual(v.validate(app, "direct"), [])
+        for language in v.LOCALIZATION_LANGUAGES:
+            with self.subTest(language=language):
+                app = self.make_app(good_info(), name=f"nokey-{language}.app")
+                folder = app / "Contents" / "Resources" / f"{language}.lproj" / "Localizable.strings"
+                with open(folder, "rb") as f:
+                    table = plistlib.load(f)
+                del table["quickentry.intent.title.save"]
+                with open(folder, "wb") as f:
+                    plistlib.dump(table, f)
+                errors = v.validate(app, "direct")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("quickentry.intent.title.save", errors[0])
+                self.assertIn(f"{language}.lproj", errors[0])
+
+    def test_hardcoded_title_fails(self):
+        # 已知坏样本（2026-12-05 评审前的实物）：标题写死中文，不是键 → 译文表里查不到
+        data = good_actions()
+        data["actions"]["SaveToQuiteNote"]["title"] = {"alternatives": [], "key": "存入闪记"}
+        errors = v.validate(self.write_actions(self.make_app(good_info()), data), "direct")
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(all("存入闪记" in e for e in errors), errors)
+
+    def test_missing_or_unreadable_strings_table_fails(self):
+        app = self.make_app(good_info())
+        import shutil
+        shutil.rmtree(app / "Contents" / "Resources" / "en.lproj")
+        errors = v.validate(app, "direct")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("en.lproj/Localizable.strings", errors[0])
+        app = self.make_app(good_info(), name="bad-strings.app")
+        (app / "Contents" / "Resources" / "zh-Hans.lproj" / "Localizable.strings").write_bytes(b"not a strings file")
+        errors = v.validate(app, "direct")
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_parameter_and_shortcut_and_description_keys_are_checked(self):
+        # 三处各有坏样本：参数标题、shortTitle、描述
+        for index, mutate in enumerate((
+                lambda data: data["actions"]["SaveToQuiteNote"]["parameters"][0]["title"].update(key="quickentry.nope.param"),
+                lambda data: data["autoShortcuts"][1]["shortTitle"].update(key="quickentry.nope.short"),
+                lambda data: data["actions"]["SearchQuiteNote"]["descriptionMetadata"]["descriptionText"].update(key="quickentry.nope.desc"))):
+            with self.subTest(index=index):
+                data = good_actions()
+                mutate(data)
+                errors = v.validate(self.write_actions(self.make_app(good_info(), name=f"k{index}.app"), data), "direct")
+                self.assertEqual(len(errors), 2, errors)
+                self.assertTrue(all("quickentry.nope" in e for e in errors), errors)
+
+    def test_phrases_are_not_looked_up_in_the_tables(self):
+        # 默认短语是字面量（含 ${applicationName}），不在译文表里，也不该被要求
+        app = self.make_app(good_info())
+        data = good_actions()
+        data["autoShortcuts"][0]["phraseTemplates"].append({"alternatives": [], "key": "存到 ${applicationName}"})
+        self.assertEqual(v.validate(self.write_actions(app, data), "direct"), [])
 
     def test_missing_or_unreadable_plist_fails(self):
         self.assertTrue(v.validate(self.make_app(None), "direct"))

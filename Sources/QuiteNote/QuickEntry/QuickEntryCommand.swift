@@ -118,6 +118,8 @@ enum QuickEntryError: Error, Equatable {
     case missingQuery
     /// `x-success` / `x-cancel` 的地址不合法（带参数名）
     case invalidCallback(String)
+    /// 记录没能写进库（`addRecord` 返回 false）；不是入参的问题，是保存这一步失败了
+    case saveFailed
 }
 
 // MARK: - 解析（纯函数）

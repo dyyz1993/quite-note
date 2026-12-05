@@ -1415,11 +1415,26 @@ def shortcuts_actions_linkd_missing(lines: list[str]) -> list[str]:
     return [marker for marker in SHORTCUTS_ACTIONS_LINKD_MARKERS if not any(marker in line for line in lines)]
 
 
+def shortcuts_actions_probe_dir() -> Path:
+    """探针拷贝的落脚目录（固定路径：id 是固定的，会复用，所以每轮开头先清上一轮的残留）。"""
+    return Path.home() / "Library" / "Caches" / "quitenote-appintents-probe"
+
+
+def shortcuts_actions_forget_probe(copy: Path) -> int:
+    """注销这份探针拷贝并删掉它的目录（注销不了也照样删；返回 lsregister 的退出码）。"""
+    import shutil
+    unregistered = subprocess.run([LSREGISTER, "-u", str(copy)], capture_output=True, text=True, timeout=60)
+    shutil.rmtree(shortcuts_actions_probe_dir(), ignore_errors=True)
+    return unregistered.returncode
+
+
 def shortcuts_actions_probe_copy(app_path: Path) -> tuple[Path, list[str]]:
-    """被测包的一份拷贝，bundle id 换成专用的那个、临时签名。返回 (拷贝路径, 跑过的命令)。元数据原样带着。"""
+    """被测包的一份拷贝，bundle id 换成专用的那个、临时签名。返回 (拷贝路径, 跑过的命令)。元数据原样带着。
+
+    中途失败（拷贝非零、codesign 非零）直接抛 RuntimeError，半成品目录留给调用方的 finally 清。"""
     import plistlib
     import shutil
-    probe_dir = Path.home() / "Library" / "Caches" / "quitenote-appintents-probe"
+    probe_dir = shortcuts_actions_probe_dir()
     if probe_dir.exists():
         shutil.rmtree(probe_dir)
     probe_dir.mkdir(parents=True)
@@ -1427,6 +1442,8 @@ def shortcuts_actions_probe_copy(app_path: Path) -> tuple[Path, list[str]]:
     commands = []
     done = subprocess.run(["/usr/bin/ditto", str(app_path), str(copy)], capture_output=True, text=True, timeout=120)
     commands.append(f"$ ditto {app_path} {copy} → exit {done.returncode} {done.stderr.strip()[:200]}")
+    if done.returncode != 0:
+        raise RuntimeError(f"cannot copy the bundle under test to the probe directory: {commands[-1]}")
     info_path = copy / "Contents" / "Info.plist"
     with open(info_path, "rb") as handle:
         info = plistlib.load(handle)
@@ -1442,11 +1459,28 @@ def shortcuts_actions_probe_copy(app_path: Path) -> tuple[Path, list[str]]:
 
 
 def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
+    """系统认不认包里的「快捷指令」动作（判据见上方模块注释）。不操作界面。
+
+    残留与清理：探针目录 ~/Library/Caches/quitenote-appintents-probe/ 和那条 lsregister 登记在正常路径 /
+    失败路径都会由 finally 注销、删掉；只有 CI 被超时硬杀（SIGKILL）时才会留下。留下的后果是下一轮开头
+    会被先注销、删掉，不累积。手工清理（在测试机上）：
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister" \
+            -u "$HOME/Library/Caches/quitenote-appintents-probe/Quite Note Dev.app"
+        rm -rf "$HOME/Library/Caches/quitenote-appintents-probe"
+    判据的边界：linkd 日志里登记的 bundle id 是 <private>，两条标记不绑定探针 id——空闲的测试机 60 秒窗口里
+    若有别的 App Intents 应用被登记，会假绿。两条标记都要求至少一行（found >= 1 且 registering >= 1），
+    没有更紧的信号可用。
+    """
     if app_path_global is None:
         raise BlockedError("shortcuts-actions needs --app-path (the Dev bundle under test)")
     app_path = Path(app_path_global)
-    copy, setup = shortcuts_actions_probe_copy(app_path)
+    copy = shortcuts_actions_probe_dir() / app_path.name     # 拷贝之前就定下来：拷贝中途失败时 finally 也有路径可清
+    setup: list[str] = []
     try:
+        # 上一轮被硬杀留下的同 id 拷贝（id 固定会复用）：先注销、删掉，再建这一轮的
+        if copy.exists():
+            shortcuts_actions_forget_probe(copy)
+        copy, setup = shortcuts_actions_probe_copy(app_path)
         # 让 LaunchServices 报一次「装了这个包」，再看 linkd 有没有读包里的元数据（异步，轮询）
         since_wall = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         registered = subprocess.run([LSREGISTER, "-f", str(copy)], capture_output=True, text=True, timeout=60)
@@ -1458,12 +1492,10 @@ def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
             if not shortcuts_actions_linkd_missing(lines) or time.monotonic() > deadline:
                 break
     finally:
-        unregistered = subprocess.run([LSREGISTER, "-u", str(copy)], capture_output=True, text=True, timeout=60)
-        import shutil
-        shutil.rmtree(copy.parent, ignore_errors=True)
+        unregistered_returncode = shortcuts_actions_forget_probe(copy)
     (run.run_dir / "shortcuts-actions-linkd.txt").write_text(
         "\n".join(setup) + f"\n$ {LSREGISTER} -f {copy} → exit {registered.returncode} {registered.stderr.strip()[:300]}"
-        f"\n$ {LSREGISTER} -u {copy} → exit {unregistered.returncode}\n{linkd_detail}", encoding="utf-8")
+        f"\n$ {LSREGISTER} -u {copy} → exit {unregistered_returncode}\n{linkd_detail}", encoding="utf-8")
     missing = shortcuts_actions_linkd_missing(lines)
     if missing:
         raise RuntimeError(

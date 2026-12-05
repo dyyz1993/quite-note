@@ -323,11 +323,23 @@ final class QuickEntryServiceTests: XCTestCase {
         XCTAssertTrue(spy.logs.contains { $0.hasPrefix("info:") && $0.contains("URL scheme 写入记录") })
     }
 
-    /// 保存失败（addRecord 没落库）：记 error 日志，但已截断 / 回跳照常——调用方不该被挂在原地
-    func testFailedSaveLogsError() {
+    /// 保存失败（addRecord 没落库）必须报失败：记 error 日志、给用户一句提示，不亮面板、不回 x-success。
+    /// 2026-12-05 评审发现：此前照样回 success、返回 saved——快捷指令里会显示「已存入 Quite Note」
+    func testFailedSaveIsReportedAsFailed() {
         spy.saveSucceeds = false
-        XCTAssertEqual(handle("quitenote://save?text=a"), .saved(wasTruncated: false))
+        XCTAssertEqual(handle("quitenote://save?text=a&x-success=https://example.com/done"), .failed(.saveFailed))
         XCTAssertTrue(spy.logs.contains { $0.hasPrefix("error:") && $0.contains("写入失败") })
+        XCTAssertEqual(spy.hints, ["没能存进 Quite Note，请稍后再试"], "要给用户一句看得见的提示")
+        XCTAssertTrue(spy.opened.isEmpty, "没存上不得回 x-success")
+        XCTAssertEqual(spy.panelShows, 0, "没存上不亮面板")
+    }
+
+    /// 截断了也没存上：只算失败，不再叠一句「已截断」
+    func testFailedTruncatedSaveIsStillAFailure() {
+        spy.saveSucceeds = false
+        let oversized = String(repeating: "a", count: QuickEntryCommand.maxTextLength + 1)
+        XCTAssertEqual(handle("quitenote://save?text=\(oversized)"), .failed(.saveFailed))
+        XCTAssertEqual(spy.hints, ["没能存进 Quite Note，请稍后再试"])
     }
 
     func testSaveOpensSuccessCallback() {

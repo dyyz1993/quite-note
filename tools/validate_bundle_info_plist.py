@@ -15,6 +15,9 @@
     - Contents/Resources/Metadata.appintents/extract.actionsdata 在、是合法 JSON，且 actions 与 autoShortcuts
       都非空——SwiftPM 不会自动产出它，build-app.sh 靠 tools/build_app_intents_metadata.sh 生成；
       「空壳元数据」是已知坏样本：文件在但动作列表是空的，快捷指令里照样查不到
+    - 元数据里每个标题键（动作标题 / 描述 / 参数标题 / shortTitle）在 en 和 zh-Hans 两份 Localizable.strings
+      里都查得到——这些文字是 `LocalizedStringResource` 的键字面量，从源码抽成静态元数据；键不在表里，
+      「快捷指令」里显示的就是键名（或写死的那一种语言）。默认短语（phrases）是字面量，不查
     - CFBundleIdentifier == com.quitenote.app（两版同一个 bundle ID；--allow-bundle-id 放行开发变体）
   direct（官网版）：Contents/Frameworks/Sparkle.framework 必须在（build-app.sh 找不到 Sparkle 本身就硬失败）
   app-store（商店版）：Contents/Frameworks/Sparkle.framework 必须不在（build-app.sh --app-store 会删）
@@ -26,8 +29,10 @@
 import argparse
 import json
 import plistlib
-import xml.parsers.expat
+import plistlib
+import subprocess
 import sys
+import xml.parsers.expat
 from pathlib import Path
 
 URL_SCHEME = "quitenote"
@@ -37,6 +42,87 @@ APP_INTENTS_ACTIONS = APP_INTENTS_DIR + "/extract.actionsdata"
 REQUIRED_ACTIONS = ("SaveToQuiteNote", "SearchQuiteNote", "StartQuiteNoteScreenshot")
 PRODUCTION_BUNDLE_ID = "com.quitenote.app"
 SPARKLE_FRAMEWORK = "Contents/Frameworks/Sparkle.framework"
+# 动作文案的译文表：build-app.sh 把 Sources/QuiteNote/Resources/Localization/<lang>.lproj 拷进包的 Resources
+LOCALIZATION_LANGUAGES = ("en", "zh-Hans")
+
+
+def _title_key(field):
+    """元数据里的一个文案字段（`{"key": …, "alternatives": […]}`）→ 键；形状不对返回 None。"""
+    if isinstance(field, dict) and isinstance(field.get("key"), str):
+        return field["key"]
+    return None
+
+
+def metadata_title_keys(data):
+    """extract.actionsdata 里所有要在译文表里查得到的键：[(键, 出现在哪)]。"""
+    found = []
+    for name, action in (data.get("actions") or {}).items() if isinstance(data.get("actions"), dict) else []:
+        if not isinstance(action, dict):
+            continue
+        found.append((_title_key(action.get("title")), f"动作 {name} 的标题"))
+        description = action.get("descriptionMetadata")
+        found.append((_title_key(description.get("descriptionText") if isinstance(description, dict) else None),
+                      f"动作 {name} 的描述"))
+        for parameter in action.get("parameters") or []:
+            if isinstance(parameter, dict):
+                found.append((_title_key(parameter.get("title")), f"动作 {name} 的参数 {parameter.get('name')} 的标题"))
+    for shortcut in data.get("autoShortcuts") or []:
+        if isinstance(shortcut, dict):
+            found.append((_title_key(shortcut.get("shortTitle")),
+                          f"默认短语条目 {shortcut.get('actionIdentifier')} 的 shortTitle"))
+    return found
+
+
+def strings_table_keys(resources: Path, language):
+    """resources/<language>.lproj/Localizable.strings 的全部键（resources 可以是包的 Contents/Resources，
+    也可以是仓库的 Sources/QuiteNote/Resources/Localization）；表不在 / 读不了返回 None。"""
+    table = resources / f"{language}.lproj" / "Localizable.strings"
+    if not table.is_file():
+        return None
+    with open(table, "rb") as f:
+        raw = f.read()
+    try:
+        entries = plistlib.loads(raw)
+    except (plistlib.InvalidFileException, ValueError, xml.parsers.expat.ExpatError):
+        # .strings 是旧式语法：Python 3.14 的 plistlib 根本不认（仓库里这两份表它读不了，plutil -lint 是过的），
+        # 所以用 plutil 转 JSON——它才是系统读这份表用的解析器
+        try:
+            done = subprocess.run(["plutil", "-convert", "json", "-o", "-", str(table)],
+                                  capture_output=True, text=True, timeout=30)
+            entries = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    return set(entries) if isinstance(entries, dict) else None
+
+
+def localization_errors(app: Path):
+    """元数据里的标题键必须在两种语言的译文表里都有。"""
+    path = app / APP_INTENTS_ACTIONS
+    if not path.is_file():
+        return []    # 文件不在 / 读不了 / 形状不对由 app_intents_errors 报，这里不重复
+    try:
+        data = json.loads(path.read_bytes())
+    except (ValueError, UnicodeDecodeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    errors = []
+    resources = app / "Contents" / "Resources"
+    for language in LOCALIZATION_LANGUAGES:
+        keys = strings_table_keys(resources, language)
+        if keys is None:
+            errors.append(f"包里读不到 {language}.lproj/Localizable.strings——「快捷指令」里的动作文案查不到译文")
+    if errors:
+        return errors
+    for key, where in metadata_title_keys(data):
+        if key is None:
+            errors.append(f"{APP_INTENTS_ACTIONS} 里{where}不是「键 + alternatives」的形状")
+            continue
+        for language in LOCALIZATION_LANGUAGES:
+            if key not in strings_table_keys(resources, language):
+                errors.append(f"{APP_INTENTS_ACTIONS} 里{where}的键 {key!r} 在 {language}.lproj 的 Localizable.strings 里查不到"
+                              "（「快捷指令」里会显示键名）")
+    return errors
 
 
 def _is_true(value):
@@ -140,6 +226,7 @@ def validate(app: Path, edition, allowed_bundle_id=None):
         return [f"{plist} 顶层不是字典"]
     errors += common_errors(info, allowed_bundle_id)
     errors += app_intents_errors(app)
+    errors += localization_errors(app)
     errors += EDITION_RULES[edition](app, info)
     return errors
 

@@ -8,6 +8,9 @@
 #
 # 用法：build_app_intents_metadata.sh <仓库根> <.app 的 Contents 目录> <架构>...
 #   架构清单来自 `lipo -archs`，只用来在中间产物里找 const-vals 目录。
+# 可选环境变量（tools/ci_app_store_flavor.sh 用它在别的中间产物上跑，默认不设 = 行为不变）：
+#   QN_INTENTS_SEARCH_ROOT   在这个目录下找 QuiteNote.build/Objects-normal（默认仓库的 .build）
+#   QN_INTENTS_BUILD_CONFIG  构建配置目录名（默认 Release；Debug 布局的中间产物传 Debug）
 #
 # 通用架构怎么办（2026-12-05 实测，结论：**只跑一次**，不用按架构各跑一遍再合并）：
 #   - 产物是 UTF-8 JSON 文本（`file` → "Unicode text, UTF-8 text"），不是 Mach-O，`lipo` 合不了也不用合；
@@ -19,7 +22,8 @@
 # 失败即非零退出；build-app.sh 把它当硬失败。产物在不在、动作列表空不空另由
 # tools/validate_bundle_info_plist.py 断言（第二道卡点）。
 #
-# 输入文件（都在 SwiftPM 的中间产物里：.build/**/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal/<arch>/）：
+# 输入文件（都在 SwiftPM 的中间产物里：<搜索根>/**/QuiteNote.build/<配置>/QuiteNote-p.build/Objects-normal/<arch>/，
+# 2026-12-05 核对的实物：swiftbuild 布局 .build/out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal）：
 #   --source-file-list        模块的全部 .swift（短语 / 标题等「静态元数据」是从源码抽的）
 #   --swift-const-vals-list   *.swiftconstvalues（编译器为 App Intents 单独吐出的常量：动作的参数、类型）
 # 不传 --stringsdata-file：这个版本的工具它只收一个路径，而整模块优化下每个源文件各有一份 *.stringsdata；
@@ -55,12 +59,14 @@ MODULE_NAME="QuiteNote"
 DEPLOYMENT_TARGET="13.0"      # 与 Package.swift 的 platforms 一致
 MIN_MACOS="13.0"
 
-# 中间产物目录：新旧两种 SwiftPM 布局都认
-#   新（swiftbuild）：.build/out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal
-#   旧：              .build/release/QuiteNote.build/Objects-normal
-OBJECTS_DIR="$(find "$ROOT/.build" -type d -name Objects-normal -path "*QuiteNote.build*" 2>/dev/null \
-               | grep -E "QuiteNote\.build/Release/QuiteNote-p\.build/Objects-normal$" | head -n 1 || true)"
-[ -n "$OBJECTS_DIR" ] || fail "找不到 Release/QuiteNote-p.build/Objects-normal（.build 下还没有 Release 构建产物？）"
+# 中间产物目录：只认 swiftbuild 布局（2026-12-05 核对；只按目录名找，根和配置由上面的环境变量给）
+#   <搜索根>/…/QuiteNote.build/<配置>/QuiteNote-p.build/Objects-normal
+# 此前注释里写的旧布局 `.build/release/QuiteNote.build/Objects-normal` 正则根本匹配不上，已删——不要照它加分支。
+SEARCH_ROOT="${QN_INTENTS_SEARCH_ROOT:-$ROOT/.build}"
+BUILD_CONFIG="${QN_INTENTS_BUILD_CONFIG:-Release}"
+OBJECTS_DIR="$(find "$SEARCH_ROOT" -type d -name Objects-normal -path "*QuiteNote.build*" 2>/dev/null \
+               | grep -E "QuiteNote\.build/${BUILD_CONFIG}/QuiteNote-p\.build/Objects-normal$" | head -n 1 || true)"
+[ -n "$OBJECTS_DIR" ] || fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/QuiteNote-p.build/Objects-normal（还没有 ${BUILD_CONFIG} 构建产物？）"
 
 SOURCE_LIST="$(mktemp -t qn-intents-sources)"
 trap 'rm -f "$SOURCE_LIST"' EXIT

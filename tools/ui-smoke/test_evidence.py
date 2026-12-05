@@ -891,7 +891,64 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         self.assertEqual(smoke.SHORTCUTS_ACTIONS_PROBE_ID, "com.quitenote.app.dev.appintents-probe")
         source = inspect.getsource(smoke.smoke_shortcuts_actions)
         self.assertIn("shortcuts_actions_probe_copy(app_path)", source, "必须登记换了 bundle id 的拷贝（见模块注释：同 id 的副本会假绿）")
-        self.assertIn('[LSREGISTER, "-u", str(copy)]', source, "拷贝用完要注销")
+        # 拷贝必须建在 try 里面：ditto / codesign 中途失败时 finally 才有机会注销、删目录（2026-12-05 评审发现它在 try 外面）
+        try_start = source.index("    try:")
+        self.assertLess(try_start, source.index("shortcuts_actions_probe_copy(app_path)"), "探针拷贝要在 try 里面")
+        self.assertIn("finally:", source)
+        self.assertIn("shortcuts_actions_forget_probe(copy)", source.split("finally:", 1)[1].split("missing = ", 1)[0], "finally 里要注销并删掉探针")
+        self.assertIn("if done.returncode != 0:", inspect.getsource(smoke.shortcuts_actions_probe_copy))
+        forget = inspect.getsource(smoke.shortcuts_actions_forget_probe)
+        self.assertIn('[LSREGISTER, "-u", str(copy)]', forget, "拷贝用完要注销")
+        self.assertIn("rmtree(shortcuts_actions_probe_dir()", forget, "并删掉目录")
+
+    def _failed_copy_run(self, calls, ditto_exit=1):
+        """假的 subprocess.run：ditto 返回 ditto_exit，其余（codesign / lsregister）都成功；每条命令记进 calls。"""
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+            code = ditto_exit if args[0] == "/usr/bin/ditto" else 0
+            return SimpleNamespace(returncode=code, stderr="ditto: boom" if code else "", stdout="")
+        return fake_run
+
+    def test_failed_probe_copy_is_reported_and_leaves_nothing_behind(self):
+        # 已知坏样本：ditto 非零（拷贝中途失败）→ 用例报错，不留探针目录、不留 lsregister 登记
+        import tempfile
+        calls = []
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            with patch.object(smoke.Path, "home", return_value=home), \
+                    patch.object(smoke.subprocess, "run", side_effect=self._failed_copy_run(calls)), \
+                    patch.object(smoke, "app_path_global", str(home / "Quite Note Dev.app")):
+                with self.assertRaises(RuntimeError):
+                    smoke.smoke_shortcuts_actions(SimpleNamespace(run_dir=home), None)
+            self.assertFalse((home / "Library" / "Caches" / "quitenote-appintents-probe").exists(), "探针目录不能留在测试机上")
+            unregisters = [call for call in calls if call[:2] == [smoke.LSREGISTER, "-u"]]
+            self.assertEqual(len(unregisters), 1, calls)
+            self.assertFalse([call for call in calls if call[:2] == [smoke.LSREGISTER, "-f"]], "拷贝都没成，不该去登记")
+
+    def test_stale_probe_from_a_killed_run_is_forgotten_first(self):
+        # 已知坏样本：上一轮 CI 被超时硬杀，同 id 的拷贝留在缓存目录 → 这一轮开头先注销、删掉
+        import tempfile
+        calls = []
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            stale = home / "Library" / "Caches" / "quitenote-appintents-probe" / "Quite Note Dev.app"
+            stale.mkdir(parents=True)
+            (stale / "leftover").write_text("x", encoding="utf-8")
+            with patch.object(smoke.Path, "home", return_value=home), \
+                    patch.object(smoke.subprocess, "run", side_effect=self._failed_copy_run(calls, ditto_exit=1)), \
+                    patch.object(smoke, "app_path_global", str(home / "Quite Note Dev.app")):
+                with self.assertRaises(RuntimeError):
+                    smoke.smoke_shortcuts_actions(SimpleNamespace(run_dir=home), None)
+            self.assertFalse(stale.exists(), "上一轮的残留要删掉")
+            unregisters = [call for call in calls if call[:2] == [smoke.LSREGISTER, "-u"]]
+            self.assertEqual(len(unregisters), 2, calls)     # 开头清残留一次 + finally 一次
+            self.assertEqual(calls[0][:2], [smoke.LSREGISTER, "-u"], "第一件事就是注销上一轮的拷贝")
+
+    def test_probe_docstring_documents_manual_cleanup(self):
+        # 被硬杀才会留残留：文档里要写明留了什么、怎么手工清
+        doc = smoke.smoke_shortcuts_actions.__doc__
+        for needle in ("quitenote-appintents-probe", "lsregister", "rm -rf", "<private>"):
+            self.assertIn(needle, doc)
 
     def test_asserted_sources_exist(self):
         # 用例存在的前提：包里的元数据由打包步骤生成、动作在 Intents/ 下；哪一块被挪走了要在这里红

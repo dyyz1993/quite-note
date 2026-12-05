@@ -68,18 +68,6 @@ final class QuickEntryService {
         return perform(command, source: source)
     }
 
-    /// 快捷指令「存入闪记」的参数 → 命令 → 执行（映射是纯函数，在 `QuickEntryCommand`）
-    @discardableResult
-    func handleShortcutsSave(text: String, title: String?, url: String?) -> Outcome {
-        perform(QuickEntryCommand.shortcutsSave(text: text, title: title, url: url), source: .shortcuts)
-    }
-
-    /// 快捷指令「搜索闪记」
-    @discardableResult
-    func handleShortcutsSearch(query: String) -> Outcome {
-        perform(QuickEntryCommand.shortcutsSearch(query: query), source: .shortcuts)
-    }
-
     /// 解析结果 → 执行（解析失败只记日志；要给用户看到错误的是 `perform` 之前的事，由入口自己判断）
     @discardableResult
     func perform(_ result: Result<QuickEntryCommand, QuickEntryError>, source: QuickEntryCommand.Source) -> Outcome {
@@ -132,10 +120,12 @@ final class QuickEntryService {
         let input = Self.recordInput(for: save, source: source)
         let saved = environment.addRecord(input.content, input.hash, input.sourceApp, input.sourceUrl, input.type)
         if !saved {
+            // 没存上就不能报成功：不亮面板、不回 x-success，给用户一句看得见的提示
             environment.log("error", "\(source.logName) 写入失败：记录没能保存")
-        } else {
-            environment.log("info", "\(source.logName) 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
+            environment.hint(L("quickentry.savefailed.hint", fallback: "没能存进 Quite Note，请稍后再试"))
+            return .failed(.saveFailed)
         }
+        environment.log("info", "\(source.logName) 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
         // 调用方多半在别的 App 里：把主面板亮出来，让用户看得见刚存的那条
         environment.showPanel()
         if save.wasTruncated {
