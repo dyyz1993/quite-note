@@ -792,6 +792,11 @@ struct SidebarFilterButton: View {
             }
         }
         .buttonStyle(.plain)
+        // 说明由下面的自绘标签承担，不再挂系统 tooltip：实测要停一秒上下才冒出来，又只有 57×18pt、
+        // 贴在光标下面（xyz-mac，2026-12-05），用户一直没注意到它，而且出现后会压在自绘标签上。
+        // 读屏软件照旧读得到「筛选 X / 取消筛选 X」（macOS 的 SwiftUI 没有 accessibilityHelp，可点效果已经在名字里）。
+        // 必须先定标签再挂 background：顺序反了，右侧的说明卡（哪怕没显示）会被并进这颗按钮的无障碍范围
+        .accessibilityLabel(Self.accessibilityTitle(typeName: type.localizedName, isSelected: isSelected))
         // 说明标签画在按钮右侧（44 宽按钮 + 16），溢出到右边内容区之上——侧边栏的 zIndex 高于内容区。
         // 标签不拦截鼠标，悬停区域仍然只有这颗按钮
         .background(alignment: .leading) {
@@ -804,10 +809,6 @@ struct SidebarFilterButton: View {
             }
         }
         .pointingHandCursor()
-        // 说明由上面的自绘标签承担，不再挂系统 tooltip：实测要停一秒上下才冒出来，又只有 57×18pt、
-        // 贴在光标下面（xyz-mac，2026-12-05），用户一直没注意到它，而且出现后会压在自绘标签上。
-        // 读屏软件照旧读得到「筛选 X / 取消筛选 X」（macOS 的 SwiftUI 没有 accessibilityHelp，可点效果已经在名字里）
-        .accessibilityLabel(Self.accessibilityTitle(typeName: type.localizedName, isSelected: isSelected))
     }
 
     /// 读屏软件读的按钮名：和原 tooltip 文案一致（筛选 X / 取消筛选）
