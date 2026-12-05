@@ -90,6 +90,7 @@ struct SettingsOverlayView: View {
                 TabButtonLucide(key: "file", label: "文件", icon: .folder, current: $tab)
                 TabButtonLucide(key: "memory", label: "监控", icon: .cpu, current: $tab)
                 TabButtonLucide(key: "symbols", label: "符号", icon: .square, current: $tab)
+                TabButtonLucide(key: "entry", label: L("quickentry.tab", fallback: "快捷入口"), icon: .inbox, current: $tab)
                 TabButtonLucide(key: "feedback", label: "反馈", icon: .bug, current: $tab)
             }
             .padding(.horizontal, 24)
@@ -116,6 +117,7 @@ struct SettingsOverlayView: View {
                 case "file": FileSettingsTab(store: store)
                 case "memory": MemorySettingsTab()
                 case "symbols": SymbolSettingsTab()
+                case "entry": QuickEntrySettingsTab()
                 case "feedback": FeedbackSettingsTab(model: feedbackModel)
                 default: EmptyView()
                 }
@@ -182,6 +184,13 @@ struct SettingsOverlayView: View {
                          : "已附 \(feedbackModel.attachments.count) 张截图")
                         .font(.themeCaptionSmall)
                         .foregroundColor(.themeTextTertiary)
+                } else if tab == "entry" {
+                    // 状态摘要：URL scheme 可用 + 外部写入开关的当前值（即时写入的 Tab，右侧不放保存按钮）
+                    ForEach(Array(QuickEntrySettingsTab.footerStatusLines().enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.themeCaptionSmall)
+                            .foregroundColor(.themeTextTertiary)
+                    }
                 } else if tab == "symbols" {
                     Text("符号库: \(SymbolConfigManager.shared.configs.count) 个")
                         .font(.themeCaptionSmall)

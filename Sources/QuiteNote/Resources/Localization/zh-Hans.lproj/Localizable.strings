@@ -102,3 +102,34 @@
 "sticky.settings.usage.noteColor.detail" = "点工具栏里的底色色块，按住拖到某个颜色上松手即可";
 "sticky.settings.usage.list" = "列表";
 "sticky.settings.usage.list.detail" = "「- 项目」或「1. 项目」，回车自动续行";
+
+/* 快捷入口（设置 → 快捷入口；URL scheme 契约见 Sources/QuiteNote/QuickEntry/QuickEntryCommand.swift） */
+"quickentry.tab" = "快捷入口";
+"quickentry.edition.title" = "当前版本";
+"quickentry.edition.dev" = "开发变体";
+"quickentry.edition.note" = "App Store 版和官网版是同一个 App、同一个标识，不能同时安装；换版后数据不互通，请在「记录」里导出再导入。";
+"quickentry.entries.title" = "入口清单";
+"quickentry.entry.state.on" = "可用";
+"quickentry.entry.state.soon" = "即将到来";
+"quickentry.entry.url.title" = "URL scheme";
+"quickentry.entry.url.detail" = "其它 App、脚本、快捷指令的「打开 URL」都能用 quitenote:// 把文字和链接存进来，也能触发截图、搜索、显示主面板。只能往里加，不能删除或导出。";
+"quickentry.entry.shortcuts.title" = "快捷指令";
+"quickentry.entry.shortcuts.detail" = "在「快捷指令」App 里直接出现 Quite Note 的动作。现在可以先用「打开 URL」动作配合下面的地址。";
+"quickentry.entry.services.title" = "服务菜单";
+"quickentry.entry.services.detail" = "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。";
+"quickentry.examples.title" = "可复制的地址";
+"quickentry.example.save.text" = "存一段文字";
+"quickentry.example.save.link" = "存一条链接";
+"quickentry.example.screenshot" = "开始截图";
+"quickentry.example.search" = "搜索闪记";
+"quickentry.examples.copy" = "复制";
+"quickentry.examples.copied" = "已复制";
+"quickentry.examples.note" = "地址里的文字要百分号转义；保存后可以用 x-success 参数指定回跳地址。";
+"quickentry.write.title" = "写入权限";
+"quickentry.write.toggle" = "允许其它 App 通过 URL scheme 写入";
+"quickentry.write.toggle.detail" = "关着时，外部发来的保存请求会被忽略，其余动作不受影响";
+"quickentry.write.note" = "任何 App 和网页都能触发这个地址（浏览器会先问要不要打开）。为防滥用：只能新增、不能删除或导出；单次最多 %ld 字符；相同内容自动去重。";
+"quickentry.footer.write.on" = "外部写入：已允许";
+"quickentry.footer.write.off" = "外部写入：已禁止";
+"quickentry.refused.hint" = "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启";
+"quickentry.truncated.hint" = "内容超过 %ld 字符上限，只存了前 %ld 字";

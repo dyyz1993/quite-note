@@ -164,6 +164,12 @@ struct FloatingRootView: View {
                 showSettings = false // 确保不在设置界面
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.quickEntrySearch.name)) { notification in
+            // 外部入口（quitenote://search?q=…）要的搜索词：写进搜索框，下面的 onChange 会走防抖搜索
+            if let query = notification.userInfo?["query"] as? String, !query.isEmpty {
+                searchTerm = query
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .escKeyPressed)) { _ in
             print("[DEBUG] ESC notification received")
             // ESC键缩小到浮球或取消展开

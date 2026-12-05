@@ -112,6 +112,11 @@ enum QuiteNoteNotification {
     /// 应用目录扫描完成（视图据此用最新目录重算当前查询）
     case appLauncherCatalogDidUpdate
 
+    // MARK: - 快捷入口相关
+
+    /// 外部入口（URL scheme 等）要求主面板搜索（userInfo: query）
+    case quickEntrySearch
+
     // MARK: - 系统相关
 
     /// 需要内存优化
@@ -182,6 +187,8 @@ enum QuiteNoteNotification {
             return Notification.Name("qn.launcher.panel.didShow")
         case .appLauncherCatalogDidUpdate:
             return Notification.Name("qn.launcher.catalog.didUpdate")
+        case .quickEntrySearch:
+            return Notification.Name("qn.quickEntry.search")
         case .memoryOptimizationNeeded:
             return Notification.Name("qn.system.memory.optimization")
         }

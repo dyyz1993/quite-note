@@ -1,0 +1,178 @@
+import Foundation
+
+/// 执行快捷入口命令（URL scheme 现在是实的；快捷指令 / 服务菜单以后接同一个口）。
+///
+/// 输入是纯值类型 `QuickEntryCommand`（解析在那边），这里只负责「照着命令去调现有能力」：
+/// 存记录走 `RecordStore.addRecord`（hash 去重是现成的），截图 / 面板走现有的入口。
+/// 所有对外部世界的触点都收在 `Environment` 的闭包里——单测塞一份记录用的假环境即可，
+/// 不碰窗口、不碰剪贴板、不碰 NSWorkspace。
+///
+/// 只有「往里加」：没有删除 / 覆盖 / 导出。`save` 受设置开关 `allowExternalURLEntry` 管
+/// （默认开）；`screenshot` / `search` / `show` / `history` 不写数据，不受开关管。
+final class QuickEntryService {
+
+    /// 执行命令要碰的外部能力（全部可替换，便于单测）
+    struct Environment {
+        /// 存一条记录；返回是否落了库（新建或 hash 命中已有记录都算，保存失败为 false）
+        var addRecord: (String, String, String?, String?, RecordType) -> Bool
+        /// 开始截图
+        var startScreenshot: () -> Void
+        /// 显示主面板并展开（浮球 → 面板）
+        var showPanel: () -> Void
+        /// 打开主面板并搜索
+        var search: (String) -> Void
+        /// 打开剪贴板历史面板
+        var showHistory: () -> Void
+        /// 打开回跳地址
+        var openURL: (URL) -> Void
+        /// 轻提示
+        var hint: (String) -> Void
+        /// 「允许其它 App 通过 URL scheme 写入」开关当前值
+        var writesEnabled: () -> Bool
+        /// 诊断日志（level: "info" / "warning" / "error"）
+        var log: (String, String) -> Void
+    }
+
+    /// 一次收件的结果（给单测和调用方看，不进 UI）
+    enum Outcome: Equatable {
+        /// URL 解析失败
+        case failed(QuickEntryError)
+        /// 开关关着，写入被拒
+        case refusedWritesDisabled
+        case saved(wasTruncated: Bool)
+        case screenshot
+        case searched(String)
+        case shown
+        case history
+    }
+
+    private let environment: Environment
+
+    init(environment: Environment) {
+        self.environment = environment
+    }
+
+    // MARK: - 收件
+
+    @discardableResult
+    func handle(_ url: URL) -> Outcome {
+        let command: QuickEntryCommand
+        switch QuickEntryCommand.parse(url) {
+        case .success(let parsed): command = parsed
+        case .failure(let error):
+            // 解析失败不回跳：非法输入不该帮调用方去打开任何地址
+            environment.log("warning", "URL 解析失败 \(error)：\(redact(url))")
+            return .failed(error)
+        }
+
+        switch command {
+        case .save(let save):
+            return performSave(save)
+        case .screenshot(let callback):
+            environment.startScreenshot()
+            environment.log("info", "URL scheme 触发截图")
+            finish(callback)
+            return .screenshot
+        case .search(let query, let callback):
+            environment.search(query)
+            environment.log("info", "URL scheme 搜索「\(query)」")
+            finish(callback)
+            return .searched(query)
+        case .show(let callback):
+            environment.showPanel()
+            environment.log("info", "URL scheme 显示主面板")
+            finish(callback)
+            return .shown
+        case .history(let callback):
+            environment.showHistory()
+            environment.log("info", "URL scheme 打开剪贴板历史")
+            finish(callback)
+            return .history
+        }
+    }
+
+    private func performSave(_ save: QuickEntryCommand.Save) -> Outcome {
+        guard environment.writesEnabled() else {
+            environment.log("warning", "URL scheme 写入被拒：设置里的「允许其它 App 通过 URL scheme 写入」关着")
+            environment.hint(L("quickentry.refused.hint", fallback: "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启"))
+            // 被用户拒绝 → 回 x-cancel，调用方（快捷指令）能回到原处
+            if let cancel = save.callback.cancel { environment.openURL(cancel) }
+            return .refusedWritesDisabled
+        }
+
+        let input = Self.recordInput(for: save)
+        let saved = environment.addRecord(input.content, input.hash, input.sourceApp, input.sourceUrl, input.type)
+        if !saved {
+            environment.log("error", "URL scheme 写入失败：记录没能保存")
+        } else {
+            environment.log("info", "URL scheme 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
+        }
+        // 调用方多半在别的 App 里：把主面板亮出来，让用户看得见刚存的那条
+        environment.showPanel()
+        if save.wasTruncated {
+            environment.hint(String(
+                format: L("quickentry.truncated.hint", fallback: "内容超过 %ld 字符上限，只存了前 %ld 字"),
+                QuickEntryCommand.maxTextLength, QuickEntryCommand.maxTextLength))
+        }
+        if let success = save.callback.success { environment.openURL(success) }
+        return .saved(wasTruncated: save.wasTruncated)
+    }
+
+    private func finish(_ callback: QuickEntryCommand.Callback) {
+        if let success = callback.success { environment.openURL(success) }
+    }
+
+    /// 日志里不带正文：URL 的 text 参数可能是一大段用户的私有内容
+    private func redact(_ url: URL) -> String {
+        return "quitenote://\(url.host ?? url.path)"
+    }
+
+    // MARK: - 收件口 → addRecord 的参数映射（纯函数）
+
+    struct RecordInput: Equatable {
+        let content: String
+        let hash: String
+        let sourceApp: String?
+        let sourceUrl: String?
+        let type: RecordType
+    }
+
+    /// `save` 的载荷 → `RecordStore.addRecord` 的参数：
+    /// - 只给 `url`（或 `text` 是空白）：内容就是链接本身，存成链接类型；
+    /// - 给了 `text`：标题（有则）+ 正文；正文本身是纯链接（无空白、带 scheme）也存成链接类型；
+    /// - `url` 同时是这条记录的来源链接；
+    /// - 来源 App 一栏写 `QuickEntryCommand.sourceMarker`；hash 与剪贴板采集同口径（`ClipboardService.sha1`），
+    ///   所以同一内容从剪贴板和 URL 各进来一次，只会有一条记录。
+    static func recordInput(for save: QuickEntryCommand.Save) -> RecordInput {
+        let title = save.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = save.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if text.isEmpty, let link = save.url {
+            return RecordInput(content: link, hash: ClipboardService.sha1(link),
+                               sourceApp: QuickEntryCommand.sourceMarker, sourceUrl: link, type: .url)
+        }
+
+        var parts: [String] = []
+        if !title.isEmpty { parts.append(title) }
+        parts.append(save.text ?? "")
+        let content = parts.joined(separator: "\n\n")
+        let isLink = isPureLink(text)
+        return RecordInput(content: content,
+                           hash: ClipboardService.sha1(content),
+                           sourceApp: QuickEntryCommand.sourceMarker,
+                           sourceUrl: isLink ? text : save.url,
+                           type: isLink ? .url : .text)
+    }
+
+    /// 整段正文就是一条链接：没有空白，且带合法 scheme（http(s)、mailto:、自定义 scheme 都算）
+    static func isPureLink(_ text: String) -> Bool {
+        guard !text.isEmpty,
+              text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              QuickEntryCommand.isValidScheme(scheme) else {
+            return false
+        }
+        return true
+    }
+}

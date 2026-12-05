@@ -1,3 +1,6 @@
+#if !APP_STORE
+// 被测类型（LauncherQuitService）在商店版被 #if !APP_STORE 编译掉，
+// 这个测试文件要跟着一起编掉——否则「App Store flavor」job 编测试 target 就红（PR #50 实锤）
 import XCTest
 @testable import QuiteNote
 
@@ -71,3 +74,4 @@ final class LauncherQuitServiceTests: XCTestCase {
         XCTAssertNil(LauncherQuitService.parse("退出微信"))  // 无空格不触发（同网页搜索规则）
     }
 }
+#endif

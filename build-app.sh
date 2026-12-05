@@ -475,6 +475,19 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>AppIcon.icns</string>
     <key>LSUIElement</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.quitenote.app.quick-entry</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>quitenote</string>
+            </array>
+        </dict>
+    </array>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>ITSAppUsesNonExemptEncryption</key>
@@ -542,6 +555,21 @@ if [ "$BINARY_CHANGED" = true ]; then
 else
     echo "二进制文件未变化，跳过签名（保留权限）"
 fi
+
+# 产物校验（双版本护栏 #4，2026-12-05）：两版共有的入口声明不能被构建模式吃掉。
+# URL scheme `quitenote` 在上面的 Info.plist 里是两种构建无条件都带的；谁把它挪进
+# APP_STORE_MODE 条件分支，或改坏 bundle ID / LSUIElement，这里直接让构建失败。
+# 断言按本脚本的真实行为写，细节与「为什么不断言 SUFeedURL」见脚本头注释。
+echo "校验产物 Info.plist（双版本护栏）..."
+BUNDLE_EDITION="direct"
+if [ "$APP_STORE_MODE" = true ]; then
+    BUNDLE_EDITION="app-store"
+fi
+BUNDLE_VALIDATE_ARGS=(--edition "$BUNDLE_EDITION")
+if [ "$BUNDLE_ID" != "com.quitenote.app" ]; then
+    BUNDLE_VALIDATE_ARGS+=(--allow-bundle-id "$BUNDLE_ID")
+fi
+python3 "$SCRIPT_DIR/tools/validate_bundle_info_plist.py" "$PWD/$APP_PATH" "${BUNDLE_VALIDATE_ARGS[@]}"
 
 # 检查并引导权限设置
 guidePermissions "$BUNDLE_ID"

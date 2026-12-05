@@ -1,3 +1,7 @@
+#if !APP_STORE
+// 被测类型（LauncherCommand / SystemCommandService）在商店版被 #if !APP_STORE 编译掉，
+// 这个测试文件要跟着一起编掉——否则「App Store flavor」job 编测试 target 就红（PR #50 实锤）。
+// 先例：AppLauncherNavigationTests 整文件同样的包法
 import XCTest
 @testable import QuiteNote
 
@@ -53,3 +57,4 @@ final class LauncherCommandTests: XCTestCase {
         XCTAssertTrue(SystemCommandService.matchingCommands(tokens: ["锁", "sleep"]).isEmpty)
     }
 }
+#endif
