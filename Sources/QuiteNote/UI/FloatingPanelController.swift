@@ -447,7 +447,7 @@ final class FloatingPanelController {
         panel.orderFrontRegardless()
         DiagnosticCenter.info("Panel", "截图会话结束，悬浮窗已放回：mode=\(focusProvider.mode) frame=\(panel.frame) active=\(NSApp.isActive) key=\(Self.keyWindowName())")
         // 放回 1 秒后的前台状态：用户报"截图完打字没反应"时，看这一行就知道前台是不是还留在本 App
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] _ in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard self?.isSuspendedForScreenshot == false else { return }
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
             DiagnosticCenter.info("Panel", "截图会话结束 1 秒后：active=\(NSApp.isActive) key=\(Self.keyWindowName()) front=\(front)")
