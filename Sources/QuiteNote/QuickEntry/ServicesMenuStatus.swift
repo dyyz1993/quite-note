@@ -35,12 +35,16 @@ enum ServicesMenuStatus {
         "\(bundleID) - \(menuTitle) - \(message)"
     }
 
-    /// `defaults` 传这个域（`UserDefaults(suiteName: preferenceDomain)`）。整份偏好都读不到才算 `.unknown`：
-    /// 读得到但没有这一项，就是系统默认的「没勾」。
-    static func read(from defaults: UserDefaults?, bundleID: String) -> State {
-        guard let defaults, let domain = defaults.persistentDomain(forName: preferenceDomain) else { return .unknown }
-        guard let status = domain[statusKey] as? [String: Any] else { return .disabled }
-        guard let entry = status[entryKey(bundleID: bundleID)] as? [String: Any] else { return .disabled }
+    /// `suite` 是偏好域名（系统设置写在 pbs；单测传临时域）。整份偏好都读不到才算 `.unknown`：读得到但没有这一项，
+    /// 就是系统默认的「没勾」。
+    static func read(suite: String = preferenceDomain, bundleID: String) -> State {
+        guard let defaults = UserDefaults(suiteName: suite),
+              let domain = defaults.persistentDomain(forName: suite) else { return .unknown }
+        // 「没有」= 系统默认没勾（.disabled）；「有但看不懂」= 不猜（.unknown）
+        guard let rawStatus = domain[statusKey] else { return .disabled }
+        guard let status = rawStatus as? [String: Any] else { return .unknown }
+        guard let rawEntry = status[entryKey(bundleID: bundleID)] else { return .disabled }
+        guard let entry = rawEntry as? [String: Any] else { return .unknown }
         guard let contextMenu = entry["enabled_context_menu"] as? Bool,
               let servicesMenu = entry["enabled_services_menu"] as? Bool else { return .unknown }
         if contextMenu && servicesMenu { return .enabled }
@@ -49,7 +53,7 @@ enum ServicesMenuStatus {
     }
 
     static func current(bundleID: String = Bundle.main.bundleIdentifier ?? "") -> State {
-        read(from: UserDefaults(suiteName: preferenceDomain), bundleID: bundleID)
+        read(bundleID: bundleID)
     }
 
     /// 打开系统设置的「键盘」面板。打不开（系统不认这个地址）就退到只把系统设置打开。
