@@ -47,6 +47,10 @@ class ShortLabelTests(unittest.TestCase):
                          "screenshot-toolbar · stage2_widened")
         # 没有时间戳的文件名原样返回
         self.assertEqual(gallery.short_label("cleanup.png"), "cleanup")
+        self.assertEqual(gallery.short_label("flash-notes-sidebar-hover-screenshot-1796283559.png"),
+                         "flash-notes · 悬停说明 screenshot")
+        self.assertEqual(gallery.short_label("flash-notes-sidebar-hover-rest-1796283559.png"),
+                         "flash-notes · 悬停说明 基准帧")
 
 
 class ShotKindTests(unittest.TestCase):

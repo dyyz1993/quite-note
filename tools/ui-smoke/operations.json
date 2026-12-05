@@ -1,5 +1,5 @@
 {
- "suite_version": "1.5.0",
+ "suite_version": "1.6.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -32,38 +32,36 @@
   ],
   "flash_notes": [
    {
-    "action": "shortcut",
-    "keys": "option+command+shift+r",
-    "purpose": "force main panel visible and centered"
+    "action": "assert",
+    "selector": "windows.main_panel",
+    "condition": "main-panel window 480-560x600-680 visible (CGWindowList)"
    },
    {
-    "action": "focus",
-    "selector": "flash_note.search_field"
+    "action": "click",
+    "selector": "desktop.neutral_spot",
+    "purpose": "the status menu launch leaves open swallows hover events; a real click on the wallpaper closes it and leaves the Dev app in the background — how the panel is used for real"
    },
    {
-    "action": "set_value",
-    "selector": "flash_note.search_field",
-    "value": "QNUI_SMOKE_FLASH"
+    "action": "hover",
+    "selector": "desktop.neutral_spot",
+    "purpose": "park the pointer and shoot the baseline: no hover card on screen"
    },
    {
-    "action": "wait",
-    "condition": "debounced_search_settled",
-    "timeout_ms": 1000
+    "action": "hover",
+    "selector": "flash_note.sidebar_filter",
+    "value": "each of the seven type buttons in turn, real pointer, no click",
+    "policy": "read-only: no filter is toggled"
    },
    {
     "action": "assert",
-    "selector": "flash_note.record_list",
-    "condition": "contains QNUI_SMOKE_FLASH"
+    "selector": "flash_note.sidebar_hover_card",
+    "condition": "name + origin line + click hint are AXStaticText right of the 64pt sidebar column on the button's row, and in the full-display shot the strip right of the icon differs from the baseline by >= 200 samples",
+    "timeout_ms": 3000
    },
    {
-    "action": "set_value",
-    "selector": "flash_note.search_field",
-    "value": ""
-   },
-   {
-    "action": "shortcut",
-    "keys": "option+command+r",
-    "purpose": "hide main panel"
+    "action": "hover",
+    "selector": "desktop.neutral_spot",
+    "purpose": "park the pointer; the origin lines must leave the AX tree"
    }
   ],
   "clipboard": [
@@ -378,13 +376,23 @@
   },
   "flash-notes": {
    "title": "闪记面板",
-   "summary": "闪记视图下主面板 520x640 在屏",
+   "summary": "主面板 520x640 在屏；真鼠标依次停在左侧栏七颗类型图标上，悬停说明（类型名 + 这类记录从哪来 + 点击效果）要同时过三层：三段文字进了 AX 树、位置在图标右侧那一行、全屏截图里图标右侧确实画出了东西；鼠标挪开后消失",
    "area": [
     "Sources/QuiteNote/Records/",
     "Sources/QuiteNote/Search/",
     "Sources/QuiteNote/UI/FloatingPanel/"
    ],
-   "basic": true
+   "basic": true,
+   "shots": {
+    "sidebar-hover-rest": "鼠标停在空桌面上：没有任何悬停说明的主面板（也是像素比对的基准帧）",
+    "sidebar-hover-text": "鼠标停在「T」纯文本图标上：右侧浮出说明卡片",
+    "sidebar-hover-link": "停在链接图标上",
+    "sidebar-hover-image": "停在图片图标上（照片：复制过的图片）",
+    "sidebar-hover-screenshot": "停在相机图标上——它其实是「截图」，不是拍照",
+    "sidebar-hover-file": "停在文件图标上",
+    "sidebar-hover-folder": "停在文件夹图标上",
+    "sidebar-hover-note": "停在便签图标上"
+   }
   },
   "clipboard": {
    "title": "剪贴板面板",

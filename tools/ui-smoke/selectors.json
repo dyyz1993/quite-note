@@ -1,5 +1,5 @@
 {
- "suite_version": "1.5.0",
+ "suite_version": "1.6.0",
  "identifier_policy": "AXIdentifier first; AXRole+AXLabel second; window-relative coordinates last",
  "app": {
   "bundle_id": "com.quitenote.app.dev",
@@ -24,12 +24,15 @@
    "note": "settings opens as an overlay INSIDE this window; the frame never changes"
   },
   "clipboard_panel": "760x520",
-  "launcher_panel": "640 wide, content-adaptive height (300-800)"
+  "launcher_panel": "640 wide, content-adaptive height (150-800; two search results are only 220)"
  },
  "controls": {
   "flash_note.search_field": "flash_note.search_field",
   "flash_note.record_list": "flash_note.record_list",
   "flash_note.status_bar": "flash_note.status_bar",
+  "flash_note.sidebar_filter": "AXButton AXDescription 筛选<类型名> (取消筛选<类型名> while that filter is on), inside the left 64pt column of the main panel; top to bottom 纯文本/链接/照片/截图/文件/文件夹/便签. The bare type name is NOT used — 截图 and 文件 are also settings-tab buttons",
+  "flash_note.sidebar_hover_card": "while the real pointer rests on a filter button: AXStaticText AXValue <类型名>, <这类记录从哪来>, 点击只看这一类 (已筛选 · 再点取消 while on), each right of x=panel+64 on the button's row; the card is accessibilityHidden and absent from the tree otherwise",
+  "desktop.neutral_spot": "wallpaper at x=40, mid-height of the main display: a real click here closes the status menu / quick panels and backgrounds the Dev app without touching it",
   "menu.clipboard_history": "剪贴板历史",
   "menu.app_launcher": "应用启动器",
   "menu.preferences": "偏好设置",

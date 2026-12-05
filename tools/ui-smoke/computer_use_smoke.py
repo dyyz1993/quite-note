@@ -1047,9 +1047,290 @@ def smoke_flash_notes(run: Run, driver: AXDriver) -> str:
     # The floating panel is a non-titled NSPanel; its deterministic 520x640
     # frame is exposed on the GUI session at launch.
     windows = driver.windows()
-    if not any(480 <= w["frame"][2] <= 560 and 600 <= w["frame"][3] <= 680 for w in windows):
+    panel = find_panel_frame([w["frame"] for w in windows])
+    if panel is None:
         raise RuntimeError(f"main panel not exposed; windows={windows}")
-    return "main 520x640 panel exposed"
+    hover = _check_sidebar_hover_labels(run, driver, panel)
+    return f"main {int(panel[2])}x{int(panel[3])} panel exposed; {hover}"
+
+
+# ---------------------------------------------------------------------------
+# Sidebar hover labels (SidebarHoverLabel, 2026-12-05). The seven type icons
+# in the left column explain themselves while the pointer rests on them: a
+# self-drawn card to the right of the icon with the type name, where these
+# records come from, and what clicking does.
+# ---------------------------------------------------------------------------
+
+SIDEBAR_WIDTH_PT = 64
+# (evidence key, AXDescription of the button, type name, where the records come
+# from) top to bottom. Copy must match zh-Hans Localizable.strings. The button
+# label is 筛选<name> (取消筛选<name> while that filter is on) — deliberately not
+# the bare type name, which would collide with the 截图 / 文件 settings tabs.
+SIDEBAR_HOVER_LABELS = (
+    ("text", "筛选纯文本", "纯文本", "复制过的文字"),
+    ("link", "筛选链接", "链接", "复制过的网址"),
+    ("image", "筛选照片", "照片", "复制过的图片"),
+    ("screenshot", "筛选截图", "截图", "用截图工具截的图"),
+    ("file", "筛选文件", "文件", "复制或拖进来的文件"),
+    ("folder", "筛选文件夹", "文件夹", "拖进面板的文件夹"),
+    ("note", "筛选便签", "便签", "手动新建的便签"),
+)
+SIDEBAR_HOVER_UNFILTERED_HINT = "点击只看这一类"
+SIDEBAR_HOVER_ROW_SLACK_PT = 34       # label text may sit this far above/below the icon
+SIDEBAR_HOVER_SETTLE_SECONDS = 0.6    # hover spring (0.3s response) has settled
+SIDEBAR_HOVER_PARK_X = 40             # neutral wallpaper spot at the left edge (same as _dismiss_quick_panels)
+# Text + border of the painted card cover well over a thousand samples; a card
+# that is in the AX tree but hidden behind the content column leaves ~0.
+SIDEBAR_HOVER_MIN_CHANGED_SAMPLES = 200
+
+
+def sidebar_hover_label_problems(entries, panel, button_frame, texts):
+    """Why the hover card of this sidebar button does not count as shown (empty = shown).
+
+    Every expected text must be an AXStaticText in the tree (the card is
+    accessibilityHidden while not hovered, so presence == hover state) and it
+    must sit right of the sidebar column, on the button's row — a node parked
+    somewhere else is a layout bug, not a label.
+    """
+    left_edge = panel[0] + SIDEBAR_WIDTH_PT
+    row_top = button_frame[1] - SIDEBAR_HOVER_ROW_SLACK_PT
+    row_bottom = button_frame[1] + button_frame[3] + SIDEBAR_HOVER_ROW_SLACK_PT
+    problems = []
+    for text in texts:
+        candidates = [e for e in (entries or []) if e.get("role") == "AXStaticText"
+                      and text in (e.get("title"), e.get("value"))]
+        if not candidates:
+            problems.append(f"{text!r} 不在 AX 树里")
+            continue
+        placed = [e for e in candidates if e.get("frame")
+                  and e["frame"][0] >= left_edge
+                  and row_top <= e["frame"][1] + e["frame"][3] / 2 <= row_bottom]
+        if not placed:
+            problems.append(f"{text!r} 位置不对：frames={[e.get('frame') for e in candidates]}"
+                            f"（应在左侧栏右缘 x≥{left_edge:.0f} 之外、y {row_top:.0f}-{row_bottom:.0f} 之间）")
+    return problems
+
+
+def row_frame(point):
+    """Square frame around a hover point, for the label's row tolerance."""
+    x, y = point
+    return [x - 10.0, y - 10.0, 20.0, 20.0]
+
+
+def sidebar_filter_geometry(button_frame, panel):
+    """(hover point, inside the sidebar column) for a sidebar filter button.
+
+    The icon sits on the sidebar's horizontal centre; the button's AX frame may
+    also cover the hover card to its right (even unhovered), so its own centre
+    is not the icon and must not be the hover target.
+    """
+    bx, by, bw, bh = button_frame
+    center_y = by + bh / 2
+    inside = (panel[0] <= bx < panel[0] + SIDEBAR_WIDTH_PT
+              and panel[1] < center_y < panel[1] + panel[3])
+    return (panel[0] + SIDEBAR_WIDTH_PT / 2.0, center_y), inside
+
+
+def frame_is_full_display(path: Path, display_size) -> bool:
+    """Is this PNG the whole main display (screencapture -x)? An app-rendered
+    window frame has a completely different aspect ratio and no screen origin."""
+    from PIL import Image
+    with Image.open(path) as image:
+        width, height = image.size
+    display_width, display_height = display_size
+    return abs(width / height - display_width / display_height) < 0.02
+
+
+def changed_samples(before: Path, after: Path, rect, scale: float,
+                    threshold: int = 12, step: int = 2) -> int:
+    """Sampled pixels inside rect (points, screen coordinates) that differ
+    between two full-display shots.
+
+    Any channel differing by more than threshold counts: on this dark UI a card
+    is only ~15 levels lighter than the panel, which a luminance diff would
+    mostly throw away.
+    """
+    try:
+        from PIL import Image, ImageChops
+    except ImportError as exc:
+        raise BlockedError(f"Pillow unavailable for sidebar pixel checks: {exc}")
+    left = Image.open(before).convert("RGB")
+    right = Image.open(after).convert("RGB")
+    if left.size != right.size:
+        raise RuntimeError(f"frame size mismatch: {left.size} vs {right.size}")
+    red, green, blue = ImageChops.difference(left, right).split()
+    strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    x0, y0, x1, y1 = (int(round(value * scale)) for value in rect)
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(strongest.width, x1), min(strongest.height, y1)
+    changed = strongest.load()
+    return sum(1 for y in range(y0, y1, step) for x in range(x0, x1, step)
+               if changed[x, y] > threshold)
+
+
+def crop_to_panel(path: Path, panel, scale: float, display_size, margin_pt: int = 24) -> bool:
+    """Crop a full-display shot in place to the main panel's neighbourhood: an
+    order of magnitude smaller in the artifact, and the hover card's text stays
+    legible in the evidence gallery. Leaves other frame kinds untouched."""
+    if not frame_is_full_display(path, display_size):
+        return False
+    from PIL import Image
+    with Image.open(path) as image:
+        image.load()
+        crop = image.convert("RGB").crop((
+            max(0, int((panel[0] - margin_pt) * scale)),
+            max(0, int((panel[1] - margin_pt) * scale)),
+            min(image.width, int((panel[0] + panel[2] + margin_pt) * scale)),
+            min(image.height, int((panel[1] + panel[3] + margin_pt) * scale)),
+        ))
+    crop.save(path)
+    return True
+
+
+def _cursor_position():
+    """Real pointer position in screen points, or None when Quartz cannot tell."""
+    try:
+        from Quartz import CGEventCreate, CGEventGetLocation
+        location = CGEventGetLocation(CGEventCreate(None))
+        return float(location.x), float(location.y)
+    except Exception:
+        return None
+
+
+def _move_cursor(lx: float, ly: float) -> None:
+    """Move the real pointer to (lx, ly) in points without clicking, then read
+    it back from the window server: every hover assertion depends on it
+    actually resting there. cliclick (a plain warp) is the fallback."""
+    k = _cua_px_per_pt()
+    out = _cua_call("move_cursor", json.dumps({
+        "scope": "desktop", "delivery_mode": "foreground",
+        "x": round(lx * k), "y": round(ly * k)}))
+    time.sleep(0.2)
+    position = _cursor_position()
+    if "error" in out or "pending" in out or position is None \
+            or abs(position[0] - lx) > 3 or abs(position[1] - ly) > 3:
+        subprocess.run(["/usr/local/bin/cliclick", f"m:{round(lx)},{round(ly)}"], check=False, timeout=10,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.2)
+        position = _cursor_position()
+    if position is not None and (abs(position[0] - lx) > 3 or abs(position[1] - ly) > 3):
+        raise RuntimeError(f"pointer did not reach ({lx:.0f},{ly:.0f}); read back {position}; cua said: {out.strip()[:160]}")
+
+
+def _status_menu_open(driver: AXDriver) -> bool:
+    children = driver.attribute("AXChildren") or []
+    if not children:
+        return False
+    items = driver.attribute("AXChildren", children[-1]) or []
+    if not items:
+        return False
+    return bool(driver.attribute("AXChildren", items[0]) or [])
+
+
+def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
+    """Rest the real pointer on each of the seven sidebar type icons in turn.
+
+    Three layers, because any one alone can pass while nothing is visible:
+    1. AX — name, origin line and click hint are in the tree (the card is
+       accessibilityHidden while unhovered, so presence is the hover state);
+    2. position — all three sit right of the sidebar column on that button's row;
+    3. pixels — in the full-display shot the strip right of the icon differs
+       from the parked-pointer baseline: a node that is hidden behind the
+       content column or clipped away is still in the AX tree.
+    Finally park the pointer again and require the texts to leave the tree.
+    """
+    assert driver_global is not None
+    caffeinate()
+    width, height = _main_display_size()
+    # While the status menu is open its tracking loop swallows hover events,
+    # and launch often leaves it open. Clicking the neutral desktop spot closes
+    # it — and leaves the Dev app in the background, which is exactly how the
+    # panel is used for real (hovered while another app is frontmost).
+    _click_overlay(SIDEBAR_HOVER_PARK_X, height / 2.0)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and _status_menu_open(driver):
+        time.sleep(0.2)
+    if _status_menu_open(driver):
+        raise RuntimeError("status menu stays open after the desktop click; hover events would be swallowed")
+
+    entries = collect_window_entries(driver)
+    buttons = []
+    for key, button_desc, name, description in SIDEBAR_HOVER_LABELS:
+        button = (find_entry(entries, role="AXButton", desc=button_desc)
+                  or find_entry(entries, role="AXButton", title=button_desc))
+        if button is None or not button.get("frame"):
+            raise RuntimeError(f"sidebar filter button {button_desc!r} not in AX tree; "
+                               f"tree={summarize_entries(entries, 60)}")
+        point, inside = sidebar_filter_geometry(button["frame"], panel)
+        if not inside:
+            raise RuntimeError(f"sidebar filter button {button_desc!r} is not inside the left column: "
+                               f"frame={button['frame']} panel={panel}")
+        buttons.append((key, button_desc, name, description, point))
+
+    _move_cursor(SIDEBAR_HOVER_PARK_X, height / 2.0)
+    time.sleep(SIDEBAR_HOVER_SETTLE_SECONDS)
+    rest_rel = run.capture("flash-notes-sidebar-hover-rest")
+    rest_path = run.run_dir / rest_rel if rest_rel else None
+    rest_is_display = bool(rest_rel) and frame_is_full_display(rest_path, (width, height))
+    scale = 0.0
+    if rest_is_display:
+        from PIL import Image
+        with Image.open(rest_path) as image:
+            scale = image.width / width
+
+    measured = []
+    shots = [Path(rest_rel).name] if rest_rel else []
+    for key, button_desc, name, description, point in buttons:
+        _move_cursor(*point)
+        texts = (name, description, SIDEBAR_HOVER_UNFILTERED_HINT)
+        problems = ["not polled yet"]
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            current = collect_window_entries(driver)
+            problems = sidebar_hover_label_problems(current, panel, row_frame(point), texts)
+            if not problems:
+                break
+            time.sleep(0.15)
+        if problems:
+            raise RuntimeError(f"hovering {button_desc!r}: {'; '.join(problems)}; "
+                               f"tree={summarize_entries(current, 60)}")
+        time.sleep(SIDEBAR_HOVER_SETTLE_SECONDS)
+        shot_rel = run.capture(f"flash-notes-sidebar-hover-{key}")
+        if not shot_rel:
+            raise RuntimeError(f"hover shot for {button_desc!r} was not captured")
+        shot_path = run.run_dir / shot_rel
+        shots.append(Path(shot_rel).name)
+        if rest_is_display and frame_is_full_display(shot_path, (width, height)):
+            strip = (panel[0] + SIDEBAR_WIDTH_PT + 2, point[1] - SIDEBAR_HOVER_ROW_SLACK_PT,
+                     panel[0] + panel[2], point[1] + SIDEBAR_HOVER_ROW_SLACK_PT)
+            samples = changed_samples(rest_path, shot_path, strip, scale)
+            if samples < SIDEBAR_HOVER_MIN_CHANGED_SAMPLES:
+                raise RuntimeError(f"hovering {button_desc!r}: AX has the card but the strip right of the icon "
+                                   f"changed only {samples} samples (< {SIDEBAR_HOVER_MIN_CHANGED_SAMPLES}); "
+                                   f"shot={shot_rel}")
+            measured.append(f"{key}={samples}")
+            crop_to_panel(shot_path, panel, scale, display_size=(width, height))
+    if rest_is_display:
+        crop_to_panel(rest_path, panel, scale, display_size=(width, height))
+
+    _move_cursor(SIDEBAR_HOVER_PARK_X, height / 2.0)
+    # The origin lines only exist on the cards, so they cannot be confused with
+    # a type label somewhere else in the panel.
+    deadline = time.monotonic() + 3
+    lingering = []
+    while time.monotonic() < deadline:
+        current = collect_window_entries(driver)
+        lingering = [description for _, _, _, description, _ in buttons
+                     if find_entry(current, role="AXStaticText", value_equals=description)]
+        if not lingering:
+            break
+        time.sleep(0.15)
+    else:
+        raise RuntimeError(f"hover cards still in the AX tree after parking the pointer: {lingering}")
+
+    detail = (f"sidebar hover cards shown for {len(buttons)}/{len(SIDEBAR_HOVER_LABELS)} types "
+              f"(AX + position + pixels: {' '.join(measured) if measured else 'pixel check skipped: frames are not full-display shots'})")
+    return detail + f"; hover-shots={','.join(shots)}"
 
 
 def smoke_devcore(run: Run, driver: AXDriver) -> str:

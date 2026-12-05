@@ -125,6 +125,21 @@ class ForeignWindowsTests(unittest.TestCase):
         self.assertEqual(idle.foreign_windows(owners_allowed=idle.ALLOWED_OWNERS | {"UserNotificationCenter"},
                                               enumerate_windows=lambda: windows), {"UserNotificationCenter": 1})
 
+    def test_notification_banner_canvas_counts_as_busy(self):
+        # red on the real frames of 2026-12-05: a persistent "后台项目已添加" alert sat in the
+        # test Mac's top-right corner and the layer-0 filter never saw its canvas (layer 23);
+        # the owner name follows the system language (通知中心 on the Chinese system)
+        for name in ("通知中心", "NotificationCenter"):
+            canvas = window(name, width=1440, height=900, layer=23)
+            self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: [canvas]), {f"{name}的通知横幅": 1})
+            # it is a banner even though the bare owner name is on the allowed list
+            self.assertEqual(idle.foreign_windows(owners_allowed=idle.ALLOWED_OWNERS | {name},
+                                                  enumerate_windows=lambda: [canvas]), {f"{name}的通知横幅": 1})
+        free, reasons = idle.decide(idle=300, front="访达", foreign=idle.foreign_windows(
+            enumerate_windows=lambda: [window("通知中心", 1440, 900, layer=23)]), is_desktop=True)
+        self.assertFalse(free)
+        self.assertIn("通知中心的通知横幅", reasons[0])
+
     def test_empty_screen_has_nothing_foreign(self):
         self.assertEqual(idle.foreign_windows(enumerate_windows=lambda: []), {})
 

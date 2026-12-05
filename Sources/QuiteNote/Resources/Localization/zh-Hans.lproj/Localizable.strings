@@ -24,6 +24,18 @@
 "filter.file" = "文件";
 "filter.folder" = "文件夹";
 "filter.sticky" = "便签";
+// 左侧类型图标悬停说明（名称下面的一行小字：这类记录从哪来）
+"filter.text.hint" = "复制过的文字";
+"filter.link.hint" = "复制过的网址";
+"filter.image.hint" = "复制过的图片";
+"filter.screenshot.hint" = "用截图工具截的图";
+"filter.file.hint" = "复制或拖进来的文件";
+"filter.folder.hint" = "拖进面板的文件夹";
+"filter.sticky.hint" = "手动新建的便签";
+"recordType.video.hint" = "录屏";
+// 悬停说明右侧的状态提示
+"sidebar.hover.filter" = "点击只看这一类";
+"sidebar.hover.filtered" = "已筛选 · 再点取消";
 "recordType.video" = "视频";
 "panel.empty" = "没有找到匹配的记录。";
 "panel.recordCount" = "记录条数: %ld 条 (已过滤: %ld)";
