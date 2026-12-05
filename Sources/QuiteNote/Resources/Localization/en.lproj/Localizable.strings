@@ -111,6 +111,7 @@
 "quickentry.entries.title" = "Entry Points";
 "quickentry.entry.state.on" = "Available";
 "quickentry.entry.state.soon" = "Coming soon";
+"quickentry.entry.state.needsSetup" = "Not set up yet";
 "quickentry.entry.url.title" = "URL scheme";
 "quickentry.entry.url.detail" = "Other apps, scripts and Shortcuts (Open URL) can use quitenote:// to save text and links, or to start a screenshot, search and show the main panel. Add-only: nothing can be deleted or exported.";
 "quickentry.entry.shortcuts.title" = "Shortcuts";

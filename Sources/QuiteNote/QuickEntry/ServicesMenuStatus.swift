@@ -56,6 +56,20 @@ enum ServicesMenuStatus {
         read(bundleID: bundleID)
     }
 
+    /// 入口清单里这一项旁边的小标签：勾上了是「可用」；没勾或只勾一处是「待勾选」；读不到偏好时按「可用」
+    /// （不谎称用户没勾；卡片里本来就不显示读不到的状态）。
+    enum Badge: Equatable {
+        case available
+        case needsSetup
+    }
+
+    static func badge(for state: State) -> Badge {
+        switch state {
+        case .enabled, .unknown: return .available
+        case .disabled, .partial: return .needsSetup
+        }
+    }
+
     /// 打开系统设置的「键盘」面板。打不开（系统不认这个地址）就退到只把系统设置打开。
     @discardableResult
     static func openSettings() -> Bool {
