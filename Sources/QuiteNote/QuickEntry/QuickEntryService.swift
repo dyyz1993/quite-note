@@ -1,6 +1,6 @@
 import Foundation
 
-/// 执行快捷入口命令（URL scheme 现在是实的；快捷指令 / 服务菜单以后接同一个口）。
+/// 执行快捷入口命令。各入口（URL scheme / 快捷指令）只是插头不同，后面都是这里。
 ///
 /// 输入是纯值类型 `QuickEntryCommand`（解析在那边），这里只负责「照着命令去调现有能力」：
 /// 存记录走 `RecordStore.addRecord`（hash 去重是现成的），截图 / 面板走现有的入口。
@@ -55,57 +55,86 @@ final class QuickEntryService {
     // MARK: - 收件
 
     @discardableResult
-    func handle(_ url: URL) -> Outcome {
+    func handle(_ url: URL, source: QuickEntryCommand.Source = .urlScheme) -> Outcome {
         let command: QuickEntryCommand
         switch QuickEntryCommand.parse(url) {
         case .success(let parsed): command = parsed
         case .failure(let error):
             // 解析失败不回跳：非法输入不该帮调用方去打开任何地址
-            environment.log("warning", "URL 解析失败 \(error)：\(redact(url))")
+            environment.log("warning", "\(source.logName) 解析失败 \(error)：\(redact(url))")
             return .failed(error)
         }
 
+        return perform(command, source: source)
+    }
+
+    /// 快捷指令「存入闪记」的参数 → 命令 → 执行（映射是纯函数，在 `QuickEntryCommand`）
+    @discardableResult
+    func handleShortcutsSave(text: String, title: String?, url: String?) -> Outcome {
+        perform(QuickEntryCommand.shortcutsSave(text: text, title: title, url: url), source: .shortcuts)
+    }
+
+    /// 快捷指令「搜索闪记」
+    @discardableResult
+    func handleShortcutsSearch(query: String) -> Outcome {
+        perform(QuickEntryCommand.shortcutsSearch(query: query), source: .shortcuts)
+    }
+
+    /// 解析结果 → 执行（解析失败只记日志；要给用户看到错误的是 `perform` 之前的事，由入口自己判断）
+    @discardableResult
+    func perform(_ result: Result<QuickEntryCommand, QuickEntryError>, source: QuickEntryCommand.Source) -> Outcome {
+        switch result {
+        case .success(let command): return perform(command, source: source)
+        case .failure(let error):
+            environment.log("warning", "\(source.logName) 入参不合法 \(error)")
+            return .failed(error)
+        }
+    }
+
+    /// 执行一条命令：各入口的公共路段
+    @discardableResult
+    func perform(_ command: QuickEntryCommand, source: QuickEntryCommand.Source) -> Outcome {
         switch command {
         case .save(let save):
-            return performSave(save)
+            return performSave(save, source: source)
         case .screenshot(let callback):
             environment.startScreenshot()
-            environment.log("info", "URL scheme 触发截图")
+            environment.log("info", "\(source.logName) 触发截图")
             finish(callback)
             return .screenshot
         case .search(let query, let callback):
             environment.search(query)
-            environment.log("info", "URL scheme 搜索「\(query)」")
+            environment.log("info", "\(source.logName) 搜索「\(query)」")
             finish(callback)
             return .searched(query)
         case .show(let callback):
             environment.showPanel()
-            environment.log("info", "URL scheme 显示主面板")
+            environment.log("info", "\(source.logName) 显示主面板")
             finish(callback)
             return .shown
         case .history(let callback):
             environment.showHistory()
-            environment.log("info", "URL scheme 打开剪贴板历史")
+            environment.log("info", "\(source.logName) 打开剪贴板历史")
             finish(callback)
             return .history
         }
     }
 
-    private func performSave(_ save: QuickEntryCommand.Save) -> Outcome {
+    private func performSave(_ save: QuickEntryCommand.Save, source: QuickEntryCommand.Source) -> Outcome {
         guard environment.writesEnabled() else {
-            environment.log("warning", "URL scheme 写入被拒：设置里的「允许其它 App 通过 URL scheme 写入」关着")
+            environment.log("warning", "\(source.logName) 写入被拒：设置里的「允许其它 App 通过 URL scheme 写入」关着")
             environment.hint(L("quickentry.refused.hint", fallback: "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启"))
             // 被用户拒绝 → 回 x-cancel，调用方（快捷指令）能回到原处
             if let cancel = save.callback.cancel { environment.openURL(cancel) }
             return .refusedWritesDisabled
         }
 
-        let input = Self.recordInput(for: save)
+        let input = Self.recordInput(for: save, source: source)
         let saved = environment.addRecord(input.content, input.hash, input.sourceApp, input.sourceUrl, input.type)
         if !saved {
-            environment.log("error", "URL scheme 写入失败：记录没能保存")
+            environment.log("error", "\(source.logName) 写入失败：记录没能保存")
         } else {
-            environment.log("info", "URL scheme 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
+            environment.log("info", "\(source.logName) 写入记录（\(input.type.rawValue)，\(input.content.count) 字符\(save.wasTruncated ? "，已截断" : "")）")
         }
         // 调用方多半在别的 App 里：把主面板亮出来，让用户看得见刚存的那条
         environment.showPanel()
@@ -141,15 +170,16 @@ final class QuickEntryService {
     /// - 只给 `url`（或 `text` 是空白）：内容就是链接本身，存成链接类型；
     /// - 给了 `text`：标题（有则）+ 正文；正文本身是纯链接（无空白、带 scheme）也存成链接类型；
     /// - `url` 同时是这条记录的来源链接；
-    /// - 来源 App 一栏写 `QuickEntryCommand.sourceMarker`；hash 与剪贴板采集同口径（`ClipboardService.sha1`），
+    /// - 来源 App 一栏写这个入口的来源标记（`QuickEntryCommand.Source.marker`）；hash 与剪贴板采集同口径（`ClipboardService.sha1`），
     ///   所以同一内容从剪贴板和 URL 各进来一次，只会有一条记录。
-    static func recordInput(for save: QuickEntryCommand.Save) -> RecordInput {
+    static func recordInput(for save: QuickEntryCommand.Save, source: QuickEntryCommand.Source = .urlScheme) -> RecordInput {
+        let marker = source.marker
         let title = save.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = save.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         if text.isEmpty, let link = save.url {
             return RecordInput(content: link, hash: ClipboardService.sha1(link),
-                               sourceApp: QuickEntryCommand.sourceMarker, sourceUrl: link, type: .url)
+                               sourceApp: marker, sourceUrl: link, type: .url)
         }
 
         var parts: [String] = []
@@ -159,7 +189,7 @@ final class QuickEntryService {
         let isLink = isPureLink(text)
         return RecordInput(content: content,
                            hash: ClipboardService.sha1(content),
-                           sourceApp: QuickEntryCommand.sourceMarker,
+                           sourceApp: marker,
                            sourceUrl: isLink ? text : save.url,
                            type: isLink ? .url : .text)
     }

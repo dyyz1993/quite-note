@@ -4,6 +4,7 @@
     python3 -m unittest discover -s tools -p 'test_validate_bundle_info_plist.py' -v
 """
 import importlib.util
+import json
 import plistlib
 import subprocess
 import sys
@@ -31,6 +32,18 @@ def good_info(bundle_id="com.quitenote.app"):
     }
 
 
+def good_actions(overrides=None):
+    """extract.actionsdata 的最小好样本：动作和默认短语都非空。"""
+    # 形状照实物：actions 是「动作名 → 定义」的对象，autoShortcuts 是数组
+    data = {
+        "actions": {name: {"identifier": name, "title": "t"} for name in v.REQUIRED_ACTIONS},
+        "autoShortcuts": [{"actionIdentifier": name, "phraseTemplates": [{"key": "存到 ${applicationName}"}]}
+                          for name in v.REQUIRED_ACTIONS],
+    }
+    data.update(overrides or {})
+    return data
+
+
 class BundleInfoTest(unittest.TestCase):
 
     def setUp(self):
@@ -48,6 +61,23 @@ class BundleInfoTest(unittest.TestCase):
                 plistlib.dump(info, f)
         if sparkle:
             (app / v.SPARKLE_FRAMEWORK).mkdir(parents=True, exist_ok=True)
+        # 默认带一份好的 App Intents 元数据；坏样本用 write_actions / drop_actions 改
+        (app / v.APP_INTENTS_DIR).mkdir(parents=True, exist_ok=True)
+        (app / v.APP_INTENTS_ACTIONS).write_text(json.dumps(good_actions()), encoding="utf-8")
+        return app
+
+    @staticmethod
+    def write_actions(app, data):
+        """data 可以是 dict（写成 JSON）、str / bytes（原样写）。"""
+        (app / v.APP_INTENTS_DIR).mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data) if isinstance(data, dict) else data
+        (app / v.APP_INTENTS_ACTIONS).write_bytes(payload.encode("utf-8") if isinstance(payload, str) else payload)
+        return app
+
+    @staticmethod
+    def drop_actions(app):
+        import shutil
+        shutil.rmtree(app / v.APP_INTENTS_DIR)
         return app
 
     # ---------- 好样本 ----------
@@ -115,9 +145,62 @@ class BundleInfoTest(unittest.TestCase):
         self.assertIn("Sparkle", errors[0])
 
     def test_all_errors_are_reported_together(self):
+        # 两版共有 + 按版本 + 包内元数据各报一条：bundle id、LSUIElement、URL scheme、元数据
         info = {"CFBundleIdentifier": "x", "LSUIElement": False}
-        errors = v.validate(self.make_app(info, sparkle=False), "direct")
-        self.assertEqual(len(errors), 4, errors)
+        app = self.make_app(info, sparkle=False)
+        self.drop_actions(app)
+        errors = v.validate(app, "direct")
+        self.assertEqual(len(errors), 5, errors)
+
+    # ---------- 快捷指令元数据（已知坏样本） ----------
+    def test_missing_app_intents_metadata_fails_for_both_editions(self):
+        for edition, sparkle in (("direct", True), ("app-store", False)):
+            with self.subTest(edition=edition):
+                app = self.drop_actions(self.make_app(good_info(), sparkle=sparkle, name=f"no-meta-{edition}.app"))
+                errors = v.validate(app, edition)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("extract.actionsdata", errors[0])
+
+    def test_empty_actions_or_auto_shortcuts_fails(self):
+        # 空壳元数据：文件在，但动作 / 默认短语是空的——快捷指令里照样查不到
+        for index, data in enumerate((good_actions({"actions": []}), good_actions({"actions": None}),
+                                      good_actions({"actions": []}),
+                                      good_actions({"actions": {"SaveToQuiteNote": {}}}),        # 少了两个动作
+                                      good_actions({"actions": ["SaveToQuiteNote"]}),             # 形状不对（数组）
+                                      good_actions({"autoShortcuts": [{"actionIdentifier": "SaveToQuiteNote"}]}),
+                                      good_actions({"autoShortcuts": []}), good_actions({"autoShortcuts": "x"}), {})):
+            with self.subTest(data=data):
+                app = self.write_actions(self.make_app(good_info(), name=f"m{index}.app"), data)
+                errors = v.validate(app, "direct")
+                self.assertGreaterEqual(len(errors), 1, errors)
+                self.assertTrue(all("extract.actionsdata" in e for e in errors), errors)
+                self.assertTrue(any("actions" in e or "autoShortcuts" in e for e in errors))
+
+    def test_unreadable_actions_data_fails_without_traceback(self):
+        for index, payload in enumerate((b"not json", b"{", b"[1, 2]", b"", b"\xff\xfe")):
+            with self.subTest(payload=payload):
+                app = self.make_app(good_info(), name=f"j{index}.app")
+                (app / v.APP_INTENTS_ACTIONS).write_bytes(payload)
+                r = subprocess.run([sys.executable, str(Path(v.__file__)), str(app), "--edition", "direct"],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("extract.actionsdata", r.stdout)
+
+    def test_three_actions_and_shortcuts_are_required(self):
+        # 三个动作各有短语：少一个动作 / 少一条短语都要红（动作被删、@AppShortcutsBuilder 少包一条都会这样）
+        names = set(v.REQUIRED_ACTIONS)
+        self.assertEqual(names, {"SaveToQuiteNote", "SearchQuiteNote", "StartQuiteNoteScreenshot"})
+        app = self.write_actions(self.make_app(good_info(), sparkle=False), good_actions())
+        self.assertEqual(v.validate(app, "app-store"), [])
+        for index, shortcut in enumerate(v.REQUIRED_ACTIONS):
+            with self.subTest(missing=shortcut):
+                data = good_actions()
+                data["autoShortcuts"] = [s for s in data["autoShortcuts"] if s.get("actionIdentifier") != shortcut]
+                app = self.write_actions(self.make_app(good_info(), name=f"sc{index}.app"), data)
+                errors = v.validate(app, "direct")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("autoShortcuts", errors[0])
 
     def test_missing_or_unreadable_plist_fails(self):
         self.assertTrue(v.validate(self.make_app(None), "direct"))

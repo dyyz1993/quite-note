@@ -114,7 +114,7 @@
 "quickentry.entry.url.title" = "URL scheme";
 "quickentry.entry.url.detail" = "Other apps, scripts and Shortcuts (Open URL) can use quitenote:// to save text and links, or to start a screenshot, search and show the main panel. Add-only: nothing can be deleted or exported.";
 "quickentry.entry.shortcuts.title" = "Shortcuts";
-"quickentry.entry.shortcuts.detail" = "Quite Note actions listed directly in the Shortcuts app. For now, use the Open URL action with the addresses below.";
+"quickentry.entry.shortcuts.detail" = "The Shortcuts app lists three Quite Note actions — Save Note, Search Notes and Start Screenshot. Drag one into a shortcut to use it.";
 "quickentry.entry.services.title" = "Services menu";
 "quickentry.entry.services.detail" = "Select text in any app, right-click, Services, then Save to Quite Note.";
 "quickentry.examples.title" = "Addresses to Copy";
@@ -133,3 +133,10 @@
 "quickentry.footer.write.off" = "External writes: blocked";
 "quickentry.refused.hint" = "Ignored a write from another app. Re-enable it under Settings → Quick Entry";
 "quickentry.truncated.hint" = "Over the %ld-character limit, only the first %ld characters were saved";
+"quickentry.intent.saved" = "Saved to Quite Note";
+"quickentry.intent.searched" = "Searching Quite Note for “%@”";
+"quickentry.intent.screenshot" = "Screenshot started — choose an area";
+"quickentry.intent.notready" = "Quite Note is still starting. Try again in a moment.";
+"quickentry.intent.error.empty" = "Nothing to save: provide text or a link";
+"quickentry.intent.error.noquery" = "Provide a search keyword";
+"quickentry.intent.error.url" = "The link must be an http(s) address";

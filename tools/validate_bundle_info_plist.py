@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """双版本护栏 #4：两种构建共有的入口声明不能被构建模式吃掉。
 
-对打好的 .app 读 `Contents/Info.plist`，断言两版都必须有的键，以及按版本（--edition）的附加断言。
+对打好的 .app 读 `Contents/Info.plist`，断言两版都必须有的键，以及按版本（--edition）的附加断言；
+再看包里的「快捷指令」元数据（`Contents/Resources/Metadata.appintents/`，2026-12-05 第二批起）。
 接在 build-app.sh 的打包末尾：失败即构建失败，产不出「没登记 URL scheme 的坏包」。
 
     python3 tools/validate_bundle_info_plist.py <xxx.app> --edition direct|app-store
@@ -11,6 +12,9 @@
   两版都必须：
     - CFBundleURLTypes 里有一个条目的 CFBundleURLSchemes 含 `quitenote`（快捷入口，两版共有）
     - LSUIElement 为真（菜单栏应用）
+    - Contents/Resources/Metadata.appintents/extract.actionsdata 在、是合法 JSON，且 actions 与 autoShortcuts
+      都非空——SwiftPM 不会自动产出它，build-app.sh 靠 tools/build_app_intents_metadata.sh 生成；
+      「空壳元数据」是已知坏样本：文件在但动作列表是空的，快捷指令里照样查不到
     - CFBundleIdentifier == com.quitenote.app（两版同一个 bundle ID；--allow-bundle-id 放行开发变体）
   direct（官网版）：Contents/Frameworks/Sparkle.framework 必须在（build-app.sh 找不到 Sparkle 本身就硬失败）
   app-store（商店版）：Contents/Frameworks/Sparkle.framework 必须不在（build-app.sh --app-store 会删）
@@ -20,12 +24,17 @@
 自测：tools/test_validate_bundle_info_plist.py（合成 plist + 已知坏样本）。
 """
 import argparse
+import json
 import plistlib
 import xml.parsers.expat
 import sys
 from pathlib import Path
 
 URL_SCHEME = "quitenote"
+APP_INTENTS_DIR = "Contents/Resources/Metadata.appintents"
+APP_INTENTS_ACTIONS = APP_INTENTS_DIR + "/extract.actionsdata"
+# 必须在元数据里的动作（Sources/QuiteNote/QuickEntry/Intents/QuickEntryIntents.swift）
+REQUIRED_ACTIONS = ("SaveToQuiteNote", "SearchQuiteNote", "StartQuiteNoteScreenshot")
 PRODUCTION_BUNDLE_ID = "com.quitenote.app"
 SPARKLE_FRAMEWORK = "Contents/Frameworks/Sparkle.framework"
 
@@ -44,6 +53,40 @@ def has_url_scheme(info, scheme=URL_SCHEME):
         if any(isinstance(s, str) and s.lower() == scheme.lower() for s in schemes):
             return True
     return False
+
+
+def app_intents_errors(app: Path):
+    """「快捷指令」动作的元数据：目录在、文件在、能解析、动作和默认短语都非空。"""
+    path = app / APP_INTENTS_ACTIONS
+    if not path.is_file():
+        return [f"缺少 {APP_INTENTS_ACTIONS}——「快捷指令」查不到 Quite Note 的动作"
+                "（build-app.sh 的 tools/build_app_intents_metadata.sh 那一步没跑或被拿掉了）"]
+    try:
+        data = json.loads(path.read_bytes())
+    except (ValueError, UnicodeDecodeError) as e:
+        return [f"{APP_INTENTS_ACTIONS} 不是合法 JSON：{type(e).__name__}: {e}"]
+    if not isinstance(data, dict):
+        return [f"{APP_INTENTS_ACTIONS} 顶层不是 JSON 对象（实际 {type(data).__name__}）"]
+    # 实物（2026-12-05 用 Xcode 27.2 的 appintentsmetadataprocessor 产出核对）：actions 是「动作名 → 定义」
+    # 的对象，autoShortcuts 是数组
+    errors = []
+    actions = data.get("actions")
+    if not isinstance(actions, dict) or not actions:
+        errors.append(f"{APP_INTENTS_ACTIONS} 的 actions 是空的——空壳元数据，快捷指令里查不到动作")
+    for name in REQUIRED_ACTIONS:
+        if not (isinstance(actions, dict) and name in actions):
+            errors.append(f"{APP_INTENTS_ACTIONS} 的 actions 里没有 {name}")
+    shortcuts = data.get("autoShortcuts")
+    if not isinstance(shortcuts, list) or not shortcuts:
+        errors.append(f"{APP_INTENTS_ACTIONS} 的 autoShortcuts 是空的——AppShortcutsProvider 的短语没被抽出来"
+                      "（@AppShortcutsBuilder 不能省）")
+        return errors
+    with_phrases = {s.get("actionIdentifier") for s in shortcuts if isinstance(s, dict)}
+    for name in REQUIRED_ACTIONS:
+        if name not in with_phrases:
+            errors.append(f"{APP_INTENTS_ACTIONS} 的 autoShortcuts 里没有 {name} 的默认短语"
+                          "（AppShortcutsProvider 里少写了一条 AppShortcut）")
+    return errors
 
 
 def common_errors(info, allowed_bundle_id=None):
@@ -96,6 +139,7 @@ def validate(app: Path, edition, allowed_bundle_id=None):
     if not isinstance(info, dict):
         return [f"{plist} 顶层不是字典"]
     errors += common_errors(info, allowed_bundle_id)
+    errors += app_intents_errors(app)
     errors += EDITION_RULES[edition](app, info)
     return errors
 

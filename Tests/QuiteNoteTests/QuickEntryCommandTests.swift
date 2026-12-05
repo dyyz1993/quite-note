@@ -373,12 +373,12 @@ final class QuickEntryServiceTests: XCTestCase {
         XCTAssertTrue(spy.records.isEmpty)
         XCTAssertTrue(spy.opened.isEmpty, "非法输入不帮调用方打开任何地址")
         XCTAssertEqual(spy.panelShows, 0)
-        XCTAssertTrue(spy.logs.contains { $0.hasPrefix("warning:") && $0.contains("URL 解析失败") })
+        XCTAssertTrue(spy.logs.contains { $0.hasPrefix("warning:") && $0.contains("URL scheme 解析失败") })
     }
 
     func testParseFailureLogDoesNotLeakTheTextParameter() {
         _ = handle("quitenote://export?text=SECRET-BODY")
-        let failureLog = spy.logs.first { $0.contains("URL 解析失败") } ?? ""
+        let failureLog = spy.logs.first { $0.contains("URL scheme 解析失败") } ?? ""
         XCTAssertFalse(failureLog.contains("SECRET-BODY"), "日志不带正文：\(failureLog)")
     }
 

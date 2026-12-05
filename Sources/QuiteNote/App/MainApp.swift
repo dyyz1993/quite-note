@@ -271,6 +271,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
         
+        // 快捷指令动作 → 同一个收件口（URL scheme 用的也是它）
+        QuickEntryRelay.install { [weak self] result, source in
+            self?.quickEntry.perform(result, source: source) ?? .failed(.malformedURL)
+        }
+
         print("[DEBUG] 应用启动完成")
     }
 

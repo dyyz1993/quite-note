@@ -502,6 +502,19 @@ cat > "$CONTENTS/Info.plist" << EOF
 </plist>
 EOF
 
+# 「快捷指令」动作的元数据（2026-12-05 第二批）：SwiftPM 不会自动产出 App Intents 元数据，包里没有
+# Contents/Resources/Metadata.appintents 的话「快捷指令」里查不到 Quite Note 的动作。两种构建都带。
+# 必须在 codesign 之前放进包（签名之后再拷进去会让签名失效）。缺失 / 动作列表为空在这里就终止，
+# 产物校验 tools/validate_bundle_info_plist.py 是第二道卡点。
+# App Store 构建在上面改过主二进制（Sparkle weak-link），所以放在那之后跑。
+# 架构清单以打出来的二进制为准（lipo -archs：单架构一个，通用包两个）
+INTENTS_ARCHS="$(lipo -archs "$MACOS_DIR/$EXECUTABLE_NAME")"
+echo "生成 App Intents 元数据（快捷指令动作）..."
+if ! bash "$SCRIPT_DIR/tools/build_app_intents_metadata.sh" "$SCRIPT_DIR" "$CONTENTS" $INTENTS_ARCHS; then
+    echo "错误：App Intents 元数据生成失败，终止构建（「快捷指令」里会查不到 Quite Note 的动作）。"
+    exit 1
+fi
+
 # 设置权限
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 
