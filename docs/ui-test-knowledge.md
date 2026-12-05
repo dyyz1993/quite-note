@@ -35,7 +35,7 @@
 报告位于 `tools/ui-smoke/runs/<run-id>/`。核心文件：
 
 - `manifest.json`：版本、Tag、Commit、diff SHA、App 版本、系统与显示器绑定。
-- `report.md` / `report.json`：人读和机器读结果。
+- `report.md` / `report.json`：人读和机器读结果。**每个用例跑完都会重写**：计划用例数没跑满之前抬头是 `IN PROGRESS`（已跑 N / 计划 M），不是结论——在测试机上直接读 runner 工作目录时别把中间快照当结果（2026-12-06 一份 9 / 11 的快照被当成过结论）。
 - `timeline.jsonl`：套件执行时间线。
 - `screenshots/`：关键证据和失败现场。
 - `recordings/frames/` + `recordings/frames.json`：按测试步骤保存的时间线截图；优先保存 Dev App 自身前台窗口的真实渲染图。它们不代表整屏、系统弹窗或两张截图之间的交互；缺失时验收失败。
@@ -61,7 +61,7 @@
    - 专用测试机生成 `report.json / report.md / timeline.jsonl / screenshots/ / recordings/`。
    - GitHub 把这些文件作为当前 Commit 的 artifact 保留 30 天。
 5. **复查**
-   - 先看 `report.md` 的 PASS/FAIL/BLOCKED。
+   - 先看 `report.md` 的 PASS/FAIL/BLOCKED；抬头还是 `IN PROGRESS` 说明没跑完，等 job 结束再读。
    - 有问题时按 `manifest.json` 锁定版本，再看 `report.json` 的失败 reason、`screenshots/`，以及 `recordings/ui-timeline.webp` 和原始 `recordings/frames.json` / PNG 证据。
    - 非 PASS 的 `knowledge-candidate.md` 需要整理进错题本。
    - 按 Tag / Commit 归档和查看时，以 [UI 回归 Run 索引](ui-test-run-index.md) 为入口。

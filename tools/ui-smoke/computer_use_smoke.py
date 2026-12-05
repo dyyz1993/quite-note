@@ -153,11 +153,12 @@ class Step:
 
 
 class Run:
-    def __init__(self, run_dir: Path, evidence: str, video_recorder: ScreenRecorder | None = None):
+    def __init__(self, run_dir: Path, evidence: str, video_recorder: ScreenRecorder | None = None, planned: int | None = None):
         self.run_dir = run_dir
         self.evidence = evidence
         self.video_recorder = video_recorder
         self.results: list[Step] = []
+        self.planned = planned
 
     def record(self, name: str, fn) -> None:
         started = time.monotonic()
@@ -208,14 +209,22 @@ class Run:
         statuses = [r.status for r in self.results]
         blocked = any(r.status == "BLOCKED" for r in self.results)
         overall = "BLOCKED" if blocked else ("PASS" if statuses and all(s in ("PASS", "SKIP") for s in statuses) else "FAIL")
+        # 每个用例跑完都会重写这份报告：计划数没跑满之前它只是中间快照，抬头不能写 PASS
+        # （2026-12-06 一份 9 / 11 的快照被当成了结论）。driver 收尾时把 planned 清掉，之后写出的才是结论。
+        in_progress = self.planned is not None and len(self.results) < self.planned
         report = {
-            "status": overall,
+            "status": "IN PROGRESS" if in_progress else overall,
+            "planned_cases": self.planned,
             "started_at": self.results[0].name if False else None,
             "results": [asdict(r) for r in self.results],
         }
         (self.run_dir / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
 
-        lines = ["# Quite Note UI Smoke Report", "", f"Result: **{overall}**", ""]
+        if in_progress:
+            verdict = f"Result: **IN PROGRESS**（已跑 {len(self.results)} / 计划 {self.planned} 个用例，跑完才有结论；已跑的里面：{overall}）"
+        else:
+            verdict = f"Result: **{overall}**"
+        lines = ["# Quite Note UI Smoke Report", "", verdict, ""]
         lines += ["| Case | Result | ms | Selector | Evidence / reason |", "|---|---|---:|---|---|"]
         for r in self.results:
             detail = f"{r.evidence} ({r.reason})" if r.evidence and r.reason else (r.evidence or r.reason)
@@ -2774,7 +2783,7 @@ def main() -> int:
     args = parser.parse_args()
 
     recorder = None
-    run = Run(args.run_dir, args.evidence)
+    run = Run(args.run_dir, args.evidence, planned=1 + len(args.suites))
     try:
         recorder = ScreenRecorder(args.run_dir)
         run.video_recorder = recorder
@@ -2810,7 +2819,8 @@ def main() -> int:
         append_timeline(args.run_dir, "video.stop", {"evidence": video_evidence})
         if not video_evidence or video_evidence.endswith(".unavailable.txt"):
             run.results.append(Step("evidence.capture", "BLOCKED", 0, reason="No readable video or timestamped window frames"))
-            run.write()
+        run.planned = None  # 收尾：这份就是结论
+        run.write()
 
     report = json.loads((args.run_dir / "report.json").read_text())
     if report["status"] == "PASS":
