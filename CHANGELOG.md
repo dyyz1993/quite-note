@@ -6,12 +6,24 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **快捷入口 `x-error` 回调**：`quitenote://` 回调新增 `x-error`：解析失败或记录没能保存时，调用方给的 `x-error` 地址会收到
+  `errorCode` / `errorMessage`，不用再靠超时才知道失败。错误码：`missing_route`（缺路由）、`unknown_route`（未知路由）、
+  `missing_text`（没给文字或链接）、`invalid_parameter`（参数不合法）、`missing_query`（缺搜索词）、`save_failed`（记录没能保存）。
+  失败时只回 `x-error`；被设置开关拒绝的写入仍只回 `x-cancel`。
+
 ### 内部
 
 - **发版构建**：修了 1.10.0 第一次发版失败的问题——打包时生成「快捷指令」动作的元数据，找不到编译产物（脚本只认开发机 Xcode 的
   中间产物目录名，GitHub 托管的发版机上同一层目录没有这个后缀）。现在按编译器实际吐出的常量文件定位，不再依赖目录名。
   CI 新增「发版风味」检查：和发版用同一个托管镜像、同样打通用架构包、过一遍打包末尾的产物校验——
   这类只在托管镜像上出现的差异以后在 PR 上就会红，不用等打了 tag 才第一次跑到那一步
+- **自托管 runner 心跳**（`runner-heartbeat.yml`，每 6 小时，跑在 GitHub 托管 runner 上）：期望的 runner 离线、有 job 排队超过 20 分钟而能接它的 runner 在线却空闲、
+  job 在 runner 上跑了超过 90 分钟没完、同一台 runner 接连 3 个 job 都没跑到业务步骤就失败——出现任一种就推手机，
+  同一个问题集合同一个 UTC 日只推一次。起因：2026-11-30 → 12-03 代理一掉线，冒烟闸门静默停摆 3 天没人知道。
+  判定和推送在 `tools/validate_runner_health.py`；workflow 可以手动演练各条路径（内置样本，不查真实状态、不真推）；
+  改 workflow 前跑 `tools/validate_runner_heartbeat_workflow.py`（解析 + 把每段 run 原样在本地演一遍）
 - **测试两处修补**：① 冒烟 `quick-entry` 收尾「清空搜索框」那一步，AX 写入返回成功但界面没变时，报告照样写 cleared
   （1.10.0 发版那两轮实测：搜索词一直留到本轮结束）。现在写完回读，清掉了才写 cleared，没清掉如实写 left as is；
   ② OCR 真实识别集成测试的等待从 30 秒放到 120 秒，超时只报 1 条并带上当时的机器负载（此前机器饱和时

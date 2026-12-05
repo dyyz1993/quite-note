@@ -124,7 +124,7 @@
 "quickentry.example.search" = "搜索闪记";
 "quickentry.examples.copy" = "复制";
 "quickentry.examples.copied" = "已复制";
-"quickentry.examples.note" = "地址里的文字要百分号转义；保存后可以用 x-success 参数指定回跳地址。";
+"quickentry.examples.note" = "地址里的文字要百分号转义；保存后可以用 x-success 参数指定回跳地址，x-cancel 指定被拒绝时回跳的地址；解析失败或没能保存时，x-error 地址会收到 errorCode 和 errorMessage 两个参数。";
 "quickentry.write.title" = "写入权限";
 "quickentry.write.toggle" = "允许其它 App 通过 URL scheme 写入";
 "quickentry.write.toggle.detail" = "关着时，外部发来的保存请求会被忽略，其余动作不受影响";
@@ -142,6 +142,15 @@
 "quickentry.intent.error.url" = "链接只能是 http(s) 地址";
 "quickentry.savefailed.hint" = "没能存进 Quite Note，请稍后再试";
 "quickentry.intent.error.savefailed" = "没能存进 Quite Note，请稍后再试";
+"quickentry.error.missing_route" = "缺少路由";
+"quickentry.error.unknown_route" = "未知路由";
+"quickentry.error.missing_text" = "缺少要存入的文字或链接";
+"quickentry.error.invalid_parameter" = "参数不合法：%@";
+"quickentry.error.missing_query" = "缺少搜索关键词";
+"quickentry.error.save_failed" = "没能存进 Quite Note，请稍后再试";
+"quickentry.error.wrong_scheme" = "地址不是 quitenote://";
+"quickentry.error.malformed_url" = "地址格式不对";
+"quickentry.error.invalid_callback" = "回跳地址不合法";
 "quickentry.intent.title.save" = "存入闪记";
 "quickentry.intent.title.search" = "搜索闪记";
 "quickentry.intent.title.screenshot" = "开始截图";

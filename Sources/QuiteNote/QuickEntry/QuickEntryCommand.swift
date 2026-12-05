@@ -15,8 +15,9 @@ import Foundation
 /// | `show` | 显示主面板 |
 /// | `history` | 打开剪贴板历史面板 |
 ///
-/// 任何路由都可以带 `x-success` / `x-cancel` 回跳地址（x-callback-url 约定），只允许
-/// `http(s)` 和自定义 scheme：`file:` 和 `quitenote://` 自己不收。
+/// 任何路由都可以带 `x-success` / `x-cancel` / `x-error` 回跳地址（x-callback-url 约定），只允许
+/// `http(s)` 和自定义 scheme：`file:` 和 `quitenote://` 自己不收。失败时只回 `x-error`
+///（带 `errorCode` / `errorMessage`），错误码见 `QuickEntryError.code`。
 ///
 /// 只有「往里加」，没有删除 / 覆盖 / 导出——任何 App 和网页都能触发这个 scheme（浏览器会先问），
 /// 滥用面压到最小：文本有上限、同内容按 hash 去重、设置里有开关。
@@ -90,12 +91,14 @@ extension QuickEntryCommand {
         let callback: Callback
     }
 
-    /// x-callback-url 的回跳地址。成功 → `success`，被拒（开关关着）→ `cancel`。
+    /// x-callback-url 的回跳地址。成功 → `success`，被拒（开关关着）→ `cancel`，
+    /// 解析失败 / 没存上 → `error`（错误码和一句话说明，见 `errorCallbackURL`）。
     struct Callback: Equatable {
         let success: URL?
         let cancel: URL?
+        let error: URL?
 
-        static let none = Callback(success: nil, cancel: nil)
+        static let none = Callback(success: nil, cancel: nil, error: nil)
     }
 }
 
@@ -116,10 +119,59 @@ enum QuickEntryError: Error, Equatable {
     case invalidParameter(String)
     /// `search` 没带 `q`，或 `q` 是空白
     case missingQuery
-    /// `x-success` / `x-cancel` 的地址不合法（带参数名）
+    /// `x-success` / `x-cancel` / `x-error` 的地址不合法（带参数名）
     case invalidCallback(String)
     /// 记录没能写进库（`addRecord` 返回 false）；不是入参的问题，是保存这一步失败了
     case saveFailed
+
+    /// 给外部调用方的错误码（**对外契约，不要改已有取值**；新错误码先在这里登记）。
+    /// `x-error` 回跳时带在 `errorCode` 里，`errorMessage` 是 `localizedMessage`。
+    ///
+    /// | 错误码 | 何时发给 `x-error` |
+    /// |---|---|
+    /// | `missing_route` | 地址只有 `quitenote://`，没有路由 |
+    /// | `unknown_route` | 路由不在清单里（如 `delete`） |
+    /// | `missing_text` | `save` 没给 `text` 也没给 `url`，或 `text` 是空白 |
+    /// | `invalid_parameter` | 参数内容非法（目前只有 `url` 不是 http(s) 链接） |
+    /// | `missing_query` | `search` 没带 `q`，或 `q` 是空白 |
+    /// | `save_failed` | 解析通过但记录没能写进库 |
+    /// | `wrong_scheme` / `malformed_url` / `invalid_callback` | **不会发给 `x-error`**：地址不是 `quitenote://`、读不出查询串，或回跳地址自己就不合法（没有可信的地址可回）。列在这里只为 `code` 穷尽 |
+    var code: String {
+        switch self {
+        case .missingRoute: return "missing_route"
+        case .unknownRoute: return "unknown_route"
+        case .missingText: return "missing_text"
+        case .invalidParameter: return "invalid_parameter"
+        case .missingQuery: return "missing_query"
+        case .saveFailed: return "save_failed"
+        case .wrongScheme: return "wrong_scheme"
+        case .malformedURL: return "malformed_url"
+        case .invalidCallback: return "invalid_callback"
+        }
+    }
+
+    /// 给调用方看的一句话（随系统语言；短、不含用户的正文）
+    var localizedMessage: String {
+        switch self {
+        case .invalidParameter(let name):
+            return String(format: L("quickentry.error.invalid_parameter", fallback: "参数不合法：%@"), name)
+        default:
+            return L("quickentry.error.\(code)", fallback: Self.fallbackMessages[code] ?? code)
+        }
+    }
+
+    /// `L` 读不到译文时的兜底（中文，和调用处的写法一致）
+    private static let fallbackMessages = [
+        "missing_route": "缺少路由",
+        "unknown_route": "未知路由",
+        "missing_text": "缺少要存入的文字或链接",
+        "invalid_parameter": "参数不合法：%@",
+        "missing_query": "缺少搜索关键词",
+        "save_failed": "没能存进 Quite Note，请稍后再试",
+        "wrong_scheme": "地址不是 quitenote://",
+        "malformed_url": "地址格式不对",
+        "invalid_callback": "回跳地址不合法",
+    ]
 }
 
 // MARK: - 解析（纯函数）
@@ -235,18 +287,86 @@ extension QuickEntryCommand {
         return parse(url)
     }
 
-    /// `x-success` / `x-cancel` → 回跳地址。两个都没给就是 `.none`；给了就必须合法。
+    static let errorCallbackParameter = "x-error"
+    /// `x-error` 回跳时带的两个参数名
+    static let errorCodeParameter = "errorCode"
+    static let errorMessageParameter = "errorMessage"
+
+    /// `x-success` / `x-cancel` / `x-error` → 回跳地址。三个都没给就是 `.none`；给了就必须合法。
     static func parseCallback(from query: QuickEntryQuery) -> Result<Callback, QuickEntryError> {
         var success: URL?
         var cancel: URL?
-        for name in ["x-success", "x-cancel"] {
+        var error: URL?
+        for name in ["x-success", "x-cancel", errorCallbackParameter] {
             guard let raw = query.first(name) else { continue }
             guard let parsed = validCallbackURL(raw) else {
                 return .failure(.invalidCallback(name))
             }
-            if name == "x-success" { success = parsed } else { cancel = parsed }
+            if name == "x-success" { success = parsed } else if name == "x-cancel" { cancel = parsed } else { error = parsed }
         }
-        return .success(Callback(success: success, cancel: cancel))
+        return .success(Callback(success: success, cancel: cancel, error: error))
+    }
+
+    /// 解析失败时用：不看路由，直接从原始地址的查询串里取 `x-error`（`parse` 先校验路由再读回跳地址，
+    /// 路由不合法就拿不到已校验的 `Callback`）。白名单和 `x-success` 同一条（`validCallbackURL`）；
+    /// 不是 `quitenote://` 的地址一律 nil——别帮别的 scheme 的地址回跳。
+    static func errorCallback(from url: URL) -> URL? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let query: QuickEntryQuery
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            query = QuickEntryQuery(items: components.queryItems ?? [])
+        } else {
+            query = QuickEntryQuery(rawQuery: url.queryPart)
+        }
+        guard let raw = query.first(errorCallbackParameter) else { return nil }
+        return validCallbackURL(raw)
+    }
+
+    /// 给调用方的 `x-error` 地址加上 `errorCode` / `errorMessage`（百分号编码）。
+    /// 原有的查询串和 fragment 原样保留（按字符串拼，不重新编码调用方写好的部分）：
+    /// 没有查询串用 `?` 接上，有就用 `&`。调用方自己已经写了 `errorCode` / `errorMessage` 时
+    /// **以我们的为准**——先去掉同名的旧参数再追加。
+    static func errorCallbackURL(base: URL, code: String, message: String) -> URL {
+        let absolute = base.absoluteString
+        let hash = absolute.firstIndex(of: "#")
+        let head = String(absolute[..<(hash ?? absolute.endIndex)])
+        let tail = hash.map { String(absolute[$0...]) } ?? ""
+
+        let kept: [String]
+        var prefix: Substring
+        if let mark = head.firstIndex(of: "?") {
+            prefix = head[...mark]
+            kept = head[head.index(after: mark)...]
+                .split(separator: "&", omittingEmptySubsequences: true)
+                .filter { !isErrorParameter($0) }
+                .map(String.init)
+        } else {
+            prefix = head[...]
+            kept = []
+        }
+
+        let items = "\(errorCodeParameter)=\(queryEncode(code))&\(errorMessageParameter)=\(queryEncode(message))"
+        let result: String
+        if kept.isEmpty {
+            result = prefix.hasSuffix("?") ? "\(prefix)\(items)\(tail)" : "\(prefix)?\(items)\(tail)"
+        } else {
+            result = "\(prefix)\(kept.joined(separator: "&"))&\(items)\(tail)"
+        }
+        return URL(string: result) ?? base
+    }
+
+    /// 查询串里的一段是不是 `errorCode=` / `errorMessage=`（只认全等，`errorCodeX=` 不算）
+    private static func isErrorParameter(_ piece: Substring) -> Bool {
+        let name = piece.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        return name == errorCodeParameter || name == errorMessageParameter
+    }
+
+    /// 查询参数的值：除 URL 查询串允许的字符外，再把 `& = + # ?` 编掉（`+` 不然会被有的服务端当成空格；
+    /// `?` 在查询串里本可不编，编掉是为了让调用方按字符串查参数时不产生歧义）
+    private static func queryEncode(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#?")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     /// 回跳地址白名单：`http` / `https` 或自定义 scheme。不收 `file:`（不给外部调用方打开本地文件）
