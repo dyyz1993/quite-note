@@ -1735,6 +1735,262 @@ def _locate_toolbar(frame, stage: str, screen_h: float, expect_widened: bool):
                    f" 蓝簇={[(round(t[0]), round(t[1])) for t in candidates]}")
 
 
+# ---------------------------------------------------------------------------
+# 截图会话结束后悬浮窗要原样回来（套件 1.7.0）。会话开始时 App 把主面板 / 浮球那扇窗口
+# orderOut 掉（免得被截进画面）；9b891d1 的重构删掉了「结束后放回」的接线，截图一次
+# 浮球就再不回来。三层断言，任何一层单独都能在什么都看不见时通过：
+#   1. 窗口列表——CGWindowList on-screen-only 里重新出现同尺寸的窗口（被收起的窗口不在其中）；
+#   2. frame——和会话前一致（容差 1pt）：不居中、不挪窝、模式不变；
+#   3. 像素——全屏帧里面板矩形是深色主题（壁纸是橙红色）、浮球矩形是黄色球。
+# 放回走 orderFrontRegardless()，所以不断言 key 窗口、不断言 App 在前台。
+# 判定部分全是纯函数，test_evidence.py 用合成图证明坏样本判红。
+# ---------------------------------------------------------------------------
+
+FRAME_TOLERANCE_PT = 1.0
+WINDOW_RESTORE_TIMEOUT_SECONDS = 3.0
+# 展开浮球前先让指针在球心停这么久。浮球在后台时（App 不在前台、窗口非 key——用户平时就是这样
+# 用它的），第一下点击只会激活 App、不触发点击手势：xyz-mac 2026-12-05 实测（探针 ball_click_probe，
+# 平时状态和截图会话刚结束各量一遍）瞬移到球心立刻点 → 球不动；原地再点一下、或者先停 0.8 秒
+# （悬停 300ms 后自动聚焦）再点 → 主面板 4~5ms 内回来。像人一样先悬停再点。
+BALL_EXPAND_HOVER_SECONDS = 0.8
+BALL_WINDOW_WIDTH_RANGE = (76, 84)      # 浮球窗口 80x80（FloatingPanelConstants.ballSize = 80）
+BALL_WINDOW_HEIGHT_RANGE = (76, 84)
+SHRINK_DOT_HELP = "缩小到浮球"           # ShrinkButton 的 .help（FloatingPanelButtons.swift）
+# 头部两颗 12pt 圆点在左侧栏（64pt）右边，不在窗口最左上角：2026-12-05 在 xyz-mac 的整屏帧
+# （run 1ce7cbab）里量到红点 (734,86)、黄点 (754,86)，面板 frame 起点 (648,63)——即 +86 / +106、+23。
+# 搜索带 = 面板顶部 x∈[+64, +200]、y∈[0, +46]pt：这一带里只有黄点是黄的（标题是白字）。
+SHRINK_DOT_SEARCH = ((64.0, 200.0), (0.0, 46.0))   # 相对面板左上角的 x 范围、y 范围（pt）
+# themeYellow500 #EAB308 = (234,179,8)。判据 r>165、g>120、b<80、r>g>b 是协调方 2026-12-05 在
+# xyz-mac 用一次性探针在修复分支的包（35d01ec）上实测定的：头部黄点静止色 (183,148,57)，
+# 浮球 56pt 黄圆压在壁纸上，80x80 矩形里黄色占比 0.350，黄色质心 = 矩形中心（差 0.1pt）。
+# 这个判据会把壁纸的亮黄段也算成黄（实测 (250,202,75)）：质心必须还在窗口正中，挡掉「黄段盖住
+# 一部分」的情况；整个窗口泡在均匀黄段里时像素层分不出球和壁纸，由窗口列表 + frame 两层兜底。
+# CI 里球在面板中心（面板新库默认居中），那里壁纸是橙红。
+BALL_YELLOW_R_MIN, BALL_YELLOW_G_MIN, BALL_YELLOW_B_MAX = 165, 120, 80
+BALL_YELLOW_RATIO_FLOOR = 0.20            # 实测 0.350 的一半多一点
+BALL_YELLOW_RATIO_MIN_FRACTION = 0.80
+BALL_CENTROID_TOLERANCE_PT = 3.0          # 质心必须在窗口正中（实测差 0.1pt）
+# 深色主题像素：面板底 themeGray900 (17,24,39)（截图里实测 (15,18,27) / (19,24,37)）、卡片 / 输入框
+# gray800、禁用钮 gray600 ≈ (75,85,99) 都在 max 通道 100 以内；橙红壁纸的 r 远高于此。
+DARK_MAX_CHANNEL = (100, 100, 115)
+# 面板矩形深色占比门限。绝对下限保证「标定帧本身没拍到面板」时判红，而不是双双为 0 通过；
+# 相对下限按会话前的标定值算，免得依赖面板里卡片的具体内容。实测（xyz-mac 2026-12-05，run
+# 1ce7cbab 的整屏帧）：面板可见时 0.990；壁纸的深蓝段单独量是 0.18（左半屏）/ 0.25（含深蓝带的
+# 任意 520x640 矩形）——被收起后那里只剩壁纸，远低于门限 max(0.30, 标定×0.85, 标定−0.10) ≈ 0.89。
+PANEL_DARK_RATIO_FLOOR = 0.30
+PANEL_DARK_RATIO_MAX_DROP = 0.10
+PANEL_DARK_RATIO_MIN_FRACTION = 0.85
+PIXEL_RECT_INSET_PT = 6.0               # 裁掉圆角 / 阴影边缘
+
+
+def frames_match(a, b, tolerance: float = FRAME_TOLERANCE_PT) -> bool:
+    """两个 [x, y, w, h] 的每个分量都在 tolerance 以内（含）。"""
+    if not a or not b or len(a) != 4 or len(b) != 4:
+        return False
+    return all(abs(float(a[i]) - float(b[i])) <= tolerance for i in range(4))
+
+
+def restore_problems(before, frames, tolerance: float, size) -> list[str]:
+    """会话结束后窗口为什么不算「原样回来」（空 = 回来了）。
+
+    size = ((宽下限, 宽上限), (高下限, 高限))，和 window_of_size 同形。先按尺寸在 on-screen
+    列表里找同尺寸窗口（找不到 = 没回来），再要求其中一个和会话前的 frame 一致（都不一致 =
+    回来了但挪了位置 / 换了模式）。
+    """
+    if not before:
+        return ["没有会话前的 frame 可比"]
+    same_size = [f for f in (frames or []) if window_of_size([f], size[0], size[1])]
+    if not same_size:
+        return [f"on-screen 窗口列表里没有 {size[0][0]}-{size[0][1]}x{size[1][0]}-{size[1][1]} 的窗口（被收起后没放回）"]
+    if not any(frames_match(before, f, tolerance) for f in same_size):
+        return [f"回来了但 frame 变了：会话前 {[round(v, 1) for v in before]}，现在 {[[round(v, 1) for v in f] for f in same_size]}"]
+    return []
+
+
+def dark_theme_pixel(r: int, g: int, b: int) -> bool:
+    return (r <= DARK_MAX_CHANNEL[0] and g <= DARK_MAX_CHANNEL[1] and b <= DARK_MAX_CHANNEL[2])
+
+
+def ball_yellow_pixel(r: int, g: int, b: int) -> bool:
+    return r > BALL_YELLOW_R_MIN and g > BALL_YELLOW_G_MIN and b < BALL_YELLOW_B_MAX and r > g > b
+
+
+def color_ratio(path: Path, rect, scale: float, predicate, step: int = 2, inset_pt: float = PIXEL_RECT_INSET_PT) -> float:
+    """全屏帧里 rect（pt，屏幕坐标）内满足 predicate 的采样像素占比（向内缩 inset_pt）。"""
+    from PIL import Image
+    with Image.open(path) as image:
+        pixels = image.convert("RGB").load()
+        width, height = image.size
+    x0, y0 = max(0, int((rect[0] + inset_pt) * scale)), max(0, int((rect[1] + inset_pt) * scale))
+    x1, y1 = min(width, int((rect[0] + rect[2] - inset_pt) * scale)), min(height, int((rect[1] + rect[3] - inset_pt) * scale))
+    total = counted = 0
+    for y in range(y0, y1, step):
+        for x in range(x0, x1, step):
+            total += 1
+            if predicate(*pixels[x, y]):
+                counted += 1
+    return counted / total if total else 0.0
+
+
+def shrink_dot_center(entries, panel):
+    """AX 树里帮助文字 == 缩小到浮球 的那个点的中心（pt）；不在面板头部搜索带里或没有就 None。"""
+    left, top, width, height = shrink_dot_search_rect(panel)
+    right, bottom = left + width, top + height
+    for entry in entries or []:
+        frame = entry.get("frame")
+        if entry.get("help") != SHRINK_DOT_HELP or not frame:
+            continue
+        cx, cy = frame[0] + frame[2] / 2, frame[1] + frame[3] / 2
+        if left <= cx <= right and top <= cy <= bottom:
+            return cx, cy
+    return None
+
+
+def shrink_dot_search_rect(panel):
+    """面板头部找黄点的搜索带（pt，屏幕坐标）：[x, y, w, h]。"""
+    (x0, x1), (y0, y1) = SHRINK_DOT_SEARCH
+    return panel[0] + x0, panel[1] + y0, x1 - x0, y1 - y0
+
+
+def color_cluster_center(path: Path, rect, scale: float, predicate, min_pixels: int = 12):
+    """全屏帧里 rect（pt，屏幕坐标）内满足 predicate 的像素簇的质心（pt）；像素数不足 min_pixels 返回 None。"""
+    from PIL import Image
+    with Image.open(path) as image:
+        pixels = image.convert("RGB").load()
+        width, height = image.size
+    x0, y0 = max(0, int(rect[0] * scale)), max(0, int(rect[1] * scale))
+    x1, y1 = min(width, int((rect[0] + rect[2]) * scale) + 1), min(height, int((rect[1] + rect[3]) * scale) + 1)
+    sx = sy = count = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            if predicate(*pixels[x, y]):
+                sx += x
+                sy += y
+                count += 1
+    if count < min_pixels:
+        return None
+    return (sx / count + 0.5) / scale, (sy / count + 0.5) / scale
+
+
+def _help_entries(element, max_depth: int = 22, _depth: int = 0) -> list[dict]:
+    """一棵 AX 子树里所有带 AXHelp 的节点（不分角色：ShrinkButton 是 Circle + onTapGesture，
+    不是 AXButton，collect_ax_entries 那套只收带标签的控件，收不到它）。AXMenu 整支剪掉。"""
+    if _depth > max_depth:
+        return []
+    if _ax_string(_ax_attribute(element, "AXRole")) == "AXMenu":
+        return []
+    out = []
+    help_text = _ax_string(_ax_attribute(element, "AXHelp"))
+    if help_text:
+        frame = driver_global.bounding_frame(element) if driver_global is not None else None
+        out.append({"help": help_text, "frame": list(frame) if frame else None})
+    for child in _ax_children(element):
+        out += _help_entries(child, max_depth, _depth + 1)
+    return out
+
+
+def yellow_fill(path: Path, rect, scale: float, inset_pt: float = PIXEL_RECT_INSET_PT):
+    """rect（pt，屏幕坐标）里的黄色像素：(占比, 质心 pt 或 None)。质心按窗口中心算是「球在正中」的依据。"""
+    from PIL import Image
+    with Image.open(path) as image:
+        pixels = image.convert("RGB").load()
+        width, height = image.size
+    x0, y0 = max(0, int((rect[0] + inset_pt) * scale)), max(0, int((rect[1] + inset_pt) * scale))
+    x1, y1 = min(width, int((rect[0] + rect[2] - inset_pt) * scale)), min(height, int((rect[1] + rect[3] - inset_pt) * scale))
+    total = count = 0
+    sum_x = sum_y = 0.0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            total += 1
+            if ball_yellow_pixel(*pixels[x, y]):
+                count += 1
+                sum_x += x
+                sum_y += y
+    if not total or not count:
+        return (count / total if total else 0.0), None
+    return count / total, ((sum_x / count + 0.5) / scale, (sum_y / count + 0.5) / scale)
+
+
+def ball_pixel_problems(rect, baseline_ratio: float, baseline_centroid, after_ratio: float,
+                        after_centroid, what: str = "浮球") -> list[str]:
+    """浮球像素层判定（纯函数）：标定帧要是一颗居中的黄球，会话后占比不能比标定值低太多、质心不挪。
+
+    rect = 会话前窗口 frame（球在它正中）；只看占比不看质心不行——壁纸亮黄段也能把占比顶上去。
+    """
+    problems = []
+    centre = (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2)
+    if baseline_ratio < BALL_YELLOW_RATIO_FLOOR:
+        problems.append(f"{what}会话前的标定帧里黄色占比只有 {baseline_ratio:.3f}（< {BALL_YELLOW_RATIO_FLOOR}）——标定帧没拍到{what}，像素层无效")
+    if baseline_centroid is None or not frames_match(baseline_centroid + (0.0, 0.0), centre + (0.0, 0.0), BALL_CENTROID_TOLERANCE_PT):
+        problems.append(f"{what}会话前标定帧的黄色质心 {baseline_centroid} 不在窗口正中 {centre}（容差 {BALL_CENTROID_TOLERANCE_PT}pt）")
+    threshold = max(BALL_YELLOW_RATIO_FLOOR, baseline_ratio * BALL_YELLOW_RATIO_MIN_FRACTION)
+    if after_ratio < threshold:
+        problems.append(f"{what}会话后黄色占比 {after_ratio:.3f} < 门限 {threshold:.3f}（标定 {baseline_ratio:.3f}）")
+    if after_centroid is None or not frames_match(after_centroid + (0.0, 0.0), centre + (0.0, 0.0), BALL_CENTROID_TOLERANCE_PT):
+        problems.append(f"{what}会话后黄色质心 {after_centroid} 不在窗口正中 {centre}（容差 {BALL_CENTROID_TOLERANCE_PT}pt）")
+    return problems
+
+
+def panel_pixel_problems(baseline_ratio: float, after_ratio: float, what: str = "主面板") -> list[str]:
+    """主面板像素层判定（纯函数）：标定帧的深色占比必须过绝对下限，会话后不能比标定值低太多。"""
+    problems = []
+    if baseline_ratio < PANEL_DARK_RATIO_FLOOR:
+        problems.append(f"{what}会话前的标定帧里深色像素只有 {baseline_ratio:.3f}（< {PANEL_DARK_RATIO_FLOOR}）——标定帧没拍到{what}，像素层无效")
+    threshold = max(PANEL_DARK_RATIO_FLOOR, baseline_ratio * PANEL_DARK_RATIO_MIN_FRACTION,
+                    baseline_ratio - PANEL_DARK_RATIO_MAX_DROP)
+    if after_ratio < threshold:
+        problems.append(f"{what}会话后深色像素占比 {after_ratio:.3f} < 门限 {threshold:.3f}（标定 {baseline_ratio:.3f}）")
+    return problems
+
+
+def _find_shrink_dot(driver: AXDriver, panel, run: Run, width: float, height: float):
+    """黄色「缩小到浮球」点的屏幕坐标：先问辅助功能树（AXHelp），找不到再在全屏帧的面板头部找黄色小簇的质心。"""
+    point = None
+    source = "ax"
+    for window in driver.ax_window_elements():
+        frame = driver.bounding_frame(window)
+        if frame and frames_match(frame, panel, 2.0):
+            point = shrink_dot_center(_help_entries(window), panel)
+            if point is not None:
+                break
+    if point is None:
+        shot = _capture_display_frame(run, "screenshot-toolbar-restore-shrink-dot", (width, height))
+        scale = shot_scale(shot, width)
+        area = shrink_dot_search_rect(panel)
+        # 12pt 的圆 ≈ 113pt²；面积的四分之一就够算质心
+        point = color_cluster_center(shot, area, scale, ball_yellow_pixel, min_pixels=int(113 * scale * scale / 4))
+        source = f"pixels:{Path(shot).name}"
+        crop_to_panel(shot, panel, scale, display_size=(width, height), margin_pt=0)
+    if point is None:
+        raise RuntimeError(f"找不到「{SHRINK_DOT_HELP}」黄点：AX 树里没有帮助文字匹配的节点，"
+                           f"面板头部搜索带 {[round(v) for v in shrink_dot_search_rect(panel)]} 的全屏帧里也没有黄色小簇; panel={panel}")
+    return point, source
+
+
+def shot_scale(path: Path, display_width: float) -> float:
+    from PIL import Image
+    with Image.open(path) as image:
+        return image.width / display_width
+
+
+def _capture_display_frame(run: Run, name: str, display_size) -> Path:
+    """一张全屏帧：cua 截屏优先，拿不到或不是整屏就退到系统 screencapture（Run.capture 同一通道，
+    闪记用例的像素层靠的就是它）。两条都不给整屏帧时直接判红——像素层没有依据，不能静默跳过。"""
+    try:
+        path = _capture_main_display(run, name)
+        if frame_is_full_display(path, display_size):
+            return path
+    except (RuntimeError, OSError):
+        pass
+    relative = run.capture(name)
+    if not relative:
+        raise RuntimeError(f"像素层拿不到全屏帧（{name}）：cua 截屏和系统 screencapture 都没有产物")
+    path = run.run_dir / relative
+    if not frame_is_full_display(path, display_size):
+        raise RuntimeError(f"像素层拿到的不是整屏帧（{name}）：{relative} 是应用自渲染的窗口帧，没有屏幕原点")
+    return path
+
+
 def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
     """截图工具栏回归（2026-10-21 重写；2026-11-27 把一直空转的阶段修成真测）。
 
@@ -1750,6 +2006,10 @@ def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
       位移是右缘放不下时的整体左移（阶段 2 的右缘选区 = 让位 234pt）
     阶段 3 / 4 用屏幕中间的选区再测一遍：不存在贴边让位，才能区分"左缘锚定"和
     旧行为"重新居中"（旧行为下高亮会左移 117pt）。
+
+    会话放回（套件 1.7.0）：每次点「复制」结束后，会话开始时被收起的主面板要原样回来——窗口列表、
+    frame（≤1pt）、像素三层（_assert_restored）；末尾缩到浮球再开会话测一次并展开回去
+    （_check_ball_restore）。
     """
     width, height = _main_display_size()
     pid = driver.pid
@@ -1778,6 +2038,62 @@ def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
         highlight, record = _locate_toolbar(frame, stage, height, expect_widened)
         assert record[0] + RECORD_TO_RIGHT_EDGE <= 1432 + 2, f"{stage}: 主栏右端出屏（录制钮 {record[0]:.0f}）"
         return highlight, record
+
+    # 会话前主面板必须在屏（driver.windows() 是 CGWindowList on-screen-only，被收起的窗口不在
+    # 里面——这正是「看得见」的信号）。此刻不可见就是前置条件不成立，直接判红，不放水。
+    panel_before = find_panel_frame([w["frame"] for w in driver.windows()])
+    if panel_before is None:
+        raise RuntimeError(f"截图会话开始前主面板不可见，无法断言「会话结束后放回」; cgwindows={driver.windows()} "
+                           f"axwindows={driver.ax_windows()}")
+    restores: list[str] = []
+    restore_shots: list[str] = []
+
+    def _assert_restored(label, what, before, size, pixel_check):
+        """三层：on-screen 窗口列表 → frame 一致 → 像素。pixel_check(整屏帧, scale) → (说明, 问题列表)。
+        返回证据帧文件名；任一层不过就带着窗口清单和帧名判红。"""
+        deadline = time.monotonic() + WINDOW_RESTORE_TIMEOUT_SECONDS
+        problems = ["not polled yet"]
+        while time.monotonic() < deadline:
+            problems = restore_problems(before, [w["frame"] for w in driver.windows()], FRAME_TOLERANCE_PT, size)
+            if not problems:
+                break
+            time.sleep(0.1)
+        if problems:
+            raise RuntimeError(f"{label}: 截图会话结束后{what}没有原样回来——{'；'.join(problems)}; "
+                               f"cgwindows={driver.windows()}")
+        shot = _capture_display_frame(run, f"screenshot-toolbar-restore-{label}", (width, height))
+        scale = shot_scale(shot, width)
+        measured, problems = pixel_check(shot, scale)
+        crop_to_panel(shot, before, scale, display_size=(width, height))
+        if problems:
+            raise RuntimeError(f"{label}: {'；'.join(problems)}; shot={shot.name}")
+        restores.append(f"{label} {before[2]:.0f}x{before[3]:.0f}@({before[0]:.0f},{before[1]:.0f}) frame 一致、{measured}")
+        restore_shots.append(shot.name)
+        return shot.name
+
+    baseline_shot = _capture_display_frame(run, "screenshot-toolbar-restore-panel-before", (width, height))
+    panel_dark_before = color_ratio(baseline_shot, panel_before, shot_scale(baseline_shot, width), dark_theme_pixel)
+    if panel_dark_before < PANEL_DARK_RATIO_FLOOR:
+        raise RuntimeError(f"会话前的标定帧里主面板矩形深色像素只有 {panel_dark_before:.3f}（< {PANEL_DARK_RATIO_FLOOR}）："
+                           f"面板被别的窗口盖住，或这帧不是整屏帧; panel={panel_before} shot={baseline_shot.name}")
+    crop_to_panel(baseline_shot, panel_before, shot_scale(baseline_shot, width), display_size=(width, height))
+    restore_shots.append(baseline_shot.name)
+
+    def _panel_pixels(shot, scale):
+        ratio = color_ratio(shot, panel_before, scale, dark_theme_pixel)
+        return (f"深色像素 {ratio:.3f}/标定 {panel_dark_before:.3f}",
+                panel_pixel_problems(panel_dark_before, ratio))
+
+    def _panel_back(label):
+        return _assert_restored(label, "主面板", panel_before,
+                                (MAIN_PANEL_WIDTH_RANGE, MAIN_PANEL_HEIGHT_RANGE), _panel_pixels)
+
+    def _ball_back(label, ball_before, baseline_ratio, baseline_centroid):
+        def pixel_check(shot, scale):
+            ratio, centroid = yellow_fill(shot, ball_before, scale)
+            problems = ball_pixel_problems(ball_before, baseline_ratio, baseline_centroid, ratio, centroid)
+            return f"黄色 {ratio:.3f}/标定 {baseline_ratio:.3f} 质心 {None if centroid is None else (round(centroid[0], 1), round(centroid[1], 1))}", problems
+        return _assert_restored(label, "浮球", ball_before, BALL_SIZE, pixel_check)
 
     # 阶段 1 / 2：贴右缘的选区（主栏被右缘钳住）
     archived_frames = []
@@ -1815,6 +2131,7 @@ def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
     assert stayed2, (f"换工具后选中高亮横跳：点击 {target2:.0f} → 高亮 {B2[0]:.0f}"
                      f"（预期 {target2 + shift2:.0f}，贴边让位 {shift2:.0f}pt）")
     _end_session_by_copy(R2)
+    _panel_back("panel-1")
 
     # 阶段 3 / 4：新会话、屏幕中间的选区。两种宽度都放得下，不存在贴边让位
     _start_session()
@@ -1833,11 +2150,108 @@ def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
           f"暗带右端 {dark_band_right(p4, width, B4[1]):.0f}/1432 {'✓高亮未横跳' if stayed4 else '✗横跳'}")
     assert stayed4, f"换工具后选中高亮横跳：点击 {target4:.0f} → 高亮 {B4[0]:.0f}"
     _end_session_by_copy(R4)
+    _panel_back("panel-2")
+
+    # 浮球态（用户报的真实场景）：真鼠标点面板头部黄色「缩小到浮球」，开一次会话、拖选区、点复制，
+    # 浮球要原样回来；最后点浮球中心展开回主面板，后面没有别的断言依赖它，但下一轮运行的起点要一致。
+    ball = _check_ball_restore(run, driver, width, height, panel_before,
+                               _start_session, _end_session_by_copy, _ball_back)
+    restore_shots += ball["shots"]
 
     return (f"toolbar ok: 右缘换工具高亮 {target2:.0f}→{B2[0]:.0f}（贴边让位 {shift2:.0f}pt）、"
             f"居中换工具高亮 {target4:.0f}→{B4[0]:.0f} 未横跳；"
             f"录制钮 {R2[0]:.0f}/{R4[0]:.0f} 均屏内；"
-            f"frames={','.join(archived_frames)}")
+            f"frames={','.join(archived_frames)}；会话结束后悬浮窗放回 {'；'.join(restores)}"
+            f"；{ball['detail']}；restore-shots={','.join(restore_shots)}")
+
+
+BALL_SIZE = (BALL_WINDOW_WIDTH_RANGE, BALL_WINDOW_HEIGHT_RANGE)
+
+
+def find_frame_of_size(frames, size):
+    """第一个尺寸落在 size = ((宽下限, 宽上限), (高下限, 高上限)) 内的 [x, y, w, h]；没有就 None。"""
+    return window_of_size(frames, size[0], size[1])
+
+
+def _wait_windows(driver: AXDriver, want, gone=None, timeout: float = WINDOW_RESTORE_TIMEOUT_SECONDS):
+    """等到 on-screen 列表里出现尺寸落在 want 的窗口、且尺寸落在 gone 的窗口（如果有）消失；
+    返回那个窗口的 frame，超时返回 None。"""
+    deadline = time.monotonic() + timeout
+    frame = None
+    while True:
+        frames = [w["frame"] for w in driver.windows()]
+        frame = find_frame_of_size(frames, want)
+        if frame is not None and (gone is None or find_frame_of_size(frames, gone) is None):
+            return frame
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def _check_ball_restore(run: Run, driver: AXDriver, width: float, height: float, panel_before,
+                        start_session, end_session_by_copy, ball_back) -> dict:
+    main_size = (MAIN_PANEL_WIDTH_RANGE, MAIN_PANEL_HEIGHT_RANGE)
+    dot, dot_source = _find_shrink_dot(driver, panel_before, run, width, height)
+    _click_overlay(dot[0], dot[1])                      # 真鼠标点黄点
+    ball_before = _wait_windows(driver, BALL_SIZE, gone=main_size)
+    if ball_before is None:
+        raise RuntimeError(f"点「{SHRINK_DOT_HELP}」({dot[0]:.0f},{dot[1]:.0f}, 来源 {dot_source}) 后没有出现 "
+                           f"{BALL_WINDOW_WIDTH_RANGE[0]}-{BALL_WINDOW_WIDTH_RANGE[1]} 的浮球窗口; cgwindows={driver.windows()}")
+    if not (0 <= ball_before[0] and ball_before[0] + ball_before[2] <= width
+            and 0 <= ball_before[1] and ball_before[1] + ball_before[3] <= height):
+        raise RuntimeError(f"浮球窗口不在主屏范围内，像素层拍不到它: frame={ball_before} display={width:.0f}x{height:.0f}")
+    time.sleep(0.8)                                     # 形变动画走完、指针离开后球回到 0.8 不透明度
+    shots = []
+    detail = ""
+    body_failed = True
+    try:
+        baseline = _capture_display_frame(run, "screenshot-toolbar-restore-ball-before", (width, height))
+        scale = shot_scale(baseline, width)
+        ball_yellow_before, ball_centroid_before = yellow_fill(baseline, ball_before, scale)
+        invalid = ball_pixel_problems(ball_before, ball_yellow_before, ball_centroid_before,
+                                      ball_yellow_before, ball_centroid_before)
+        if invalid:
+            raise RuntimeError(f"缩到浮球后的标定帧无效：{'；'.join(invalid)}; frame={ball_before} shot={baseline.name}")
+        crop_to_panel(baseline, ball_before, scale, display_size=(width, height), margin_pt=16)
+        shots.append(baseline.name)
+
+        start_session()
+        _drag_overlay(420, 300, 760, 480)
+        frame = _snap_overlay(run, "stage5_ball")
+        _, record = _locate_toolbar(frame, "浮球态默认态", height, expect_widened=False)
+        end_session_by_copy(record)
+        shots.append(ball_back("ball-1", ball_before, ball_yellow_before, ball_centroid_before))
+        body_failed = False
+    finally:
+        # 收尾：真鼠标点浮球中心展开回主面板。断言已经失败时不能盖掉真正的失败原因；
+        # 断言都过了但收不回来则判红——否则下一轮冒烟会在浮球态启动，后面的用例全部连坐。
+        try:
+            restored = _expand_ball(driver, ball_before, main_size)
+            detail = f"已展开回主面板 {restored[2]:.0f}x{restored[3]:.0f}@({restored[0]:.0f},{restored[1]:.0f})"
+            if not frames_match(restored, panel_before, FRAME_TOLERANCE_PT):
+                detail += "（注意：展开后的位置和会话前的主面板不一致）"
+            shot = _capture_display_frame(run, "screenshot-toolbar-restore-expanded", (width, height))
+            crop_to_panel(shot, restored, shot_scale(shot, width), display_size=(width, height))
+            shots.append(shot.name)
+        except Exception as exc:  # noqa: BLE001
+            detail = f"收尾展开浮球失败: {type(exc).__name__}: {exc}"
+            print(f"[ball-restore] {detail}", file=sys.stderr)
+            if not body_failed:
+                raise RuntimeError(f"{detail}（浮球会话的三层断言都过了，但没能展开回主面板）; cgwindows={driver.windows()}") from exc
+    return {"shots": shots, "detail": f"浮球（黄点来源 {dot_source}）{detail}"}
+
+
+def _expand_ball(driver: AXDriver, ball_before, main_size) -> list:
+    centre = (ball_before[0] + ball_before[2] / 2, ball_before[1] + ball_before[3] / 2)
+    # 先悬停再点：后台浮球的第一下点击会被当成激活点击吃掉（见 BALL_EXPAND_HOVER_SECONDS）
+    _move_cursor(*centre)
+    time.sleep(BALL_EXPAND_HOVER_SECONDS)
+    _click_overlay(*centre)
+    restored = _wait_windows(driver, main_size, gone=BALL_SIZE)
+    if restored is None:
+        raise RuntimeError(f"指针在浮球中心停了 {BALL_EXPAND_HOVER_SECONDS:.1f} 秒再点，主面板还是没有回来; "
+                           f"cgwindows={driver.windows()}")
+    return restored
 
 
 

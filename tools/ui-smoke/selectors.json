@@ -1,5 +1,5 @@
 {
- "suite_version": "1.6.0",
+ "suite_version": "1.7.0",
  "identifier_policy": "AXIdentifier first; AXRole+AXLabel second; window-relative coordinates last",
  "app": {
   "bundle_id": "com.quitenote.app.dev",
@@ -24,7 +24,12 @@
    "note": "settings opens as an overlay INSIDE this window; the frame never changes"
   },
   "clipboard_panel": "760x520",
-  "launcher_panel": "640 wide, content-adaptive height (150-800; two search results are only 220)"
+  "launcher_panel": "640 wide, content-adaptive height (150-800; two search results are only 220)",
+  "floating_ball": {
+   "size_pt": "80x80",
+   "assert_range": "width 76-84, height 76-84",
+   "note": "same NSPanel as main_panel resized to the ball (FloatingPanelConstants.ballSize = 80), placed at the panel's centre; dev build draws a 56pt yellow disc (#EAB308 themeYellow500) centred in the window, 0.8 opacity when idle. Measured on xyz-mac 2026-12-05 (fix branch 35d01ec): frame [868,343,80,80] for panel [648,63,520,640]; yellow ratio inside the rect 0.350, yellow centroid = rect centre"
+  }
  },
  "controls": {
   "flash_note.search_field": "flash_note.search_field",
@@ -49,7 +54,9 @@
   "settings.tab_bar": "AXButton AXDescription in {AI,记录,剪贴板,启动器,便利贴,悬浮窗,截图,录屏,文件,监控,符号,反馈}",
   "settings.close": "AXButton AXDescription 'chevron left' in the settings header (AXPress closes; panel-header gear desc 'settings' is the fallback toggle)",
   "settings.initial_tab_marker": "AXStaticText AXValue starting with AI 自动提炼 (AI tab)",
-  "settings.switched_tab_marker": "AXStaticText AXValue 启用剪贴板历史 (clipboard tab only)"
+  "settings.switched_tab_marker": "AXStaticText AXValue 启用剪贴板历史 (clipboard tab only)",
+  "floating_ball.shrink_button": "yellow 12pt circle in the panel header, help text 缩小到浮球 (ShrinkButton: Circle + onTapGesture, not an AXButton). It sits right of the 64pt sidebar, NOT in the window's top-left corner: measured ≈ panel origin + (106, 24) (red close dot ≈ + (83, 23)). Find it by AXHelp inside the header strip x∈[+64,+200] y∈[0,+46]pt; fallback: centroid of the yellow cluster (r>165, g>120, b<80, r>g>b) in that strip of a full-display shot (measured (754.0, 87.0) on archived frames). A real mouse click shrinks the panel to the ball",
+  "floating_ball.expand": "move the real pointer onto the ball window's centre, rest there 0.8 s, then click (no drag) to restore the main panel. NOT an instant warp-and-click: on a backgrounded ball (app not frontmost, window not key — how the ball is used all day) the first click only activates the app and never reaches the tap gesture. Measured on xyz-mac 2026-12-05 (e2e-sticky/ball_click_probe.py, fix build 8f1d2292), both at rest and right after a screenshot session: instant click → ball stays for 2.5 s; a second click in place → panel back in 4-5 ms; hover 0.8 s then click → panel back in 4 ms (the 300 ms hover focus has made the window key by then)"
  },
  "fallback_labels": {
   "clipboard.search_field": "输入以搜索剪贴板内容…",
@@ -83,6 +90,14 @@
    "type": "archived_captures",
    "path": "screenshots/screenshot-toolbar-frame-<stage>-<ts>.png",
    "note": "the frame each assertion runs on is archived per stage (stage1_default/stage2_widened/stage3_mid_default/stage4_mid_text) with annotation boxes (cyan=selected highlight, red=record button, yellow=click target); the baseline therefore shows the toolbar itself"
+  },
+  "session_restore": {
+   "type": "three_layers",
+   "window": "after every session exit (copy button) the window that was hidden at session start is back in CGWindowList on-screen-only within 3 s — same size class as before (main panel 480-560x600-680 / ball 76-84x76-84)",
+   "frame": "x, y, w, h each within 1pt of the pre-session frame (orderFrontRegardless: no re-centering, no mode change; key window / frontmost are NOT asserted)",
+   "pixels": "full-display shot (1366x854 from cua, scale = width/1440) cropped to the window. Panel: dark-theme pixels (r,g<=100, b<=115) >= max(0.30, 0.85 x baseline, baseline - 0.10); the panel reads 0.990 when visible, the wallpaper's dark band 0.18-0.25 (xyz-mac 2026-12-05). Ball: yellow pixels (r>165, g>120, b<80, r>g>b) >= max(0.20, 0.80 x baseline) AND the yellow centroid within 3pt of the window centre (measured ball 0.350 / 0.1pt). The baseline is measured on a pre-session shot and must itself pass. Known blind spot: a uniform yellow wallpaper area under the ball rect passes the ball pixel layer — the window-list and frame layers cover it",
+   "capture": "cua get_desktop_state first, system screencapture (Run.capture) as fallback; no full-display frame from either = FAIL, the pixel layer is never skipped silently",
+   "evidence": "screenshots/screenshot-toolbar-restore-<panel-before|panel-1|panel-2|ball-before|ball-1|expanded>-<ts>.png"
   }
  }
 }
