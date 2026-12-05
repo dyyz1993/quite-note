@@ -196,7 +196,8 @@ struct QuickEntrySettingsTab: View {
     static func footerStatusLines() -> [String] {
         let enabled = PreferencesManager.shared.allowExternalURLEntry
         return [
-            "URL scheme: " + L("quickentry.entry.url.title", fallback: "URL scheme"),
+            // 实拍（2026-12-05 xyz-mac）：原先拼出来是「URL scheme: URL scheme」，标签后面跟的是自己的名字
+            "URL scheme：" + L("quickentry.entry.state.on", fallback: "可用"),
             (enabled
                 ? L("quickentry.footer.write.on", fallback: "外部写入：已允许")
                 : L("quickentry.footer.write.off", fallback: "外部写入：已禁止")),
