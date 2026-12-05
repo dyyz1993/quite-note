@@ -63,15 +63,20 @@ struct QuickEntrySettingsTab: View {
 
     // MARK: - 入口清单
 
+    /// `available` = 现在就能用；`needsSetup` = 入口是实的，但系统里还差用户一步（去系统设置勾一次）。
+    /// 两个都不是 = 还没上线（「即将到来」）。
     private struct Entry: Identifiable {
         let id: String
         let icon: IconName
         let title: String
         let detail: String
         let available: Bool
+        var needsSetup = false
     }
 
     private var entries: [Entry] {
+        // 服务菜单跟着系统设置里的勾选状态走（和下面那张卡片同源），不写死「可用」
+        let servicesBadge = ServicesMenuStatus.badge(for: servicesStatus)
         return [
             Entry(id: "url-scheme", icon: .link,
                   title: L("quickentry.entry.url.title", fallback: "URL scheme"),
@@ -84,28 +89,35 @@ struct QuickEntrySettingsTab: View {
             Entry(id: "services", icon: .textCursorInput,
                   title: L("quickentry.entry.services.title", fallback: "服务菜单"),
                   detail: L("quickentry.entry.services.detail", fallback: "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。第一次要先在系统设置里勾选一次，见下方。"),
-                  available: true),
+                  available: servicesBadge == .available,
+                  needsSetup: servicesBadge == .needsSetup),
         ]
     }
 
     private var entriesSection: some View {
         SettingsSectionCard(title: L("quickentry.entries.title", fallback: "入口清单"), icon: .inbox) {
             let on = L("quickentry.entry.state.on", fallback: "可用")
+            let needsSetup = L("quickentry.entry.state.needsSetup", fallback: "待勾选")
             let soon = L("quickentry.entry.state.soon", fallback: "即将到来")
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(entries) { entry in
+                    // 实拍（2026-12-06 xyz-mac）：没勾的时候这里写着绿色「可用」，下面卡片写着黄色「还没勾选」
+                    let shipped = entry.available || entry.needsSetup
+                    let badge = entry.available ? on : (entry.needsSetup ? needsSetup : soon)
+                    let badgeColor = entry.available ? Color.themeStatusSuccess
+                        : (entry.needsSetup ? Color.themeYellow500 : Color.themeTextTertiary)
                     HStack(alignment: .top, spacing: 10) {
                         LucideView(name: entry.icon, size: 14,
-                                   color: entry.available ? .themeBlue400 : .themeTextTertiary)
+                                   color: shipped ? .themeBlue400 : .themeTextTertiary)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 8) {
                                 Text(entry.title)
                                     .font(.themeBody.weight(.medium))
-                                    .foregroundColor(entry.available ? .themeTextPrimary : .themeTextSecondary)
-                                Text(entry.available ? on : soon)
+                                    .foregroundColor(shipped ? .themeTextPrimary : .themeTextSecondary)
+                                Text(badge)
                                     .font(.themeCaptionSmall)
-                                    .foregroundColor(entry.available ? .themeStatusSuccess : .themeTextTertiary)
+                                    .foregroundColor(badgeColor)
                             }
                             Text(entry.detail)
                                 .font(.themeCaption)
@@ -281,8 +293,9 @@ struct QuickEntrySettingsTab: View {
         return [
             // 实拍（2026-12-05 xyz-mac）：原先拼出来是「URL scheme: URL scheme」，标签后面跟的是自己的名字
             "URL scheme：" + on,
-            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + " / "
-                + L("quickentry.entry.services.title", fallback: "服务菜单") + "：" + on,
+            // 服务菜单不在这里报状态：它随系统设置里的勾选变，footer 是渲染时的一行静态摘要，
+            // 刷新不到就会和入口清单、卡片对不上（2026-12-06 实拍）。它的状态在那两处看。
+            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + "：" + on,
             (enabled
                 ? L("quickentry.footer.write.on", fallback: "URL scheme 写入：已允许")
                 : L("quickentry.footer.write.off", fallback: "URL scheme 写入：已禁止")),

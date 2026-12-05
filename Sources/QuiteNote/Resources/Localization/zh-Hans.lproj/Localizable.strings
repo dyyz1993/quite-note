@@ -111,6 +111,7 @@
 "quickentry.entries.title" = "入口清单";
 "quickentry.entry.state.on" = "可用";
 "quickentry.entry.state.soon" = "即将到来";
+"quickentry.entry.state.needsSetup" = "待勾选";
 "quickentry.entry.url.title" = "URL scheme";
 "quickentry.entry.url.detail" = "其它 App、脚本、快捷指令的「打开 URL」都能用 quitenote:// 把文字和链接存进来，也能触发截图、搜索、显示主面板。只能往里加，不能删除或导出。";
 "quickentry.entry.shortcuts.title" = "快捷指令";
