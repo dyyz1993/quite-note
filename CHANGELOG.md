@@ -19,11 +19,14 @@
   中间产物目录名，GitHub 托管的发版机上同一层目录没有这个后缀）。现在按编译器实际吐出的常量文件定位，不再依赖目录名。
   CI 新增「发版风味」检查：和发版用同一个托管镜像、同样打通用架构包、过一遍打包末尾的产物校验——
   这类只在托管镜像上出现的差异以后在 PR 上就会红，不用等打了 tag 才第一次跑到那一步
-- **自托管 runner 心跳**（`runner-heartbeat.yml`，每 6 小时，跑在 GitHub 托管 runner 上）：期望的 runner 离线、有 job 排队超过 20 分钟而能接它的 runner 在线却空闲、
-  job 在 runner 上跑了超过 90 分钟没完、同一台 runner 接连 3 个 job 都没跑到业务步骤就失败——出现任一种就推手机，
-  同一个问题集合同一个 UTC 日只推一次。起因：2026-11-30 → 12-03 代理一掉线，冒烟闸门静默停摆 3 天没人知道。
+- **自托管 runner 心跳**（`runner-heartbeat.yml`，每小时，跑在 GitHub 托管 runner 上）：只读 Actions API 的 run 和 job
+  （GITHUB_TOKEN 读不了 runner 列表——那个接口要 Administration 权限，实测 403）。job 排队超过 20 分钟而它所属的 runner
+  闲着没人接、job 跑了超过 90 分钟没完、同一台 runner 接连 3 个 job 都没跑到业务步骤就失败、心跳自己查 API 失败——
+  出现任一种就推手机，同一个问题集合同一个 UTC 日只推一次（标记只在真的推出去之后才写，推送失败下一轮重试）。
+  局限：runner 空闲时离线、又没有 job 排队时看不出来，下一个 job 排队 20 分钟会被抓到。
+  起因：2026-11-30 → 12-03 代理一掉线，冒烟闸门静默停摆 3 天没人知道。
   判定和推送在 `tools/validate_runner_health.py`；workflow 可以手动演练各条路径（内置样本，不查真实状态、不真推）；
-  改 workflow 前跑 `tools/validate_runner_heartbeat_workflow.py`（解析 + 把每段 run 原样在本地演一遍）
+  改 workflow 前跑 `tools/validate_runner_heartbeat_workflow.py`（解析 + 把每段 run 原样在本地演一遍，10 幕）
 
 ## [1.10.0] - 2026-12-05
 

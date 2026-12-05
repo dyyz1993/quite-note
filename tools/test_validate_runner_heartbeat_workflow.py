@@ -3,12 +3,15 @@
 
     python3 -m unittest discover -s tools -p 'test_validate_runner_heartbeat_workflow.py' -v
 
-每个坏样本都是把 runner-heartbeat.yml 解析出来、在内存里改一处，再交给验证器；断言报错里有对应的关键字，
+每个坏样本都是把 runner-heartbeat.yml 解析出来、在内存里改一处，再交给验证器（脚本侧的坏样本见
+test_api_failure_must_surface_as_self_error）；断言报错里有对应的关键字，
 防止「因为别的原因报了错」蒙混过关。全程本地假服务，不联网、不推手机。
 """
 import copy
 import importlib.util
+import tempfile
 import unittest
+import unittest.mock as mock
 from pathlib import Path
 
 import yaml
@@ -29,6 +32,19 @@ def step(doc, step_id):
         if item.get("id") == step_id:
             return item
     raise AssertionError(f"workflow 里没有 id={step_id} 的步骤")
+
+
+def swap_steps(doc, first, second):
+    steps = doc["jobs"][v.JOB]["steps"]
+    i, j = [n for n, x in enumerate(steps) if x.get("id") in (first, second)]
+    steps[i], steps[j] = steps[j], steps[i]
+
+
+def named_step(doc, name):
+    for item in doc["jobs"][v.JOB]["steps"]:
+        if item.get("name") == name:
+            return item
+    raise AssertionError(f"workflow 里没有名字是「{name}」的步骤")
 
 
 def uses(doc, action):
@@ -58,14 +74,14 @@ class ValidatorTests(unittest.TestCase):
     def test_drill_samples_must_never_push(self):
         def mutate(doc):
             step(doc, "push")["if"] = "steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true'"
-        self.check_mutation(mutate, "演练样本 offline", only=["drill_offline"])
+        self.check_mutation(mutate, "演练样本 not-taking", only=["drill_not_taking"])
 
     def test_push_true_alone_must_not_push_in_a_drill(self):
         # 坏样本：只看「push 开关」、不看是不是真实模式 → 演练样本勾了 push 也会真推
         def mutate(doc):
             step(doc, "push")["if"] = ("steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true'"
                                        " && inputs.push == true")
-        self.check_mutation(mutate, "演练样本 offline", only=["drill_offline"])
+        self.check_mutation(mutate, "演练样本 not-taking", only=["drill_not_taking"])
 
     def test_check_step_must_not_fail_the_job_before_the_push(self):
         def mutate(doc):
@@ -75,12 +91,12 @@ class ValidatorTests(unittest.TestCase):
     def test_final_step_must_turn_the_run_red(self):
         def mutate(doc):
             step(doc, "final")["run"] = step(doc, "final")["run"].replace("exit 2", "exit 0")
-        self.check_mutation(mutate, "定时·离线（第一次）", only=["first"])
+        self.check_mutation(mutate, "定时·接不了活（第一次）", only=["first"])
 
     def test_final_step_must_stay_green_for_drills(self):
         def mutate(doc):
             step(doc, "final")["if"] = "steps.check.outputs.ok == 'false'"
-        self.check_mutation(mutate, "演练样本 offline", only=["drill_offline"])
+        self.check_mutation(mutate, "演练样本 not-taking", only=["drill_not_taking"])
 
     def test_save_and_restore_keys_must_match(self):
         def mutate(doc):
@@ -105,6 +121,89 @@ class ValidatorTests(unittest.TestCase):
     def test_unknown_actions_are_rejected(self):
         self.check_mutation(lambda doc: uses(doc, "actions/checkout@v4").__setitem__("uses", "somebody/thing@v1"),
                             "白名单")
+
+    # ---- 2026-12-06 返工新加的钉子（第一版的模拟器把这些全盖住了）----
+
+    def test_check_step_must_pass_the_token_in_env(self):
+        # GITHUB_TOKEN 不是 run: 步骤的默认环境变量：忘了传，真实运行时脚本以用法错误退出、什么都不查
+        def mutate(doc):
+            step(doc, "check")["env"].pop("GITHUB_TOKEN")
+        self.check_mutation(mutate, "GITHUB_TOKEN", only=["first"])
+
+    def test_simulator_does_not_inject_a_token_behind_the_workflows_back(self):
+        # 模拟器不许替 workflow 补令牌：默认环境里没有 GITHUB_TOKEN，假令牌只能经 check 步骤自己的 env 进去。
+        # 坏样本：去掉 check 步骤的 env 以后，脚本必须像真实环境一样报「没有 GITHUB_TOKEN」
+        self.assertNotIn("GITHUB_TOKEN", v.DEFAULT_ENV)
+        doc = load()
+        step(doc, "check")["env"].pop("GITHUB_TOKEN")
+        with v.api_server("healthy") as api:
+            result = v.simulate(doc, event="schedule", inputs={}, cache=set(), api=api,
+                                push=v.FakeServer({"/key/": (200, {}, {})}))
+        self.assertIn("没有 GITHUB_TOKEN", result["logs"]["check"])
+        self.assertNotIn("check", result["cache_saved"])
+
+    def test_marker_step_must_come_after_the_push_step(self):
+        # 先记后推：推失败了标记已经写了，当天不会再提醒
+        def mutate(doc):
+            swap_steps(doc, "mark", "push")
+        self.check_mutation(mutate, "排在推送")
+
+    def test_manual_run_without_push_must_not_store_the_marker(self):
+        # 没推就不算提醒过；记了会把当天真实告警的名额占掉
+        def mutate(doc):
+            step(doc, "mark")["if"] = "steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true'"
+        self.check_mutation(mutate, "手动 real + push=false：不该写标记", only=["real_nopush"])
+
+    def test_failed_push_must_not_store_the_marker(self):
+        def mutate(doc):
+            step(doc, "mark")["if"] = ("steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true'"
+                                       " && (github.event_name == 'schedule' || inputs.push == true)")
+        self.check_mutation(mutate, "定时·推送失败：不该存", only=["push_fail"])
+
+    def test_push_step_failure_must_be_visible_to_the_marker_step(self):
+        # 推送步骤不许把失败吞掉（exit 0）：标记步骤靠它的 outcome 决定写不写
+        def mutate(doc):
+            step(doc, "push")["run"] = step(doc, "push")["run"].replace('exit "$code"', "exit 0")
+        self.check_mutation(mutate, "定时·推送失败：不该存", only=["push_fail"])
+
+    def test_push_step_must_not_abort_the_job(self):
+        # 推失败 job 就停的话，摘要和 final 都跑不到；但它必须 continue-on-error 而不是悄悄成功
+        def mutate(doc):
+            step(doc, "push").pop("continue-on-error")
+        self.check_mutation(mutate, "失败的步骤是 push", only=["push_fail"])
+
+    def test_saving_the_marker_must_follow_the_marker_step(self):
+        def mutate(doc):
+            uses(doc, "actions/cache/save@v4")["if"] = "steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true'"
+        self.check_mutation(mutate, "steps.mark.outcome")
+
+    def test_summary_must_say_which_push_branch_ran(self):
+        def mutate(doc):
+            named_step(doc, "摘要")["run"] = named_step(doc, "摘要")["run"].replace('echo "- 推送：${push_text}"', "")
+        self.check_mutation(mutate, "推送：", only=["first"])
+
+    def test_missing_push_url_must_count_as_not_pushed(self):
+        # 没配地址却假装推成功了：标记被写下、当天真实告警的名额被占掉
+        def mutate(doc):
+            step(doc, "push")["run"] = step(doc, "push")["run"].replace("exit 3", "exit 0")
+        self.check_mutation(mutate, "定时·没配 PHONE_PUSH_URL", only=["no_secret"])
+
+    def test_api_failure_must_surface_as_self_error(self):
+        # 坏样本在脚本里：查 API 失败后 exit 1 了事（第一版的行为）→ 没有 self-error、不推、标记也不写
+        source = (REPO / "tools/validate_runner_health.py").read_text(encoding="utf-8")
+        needle = "state = error_state(args.repo, runners, now, e)"
+        self.assertIn(needle, source)
+        with tempfile.TemporaryDirectory() as temp:
+            broken = Path(temp) / "validate_runner_health.py"
+            broken.write_text(source.replace(needle, "print(e); return 1"), encoding="utf-8")
+            with mock.patch.object(v, "SCRIPT", str(broken)):
+                problems = v.validate(load(), only=["api_error"])
+        self.assertTrue(problems, "改坏了却没报错")
+        self.assertTrue(any("定时·API 500" in p for p in problems), problems)
+
+    def test_all_scenes_are_covered(self):
+        self.assertEqual(len(v.SCENES), 10)
+        self.assertIn("api_error", v.SCENES)
 
 
 class ExpressionTests(unittest.TestCase):
