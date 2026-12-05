@@ -1,3 +1,7 @@
+#if !APP_STORE
+// 被测类型（UpdateProgressUserDriver）在商店版被 #if !APP_STORE 编译掉，
+// 这个测试文件要跟着一起编掉——否则「App Store flavor」job 编测试 target 就红（PR #50 实锤）。
+// 此前只有文件底部的 SPU 桩被包住，类本身没有
 import XCTest
 import SwiftUI
 @testable import QuiteNote
@@ -280,7 +284,6 @@ final class UpdateProgressTests: XCTestCase {
     }
 }
 
-#if !APP_STORE
 import Sparkle
 
 /// Sparkle 的这几个类没有公开构造器；替身只记录调用、不读参数，拿一个 NSObject 顶替即可
