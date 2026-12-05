@@ -1,0 +1,179 @@
+name: Runner Heartbeat
+
+# 自托管 runner 的「看门狗的看门狗」。runner 目录里的 proxy-watch.sh 管三件事：代理不通、监听进程不在、
+# 监听进程被系统挂起；但它自己坏了 / 机器关了 / 网全断了的时候，没有任何东西会说——
+# 2026-11-30 → 12-03 冒烟闸门静默停摆 3 天就是这样（账本 ERR-20261203-001、ERR-20261205-001）。
+#
+# 这个 workflow 跑在 GitHub 托管的 ubuntu 上，只读 Actions API（tools/validate_runner_health.py），
+# 发现「runner 接不了活」就推手机——和 release.yml 的「Phone Push Notification」同一个通道、同一套地址格式。
+#
+# 数据来源只有 runs / jobs 两组接口（actions: read 就够）。不查 runner 列表：GITHUB_TOKEN 调
+# GET /repos/{o}/{r}/actions/runners 是 403「Resource not accessible by integration」，那个接口要
+# Administration 读权限（run 47545787642 实测）。所以 runner 的配置是「名字 = 它独有的标签」。
+# GITHUB_TOKEN 不是 run: 步骤的默认环境变量，必须显式用 env 传进去（同一个 run 实测）。
+#
+# 规则：job 排队超过 20 分钟而它所属的 runner 闲着没人接（not-taking）、job 跑了超过 90 分钟没完（hung）、
+# 同一台 runner 接连 3 个 job 都没跑到业务步骤就失败（infra-fail）、心跳自己查 API 失败（self-error）。
+# 局限：runner 空闲时离线、又没有任何 job 排队，这里看不出来（没有 job 就没有痕迹）；下一个 job 排队
+# 20 分钟会被抓到。GitHub Actions 自己挂了的时候，这个心跳也不会响。
+#
+# 去重：同一个问题集合（按指纹）同一个 UTC 日只推一次。指纹 + UTC 日期拼成 cache key，存过就不再推。
+# 标记只在「真的推出去了」之后才写：推送失败（含没配 PHONE_PUSH_URL）不记，下一轮才会重试；
+# 手动 real 模式没勾 push 也不记（没推就不算提醒过，否则会把当天真实告警的名额占掉）。
+# 演练（workflow_dispatch）：scenario 选 healthy / not-taking / hung / infra / self-error，用脚本内置的样本把
+# 判定、去重、摘要走一遍，不查真实状态、不往手机推、不变红（会推什么打印在日志里）。
+# 演练样本例外地会写标记：它要练去重这条路径，指纹来自假数据、和真实状态撞不上。
+#   scenario=real + push=true 才会真的推（用来验证真实链路）。
+# 「是不是真实模式」的判断在下面出现三次，写法一样（REAL_MODE）：
+#   github.event_name == 'schedule' || inputs.scenario == '' || inputs.scenario == 'real'
+# 改这个文件：推送前跑 python3 tools/validate_runner_heartbeat_workflow.py（解析 + 把每段 run 原样在本地演一遍）。
+
+on:
+  schedule:
+    # 每小时。检测延迟 = 排队 20 分钟 + 最多 1 小时；嫌 Actions 列表太吵就改回 "25 */6 * * *"
+    # （UTC 的 0 / 6 / 12 / 18 点 25 分 = 北京时间 08:25 / 14:25 / 20:25 / 02:25）
+    - cron: "25 * * * *"
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "演练用的样本；real = 查真实状态"
+        type: choice
+        options: [real, healthy, not-taking, hung, infra, self-error]
+        default: real
+      push:
+        description: "real 模式下发现问题时真的推手机（演练样本永远不推）"
+        type: boolean
+        default: false
+
+permissions:
+  actions: read      # 读 run 和 job
+  contents: read
+
+# 不并发：两轮同时跑会各推一条
+concurrency:
+  group: runner-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    name: Can self-hosted runners take jobs?
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 退出码 2 = 有问题（含 self-error）。先不让 job 变红（continue-on-error）：中间还要去重、推送，最后一步再红
+      - name: 查 runner 能不能接活
+        id: check
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCENARIO: ${{ inputs.scenario }}
+          RUNNERS: macos-heavy-main=macos-heavy,quitenote-ui-xyz=quitenote-ui
+        run: |
+          args=()
+          IFS=',' read -r -a pairs <<< "$RUNNERS"
+          for pair in "${pairs[@]}"; do
+            if [ -n "$pair" ]; then args+=(--runner "$pair"); fi
+          done
+          if [ -n "$SCENARIO" ] && [ "$SCENARIO" != "real" ]; then args+=(--scenario "$SCENARIO"); fi
+          python3 tools/validate_runner_health.py "${args[@]}" --state-out state.json
+
+      - name: 这个问题集合今天（UTC）已经提醒过了吗
+        id: dedup
+        if: steps.check.outputs.ok == 'false'
+        uses: actions/cache/restore@v4
+        with:
+          path: runner-heartbeat.marker
+          key: runner-heartbeat-${{ steps.check.outputs.signature }}-${{ steps.check.outputs.day }}
+          lookup-only: true
+
+      # 必须排在「记下这次提醒」之前：标记只在真的推出去了以后才写。脚本退出码 3 = 没推出去
+      # （HTTP 非 2xx / 异常 / 没配 PHONE_PUSH_URL）；这一步失败但 job 继续，标记不写，下一轮重试。
+      - name: 推手机
+        id: push
+        if: steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true' && (github.event_name == 'schedule' || inputs.push == true) && (github.event_name == 'schedule' || inputs.scenario == '' || inputs.scenario == 'real')
+        continue-on-error: true
+        env:
+          PUSH_URL: ${{ secrets.PHONE_PUSH_URL }}
+        run: |
+          if [ -z "$PUSH_URL" ]; then
+            echo "::warning::PHONE_PUSH_URL 未配置，跳过"
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 3
+          fi
+          code=0
+          python3 tools/validate_runner_health.py --notify --state-in state.json --push-url "$PUSH_URL" || code=$?
+          if [ "$code" -eq 0 ]; then echo "result=pushed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+          exit "$code"
+
+      - name: 记下这次提醒
+        id: mark
+        if: steps.check.outputs.ok == 'false' && steps.dedup.outputs.cache-hit != 'true' && ((github.event_name != 'schedule' && inputs.scenario != '' && inputs.scenario != 'real') || steps.push.outcome == 'success')
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: echo "alerted at $(date -u +%FT%TZ), run ${RUN_ID}" > runner-heartbeat.marker
+
+      - name: 把提醒标记存进 cache（同一个 key 存不进去，所以同一天只会有第一条）
+        if: steps.mark.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: runner-heartbeat.marker
+          key: runner-heartbeat-${{ steps.check.outputs.signature }}-${{ steps.check.outputs.day }}
+
+      - id: summary
+        name: 摘要
+        if: always()
+        env:
+          EVENT: ${{ github.event_name }}
+          SCENARIO: ${{ inputs.scenario }}
+          DRILL: ${{ github.event_name != 'schedule' && inputs.scenario != '' && inputs.scenario != 'real' }}
+          PUSH_INPUT: ${{ inputs.push }}
+          OK: ${{ steps.check.outputs.ok }}
+          SIGNATURE: ${{ steps.check.outputs.signature }}
+          DAY: ${{ steps.check.outputs.day }}
+          ALERTED_TODAY: ${{ steps.dedup.outputs.cache-hit }}
+          PUSH_RESULT: ${{ steps.push.outputs.result }}
+          MARK_OUTCOME: ${{ steps.mark.outcome }}
+          PROBLEMS: ${{ steps.check.outputs.problems }}
+        run: |
+          if [ "$DRILL" = "true" ]; then push_text="演练样本不推"
+          elif [ "$OK" != "false" ]; then push_text="没有问题，不需要"
+          elif [ "$ALERTED_TODAY" = "true" ]; then push_text="今天已提醒过，不推"
+          elif [ "$EVENT" != "schedule" ] && [ "$PUSH_INPUT" != "true" ]; then push_text="手动运行且没勾 push，不推"
+          elif [ "$PUSH_RESULT" = "pushed" ]; then push_text="已推送"
+          elif [ "$PUSH_RESULT" = "failed" ]; then push_text="推送失败"
+          else push_text="没有推（看上面的步骤）"; fi
+          if [ "$MARK_OUTCOME" = "success" ]; then mark_text="已记（今天同一个问题集合不再推）"
+          elif [ "$OK" != "false" ]; then mark_text="没有问题，不需要"
+          elif [ "$ALERTED_TODAY" = "true" ]; then mark_text="今天已经记过（命中去重）"
+          elif [ "$PUSH_RESULT" = "failed" ]; then mark_text="推送没成功，没记（下一轮会重试）"
+          else mark_text="没推出去，没记"; fi
+          {
+            echo "## Runner heartbeat"
+            echo ""
+            echo "- 触发：\`${EVENT}\`，scenario：\`${SCENARIO:-（无）}\`"
+            echo "- 结论：$([ "$OK" = "true" ] && echo '都能接活' || echo '**有 runner 接不了活**')"
+            echo "- 指纹：\`${SIGNATURE}\`，UTC 日：\`${DAY}\`，今天已提醒过：\`${ALERTED_TODAY:-false}\`"
+            echo "- 推送：${push_text}"
+            echo "- 标记：${mark_text}"
+            if [ -n "$PROBLEMS" ]; then echo "- 问题："; printf '%s\n' "$PROBLEMS" | sed 's/^/  - /'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 演练样本不变红：红色的心跳只代表真实状态有问题。
+      # check 这一步自己没跑成（用法错误之类，连输出都没有）也要红，否则「看门狗哑了」是绿的。
+      - name: 有问题就让这一轮变红
+        id: final
+        if: always() && (github.event_name == 'schedule' || inputs.scenario == '' || inputs.scenario == 'real')
+        env:
+          OK: ${{ steps.check.outputs.ok }}
+          SIGNATURE: ${{ steps.check.outputs.signature }}
+        run: |
+          if [ "$OK" = "false" ]; then
+            echo "::error::自托管 runner 接不了活（指纹 ${SIGNATURE}，明细见上面的步骤和摘要）"
+            exit 2
+          fi
+          if [ "${{ steps.check.outcome }}" != "success" ]; then
+            echo "::error::心跳自己没跑成，看上面的步骤日志"
+            exit 1
+          fi

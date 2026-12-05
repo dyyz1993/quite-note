@@ -31,6 +31,14 @@
 - **CI**：修了「App Store 风味」检查一处时好时坏的失败——生成「快捷指令」动作的元数据时，脚本取「最新修改的常量文件」所在的目录；
   而测试 target 的中间产物和 App 模块在同一个目录下，增量编译后最新的那份常落在测试 target 那边（里面没有任何动作符号），
   元数据生成不出来、检查直接红。以前的轮次没红只是碰巧 App 模块的文件最后写（2026-12-06 实锤）。现在只认 App 模块自己的常量文件
+- **自托管 runner 心跳**（`runner-heartbeat.yml`，每小时，跑在 GitHub 托管 runner 上）：只读 Actions API 的 run 和 job
+  （GITHUB_TOKEN 读不了 runner 列表——那个接口要 Administration 权限，实测 403）。job 排队超过 20 分钟而它所属的 runner
+  闲着没人接、job 跑了超过 90 分钟没完、同一台 runner 接连 3 个 job 都没跑到业务步骤就失败、心跳自己查 API 失败——
+  出现任一种就推手机，同一个问题集合同一个 UTC 日只推一次（标记只在真的推出去之后才写，推送失败下一轮重试）。
+  局限：runner 空闲时离线、又没有 job 排队时看不出来，下一个 job 排队 20 分钟会被抓到。
+  起因：2026-11-30 → 12-03 代理一掉线，冒烟闸门静默停摆 3 天没人知道。
+  判定和推送在 `tools/validate_runner_health.py`；workflow 可以手动演练各条路径（内置样本，不查真实状态、不真推）；
+  改 workflow 前跑 `tools/validate_runner_heartbeat_workflow.py`（解析 + 把每段 run 原样在本地演一遍，10 幕）
 
 ## [1.10.0] - 2026-12-05
 
