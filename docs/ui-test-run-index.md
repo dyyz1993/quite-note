@@ -62,6 +62,7 @@ gh run download <run-id> \
 | 2026-12-03 | - | [c5ddab941c0df566cf5012ef498fd83c9da49cbe](https://github.com/dyyz1993/quite-note/actions/runs/47042802604) | `v1.8.1-24-gc5ddab9` | 47042802604 | `ui-20261203-053114-c5ddab94` | full | PASS | 9/9 用例全过；合并 PR #38（**界面音效第一批**：复制 / 粘贴 / 保存 / 快门 / 录屏开始结束 / 出错，7 个 macOS 系统音效）后的 main 首轮。App 日志 `界面音效已启动：总开关 开 · 复制时响 开`；冒烟期间测试机 TCC 日志里麦克风事件 0 条、无 hang-sample。这个 PR 的前两版在 CI 冒烟上翻过车：① 主线程 `NSSound.play()` 卡住 → 「点复制后截图遮罩没有收起」（真因是麦克风授权框在等人点，不是初始化慢）；② 后台播放版过了但截图里挂着授权框。最终走 `AudioServicesPlaySystemSound`（进程外播放、不弹框），见错题本 2026-12-03 条 |
 | 2026-12-03 | - | [d4cc649112c4af94d85e8e6f418a123dba2d2be9](https://github.com/dyyz1993/quite-note/actions/runs/47044862199) | `v1.8.1-29-gd4cc649` | 47044862199 | `ui-20261203-055034-d4cc6491` | full | PASS | 9/9 用例全过；合并 PR #39（闸门补丁：上一轮冒烟自己的合成输入不算占用（`last-run.json`）、系统弹窗任何层都算占用、构建脚本改动不算画廊重点）后的 main 首轮。launch 4329ms、clipboard 1825ms、launcher 3511ms、settings 8378ms、screenshot-toolbar 37555ms（874→640 / 370→370）。闸门输出里第一次带上 `last_run`（读到 PR #39 冒烟写的标记） |
 | 2026-12-03 | v1.9.0 | [e325680306a9431e6164fe6810af5ef02d91ce10](https://github.com/dyyz1993/quite-note/actions/runs/47048458100) | `v1.9.0` | 47048458100 | `ui-20261203-062022-e3256803` | full | PASS | 9/9 用例全过；发版提交（PR #41，只切 CHANGELOG 段；代码与 `d4cc649` 相同）合并后的 main 首轮，tag v1.9.0 打在该提交上。闸门放行（键鼠空闲 1709s，带 `last_run`）；收口认出发版轮 2 份不占名额（v1.8.1 + v1.9.0 的证据都留着），删 0 份。发版流水线 run [47048480989](https://github.com/dyyz1993/quite-note/actions/runs/47048480989) 成功，DMG 实物核对 36 项全过（12,214,679 字节，通用架构，Developer ID `296D6285…`，appcast 10 个版本带 EdDSA）。**发版时抓到一个问题**：线上 appcast 停在 1.8.1——PR #36 把 Pages 来源切成 GitHub Actions 后，release.yml 用 GITHUB_TOKEN 推 gh-pages 不触发 push 事件，pages.yml 没跑；手工派发才上线。已修（PR #42：release.yml 自己派发 pages.yml 并盯到结束） |
+| 2026-12-05 | - | [4696825dcf5aa7bcfef29090af92b3c8d5f0d452](https://github.com/dyyz1993/quite-note/actions/runs/47487103049) | `v1.9.0-10-g4696825` | 47487103049 | `ui-20261205-061509-4696825d` | full | PASS | 9/9 用例全过；合并 PR #44（**左侧类型图标的悬停说明** + **冒烟套件 1.6.0**）后的 main 首轮。flash-notes 从「面板在屏」变成真鼠标悬停：先点空桌面收掉 launch 留下的状态菜单，再依次停在七颗类型图标上，每个都要过三关——说明卡的三段文字进了 AX 树、位置在左侧栏右缘之外且停在图标那一行、全屏截图里图标右侧那条带相对基准帧变化 ≥ 200 采样点（实测 6669–7337）；最后鼠标挪开、文字退出 AX 树。25948ms，八张裁到面板附近的截图逐张看过（main 这轮、PR 轮 d4fe9502、测试机 lab 各看过一遍）。**红证**：同一断言在改动前的包 f1fbac9c 上失败于 `sidebar filter button '筛选纯文本' not in AX tree`。其余用例与上一行一致：clipboard 3597ms（3 条命中 + 详情）、launcher 3471ms（0.2s 出结果）、settings 8206ms、screenshot-toolbar 37891ms（874→640 / 370→370）。闸门从本轮起把通知中心的横幅 / 提醒也算作占用（一条「后台项目已添加」的提醒此前在测试机右上角挂了至少 20 分钟、截图角上全有它，已关掉） |
 
 ## 当前验收范围
 
@@ -70,7 +71,8 @@ gh run download <run-id> \
 - screenshot-toolbar 走真鼠标：从状态菜单发起会话，拖出选区，点文字组换工具；断言选中高亮还停在点击处（右缘选区允许 234pt 贴边让位）且主栏真的变宽，最后点「复制」结束会话。冒烟环境里键盘事件到不了应用，ESC / ⌘C 不在覆盖范围内。
 - **「能搜索」是真断言（套件 1.5.0，2026-12-03 起）**：clipboard 搜索后要有 ≥ 3 条命中行 + 详情可见；launcher 搜索 `quite` 后结果行里要有 Quite Note Dev 且面板上不再有「正在扫描」。截图在断言之后才拍，拍到的是结果。
 - **测试机有人在用就不跑**（`check_host_idle.py`，写在 `run_ui_smoke.sh` 开头）：最近 120 秒有键鼠输入（上一轮冒烟自己的除外）或屏幕上有别的应用 / 系统弹窗 → 整轮不跑，退出 3。
-- `flash-notes`、`settings` 仍是确定性面板存在性 / AX flow 检查；逐页设置巡检继续按 `operations.json` 增强。
+- **`flash-notes` 是真鼠标悬停（套件 1.6.0，2026-12-05 起）**：真指针依次停在左侧栏七颗类型图标上，悬停说明要过三关（三段文字进 AX 树、位置在图标右侧那一行、全屏截图里图标右侧确实画出了东西），鼠标挪开后消失；全程不点按钮、不切筛选（筛选态「已筛选 · 再点取消」只用一次性探针看过）。
+- `settings` 仍是确定性的 AX flow 检查；逐页设置巡检继续按 `operations.json` 增强。
 - 每张截图带说明、「本轮重点 / 基础回归」分段的画廊：<https://dyyz1993.github.io/quite-note/ui-evidence/>。
 
 ## 维护规则

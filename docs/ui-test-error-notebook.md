@@ -370,3 +370,23 @@
 - Root cause: `/bin/bash` 3.2.57 把 ≥ 0x80 的字节当作合法变量名字符（`legal_variable_char`），`LC_ALL=C` 时正常、`en_US.UTF-8` / `zh_CN.UTF-8` 时都吞；zsh 和 Linux 上的 bash 5 没这个问题（CI 上同一行跑过），所以只有本机复跑 workflow run 段时才炸
 - Fix / Prevention: 变量后面紧跟非 ASCII 字符（中文、全角标点）一律写 `${VAR}`；已修 `pages.yml` 1 处、`build-app.sh` 3 处。写 workflow 的 run 段时中文提示里的变量都加花括号
 - Evidence: `LC_ALL=en_US.UTF-8 /bin/bash -c 'X=abc; echo "（MD5: $X），"'` → `（MD5: <乱码>，`；加花括号后原样打印
+
+## 2026-12-05 · 悬停说明冒烟（套件 1.6.0）：状态菜单吞悬停事件、按钮的 AX 范围并进了说明卡、通知中心的提醒挂屏而闸门没拦
+
+- Version / Commit / Run: feat/sidebar-hover-label @ 1e200fd → 25a5f43；测试机手工 run（经 `gui_smoke_launcher` 队列提交 driver）`/tmp/qn-sidebar-hover/runs/{probe,red-old,green-new,green3,axprobe2,selected}`
+- Symptom:
+  1. 状态菜单开着时，真鼠标停在左侧栏图标上，高亮和悬停说明都不出来；
+  2. `sidebar filter button '筛选纯文本' is not inside the left column: frame=[670, 118, 183.7, 46]`——按钮的无障碍范围宽 184pt；
+  3. 四轮手工冒烟的每张截图右上角都有一条「后台项目已添加」的提醒，占用闸门一直报空闲。
+- Root cause / 通道事实（xyz-mac 实测）:
+  1. launch 用例把状态菜单留在展开状态（见 11-28 条第 4 点）；**菜单开着时菜单跟踪循环吃掉悬停事件**。对菜单栏 extra 再 AXPress 收不掉菜单，但**点一下空桌面（x=40、屏幕中线）能收掉**——顺带让 Dev App 退到后台，而 `onHover` 在 App 处于后台时照常触发，这正是用户日常悬停面板的状态。
+  2. `.accessibilityLabel` 写在 `.background { 说明卡 }` 之后时，按钮这个无障碍元素的范围 = 图标 ∪ 右侧的说明卡（卡片 `accessibilityHidden` / opacity 0 时也照样并进去）。顺序调过来（先 `accessibilityLabel` 再 `.background`）范围就只在图标上：未悬停 20×20、悬停时 41.8×41.8（高亮底）。冒烟的悬停点因此不能取 AX 范围的中心（那落在记录列表上），取侧边栏的水平中心。
+  3. 通知中心的横幅 / 提醒画在一块整屏透明画布上（层 23）；提醒在屏时画布出现在 `kCGWindowListOptionOnScreenOnly` 列表里（owner 名随系统语言变，中文系统是「通知中心」），关掉后就不在屏。闸门原来只看层 0。
+  4. 旧包（f1fbac9c）上系统 `.help` tooltip 其实会出：0.4s 没有、2.5s 有（CGWindowList 多一个 103 层的 57×18pt 小窗，贴在光标下方）。慢 + 小，用户一直没注意到——不是不工作。
+- Fix / Prevention:
+  - flash-notes：先点空桌面收菜单（AX 轮询确认下拉消失，3 秒没收掉就报错），再逐个图标悬停；悬停点 = `sidebar_filter_geometry()`（侧边栏水平中心 + 按钮垂直中心）。
+  - `check_host_idle.py`：`BANNER_OWNERS = {"NotificationCenter", "通知中心"}` 的窗口不分层、只要在屏就算占用。真机红证：`osascript -e 'display notification …'` 的横幅在屏时闸门输出 `通知中心的通知横幅（1 个）`，横幅自动消失后不再计。
+  - 提醒挂住了的关法（三步实测）：提醒节点上的自定义动作按不动（`AXUIElementCopyActionNames` 给出的是 `"Name:关闭\nTarget:0x0\nSelector:(null)"` 整串，返回 -1）；悬停后露出的 `AXButton:关闭` 的 AXPress 同样返回 -1；**真鼠标点「关闭」才行**——指针先挪开再停进横幅（原地不动不触发悬停），按钮的 AX 帧不一定拿得到，拿不到就点横幅左上角 (x+4.5, y+4)。别点正文，会打开「登录项」系统设置。脚本：`~/.agents/projects/quite-note/e2e-sticky/dismiss_notification.py`。
+  - 这条提醒的来源是 `com.quitenote.runner-proxy-watch`（`/bin/zsh` 起的 LaunchAgent）：macOS 13 把新登记的后台项目报成「“zsh”是可在后台运行的项目」。
+  - 手工经 launcher 队列连跑：手工提交脚本不写 `last-run.json`，上一轮的合成输入会让闸门拦 2 分钟（等就行，别伪造标记）；按名字 `import computer_use_smoke` 会拿到 launcher 缓存的旧模块（`sys.modules.pop` + 把自己的目录插到 `sys.path` 最前）；driver 刚启动时面板可能还没进 CGWindowList / AXWindows，要先轮询。
+- Evidence: `probe-report.json`（tooltip 窗口 0.4s 无 / 2.5s 有；七颗按钮 20×20、间距 48）；`red-old`（flash-notes FAIL：`not in AX tree`）；`green3`（7/7，像素采样 6669–7337，八张截图逐张看过）；`axprobe2`（按钮范围 20×20、悬停 41.8×41.8，说明卡三段文字 x=728 起）；`selected`（点一下「截图」后卡片显示「已筛选 · 再点取消」、按钮名变「取消筛选截图」）
