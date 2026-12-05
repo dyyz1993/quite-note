@@ -45,9 +45,12 @@ struct ScreenshotPanelVisibility: Equatable {
 
     /// 会话结束后前台怎么还。截图会话期间本 App 一直是前台（截图面板要收键盘）；
     /// 面板收起、浮球放回之后前台要是还留在本 App，键盘输入会落进一个没有 key 窗口的应用。
-    func focusHandoff(ourWindowIsKey: Bool, appIsActive: Bool, hasPreviousApp: Bool) -> FocusHandoff {
+    /// 浮球不做"重新成为 key"：浮球平时就不持有 key（悬停才借、移开即还），截图结束时鼠标
+    /// 多半已经不在球上，让它重新 key 没有东西来还。
+    func focusHandoff(ourWindowIsKey: Bool, appIsActive: Bool, hasPreviousApp: Bool,
+                      panelIsBall: Bool = false) -> FocusHandoff {
         guard appIsActive, !ourWindowIsKey else { return .none }
-        if wasKey { return .makePanelKey }
+        if wasKey && !panelIsBall { return .makePanelKey }
         return hasPreviousApp ? .activatePreviousApp : .deactivate
     }
 }

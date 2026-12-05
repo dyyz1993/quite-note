@@ -78,6 +78,19 @@ final class ScreenshotPanelVisibilityTests: XCTestCase {
                        .deactivate)
     }
 
+    /// 浮球不做"重新成为 key"：鼠标悬停在球上时按了截图热键，球当时是 key，
+    /// 但截图结束时鼠标早已不在球上——让它重新 key 就没人来还，前台还是还给上一个应用
+    func testBallDoesNotTakeKeyBackEvenIfItWasKey() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: true))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: true,
+                                               panelIsBall: true),
+                       .activatePreviousApp)
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: false,
+                                               panelIsBall: true),
+                       .deactivate)
+    }
+
     func testFocusIsLeftAloneWhenAppIsNotActiveOrAnotherWindowIsKey() {
         var visibility = ScreenshotPanelVisibility()
         XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: false))

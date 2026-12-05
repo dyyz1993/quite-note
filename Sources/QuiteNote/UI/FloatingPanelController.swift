@@ -501,7 +501,8 @@ final class FloatingPanelController {
             let handoff = self.screenshotVisibility.focusHandoff(
                 ourWindowIsKey: NSApp.keyWindow != nil,
                 appIsActive: NSApp.isActive,
-                hasPreviousApp: previousApp?.isTerminated == false)
+                hasPreviousApp: previousApp?.isTerminated == false,
+                panelIsBall: self.focusProvider.mode == .floatingBall)
             switch handoff {
             case .none:
                 return
