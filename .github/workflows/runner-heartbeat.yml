@@ -121,7 +121,8 @@ jobs:
           path: runner-heartbeat.marker
           key: runner-heartbeat-${{ steps.check.outputs.signature }}-${{ steps.check.outputs.day }}
 
-      - name: 摘要
+      - id: summary
+        name: 摘要
         if: always()
         env:
           EVENT: ${{ github.event_name }}
@@ -157,7 +158,7 @@ jobs:
             echo "- 推送：${push_text}"
             echo "- 标记：${mark_text}"
             if [ -n "$PROBLEMS" ]; then echo "- 问题："; printf '%s\n' "$PROBLEMS" | sed 's/^/  - /'; fi
-          } >> "$GITHUB_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # 演练样本不变红：红色的心跳只代表真实状态有问题。
       # check 这一步自己没跑成（用法错误之类，连输出都没有）也要红，否则「看门狗哑了」是绿的。

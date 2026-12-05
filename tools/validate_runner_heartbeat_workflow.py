@@ -42,9 +42,26 @@ WORKFLOW = os.path.join(REPO, ".github/workflows/runner-heartbeat.yml")
 SCRIPT = os.path.join(REPO, "tools/validate_runner_health.py")
 ALLOWED_USES = {"actions/checkout@v4", "actions/cache/restore@v4", "actions/cache/save@v4"}
 ALLOWED_TRIGGERS = {"schedule", "workflow_dispatch"}
-# GitHub runner 真实会给 run: 步骤的默认变量（模拟器只许从这里补环境；GITHUB_TOKEN 故意不在里面）
-DEFAULT_ENV = ("PATH", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_SERVER_URL", "RUNNER_TEMP",
-               "HOME", "GITHUB_OUTPUT", "GITHUB_SUMMARY")
+# GitHub runner 真实会给 run: 步骤的默认变量：官方文档「Default environment variables」那张表（2026-12-06 抄），
+# 加上 HOME / PATH。模拟器只许从这里补环境；GITHUB_TOKEN 故意不在里面。
+# 这张表本身也会错：PR #57 的摘要步骤把 GITHUB_STEP_SUMMARY 写成了 GITHUB_SUMMARY，而当时这里的表凭空列了
+# GITHUB_SUMMARY——本地 10 幕全绿，合并后第一次真实演练摘要步骤就红了（run 47558078331）。
+# 所以表必须是文档里的真名字，且 run: 段引用的每个默认变量都要在表里或在本步骤的 env: 里（static_problems）
+DEFAULT_ENV = ("CI", "GITHUB_ACTION", "GITHUB_ACTION_PATH", "GITHUB_ACTION_REPOSITORY", "GITHUB_ACTIONS", "GITHUB_ACTOR",
+               "GITHUB_API_URL", "GITHUB_BASE_REF", "GITHUB_ENV", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH",
+               "GITHUB_GRAPHQL_URL", "GITHUB_HEAD_REF", "GITHUB_JOB", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_REF",
+               "GITHUB_REF_NAME", "GITHUB_REF_PROTECTED", "GITHUB_REF_TYPE", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_OWNER",
+               "GITHUB_RETENTION_DAYS", "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_SERVER_URL",
+               "GITHUB_SHA", "GITHUB_STEP_SUMMARY", "GITHUB_TRIGGERING_ACTOR", "GITHUB_WORKFLOW", "GITHUB_WORKFLOW_REF",
+               "GITHUB_WORKFLOW_SHA", "RUNNER_DEBUG", "RUNNER_NAME", "RUNNER_OS", "RUNNER_TEMP", "RUNNER_TOOL_CACHE",
+               "RUNNER_WORKSPACE", "HOME", "PATH")
+# run: 段里引用默认变量的写法：$GITHUB_X / ${GITHUB_X} / $RUNNER_X / $CI
+DEFAULT_VAR_RE = re.compile(r"\$\{?(GITHUB_[A-Z0-9_]+|RUNNER_[A-Z0-9_]+|CI)\}?")
+
+
+def referenced_default_vars(step):
+    """这个步骤的 run: 段引用了哪些默认变量（名字写错的那个也会被列出来，交给 static_problems 判）。"""
+    return set(DEFAULT_VAR_RE.findall(step.get("run") or ""))
 JOB = "heartbeat"
 PUSH_TITLE = "Quite Note CI runner 接不了活"
 
@@ -368,7 +385,7 @@ def simulate(doc, *, event, inputs, cache, api, push, push_url=None):
             else:
                 env = {k: v for k, v in os.environ.items() if k in DEFAULT_ENV}
                 env.update({render(k, ctx): render(v, ctx) for k, v in (step.get("env") or {}).items()})
-                env.update(HOME=work, GITHUB_OUTPUT=output_file, GITHUB_SUMMARY=summary_file,
+                env.update(HOME=work, GITHUB_OUTPUT=output_file, GITHUB_STEP_SUMMARY=summary_file,
                            GITHUB_EVENT_NAME=event, GITHUB_RUN_ID="4242", GITHUB_REPOSITORY="o/r",
                            GITHUB_SERVER_URL="https://github.com", RUNNER_TEMP=os.path.join(work, "tmp"))
                 env["QN_HEALTH_API_ROOT"] = api.url      # 测试钩子：让脚本连本地假 API
@@ -432,6 +449,14 @@ def static_problems(doc):
     if "${{ secrets.GITHUB_TOKEN }}" not in str((check.get("env") or {}).get("GITHUB_TOKEN", "")):
         problems.append("check 步骤必须用 env 把 secrets.GITHUB_TOKEN 传进去（run: 步骤的默认环境里没有它，"
                         "脚本会以用法错误退出、心跳是死的且是绿的）")
+    # run: 段引用的默认变量必须真的存在：名字写错（GITHUB_SUMMARY ≠ GITHUB_STEP_SUMMARY）在真实环境里是空串，
+    # 重定向到空文件名直接让步骤失败——PR #57 合并后的第一次演练就是这么红的
+    for step in job["steps"]:
+        declared = set(step.get("env") or {})
+        for name in sorted(referenced_default_vars(step) - declared):
+            if name not in DEFAULT_ENV:
+                problems.append(f"步骤「{step.get('name') or step.get('id')}」用了 ${name}：它不是 GitHub runner 的默认环境变量，"
+                                "也不在本步骤的 env: 里（真实环境里是空串）")
     # 去重语义 = 「真的推出去了才记标记」：记标记的步骤必须排在推送之后，存 cache 必须以记标记成功为条件
     if "mark" in order and "push" in order and order["mark"] < order["push"]:
         problems.append("记标记的步骤（mark）必须排在推送步骤（push）之后：先记后推，推失败了就不会再提醒")
