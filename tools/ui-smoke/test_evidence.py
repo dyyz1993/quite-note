@@ -405,6 +405,20 @@ class SidebarHoverAssertionTests(unittest.TestCase):
         # green: the row tolerance covers the card hanging a little above/below the icon
         self.assertEqual(smoke.sidebar_hover_label_problems(self.card(y=81.0), self.PANEL, self.BUTTON, self.TEXTS), [])
 
+    def test_hover_point_is_the_icon_not_the_button_frame_centre(self):
+        # measured on xyz-mac 2026-12-05: the button's AX frame also covers the
+        # hover card to its right (184pt wide, even while the card is hidden),
+        # so its own centre lies over the record list, not over the icon
+        wide = [670.0, 118.0, 183.7, 46.0]
+        point, inside = smoke.sidebar_filter_geometry(wide, self.PANEL)
+        self.assertTrue(inside)
+        self.assertEqual(point, (self.PANEL[0] + 32.0, 141.0))
+        # an icon-only frame (the same button on builds without the card) lands on the same point
+        self.assertEqual(smoke.sidebar_filter_geometry([670.0, 131.0, 20.0, 20.0], self.PANEL), (point, True))
+        self.assertEqual(smoke.row_frame(point), [670.0, 131.0, 20.0, 20.0])
+        # red: a button outside the left column (panel-header gear) is not a sidebar filter
+        self.assertFalse(smoke.sidebar_filter_geometry([1124.0, 63.0, 28.0, 38.0], self.PANEL)[1])
+
     def test_changed_samples_counts_a_painted_card_only_inside_the_strip(self):
         # The strip is the panel area right of the sidebar on the icon's row.
         strip = (714.0, 81.0, 1168.0, 193.0)

@@ -8,7 +8,7 @@
 判「有人在用」的三个信号，任一命中即停：
   1. 最近 120 秒内有键盘 / 鼠标 / 触控板输入（IOHIDSystem 的 HIDIdleTime）；
   2. 屏幕上有不属于冒烟基础设施的窗口（按窗口 owner 判断，层 0、尺寸 ≥ 80x40、不透明；系统弹窗
-     UserNotificationCenter / CoreServicesUIAgent 不分层，只要在屏就算）；
+     UserNotificationCenter / CoreServicesUIAgent 和通知中心的横幅 / 提醒不分层，只要在屏就算）；
   3. 前台应用不是访达 / 桌面（只记录；和 1 同时成立才停——人离开后前台停在别的应用是常态）。
 
 冒烟自己的合成输入也会重置 HIDIdleTime，所以连续两轮 CI 冒烟背靠背时，第二轮会被信号 1 误拦。
@@ -42,6 +42,10 @@ ALLOWED_OWNERS = {
 # 系统弹窗（TCC 授权框、提示框）挂在高窗口层，按「层 0」过滤会漏：2026-12-03 一个麦克风授权框在屏幕上
 # 挂了 14 分钟、跨了两轮冒烟，截图里全有它，闸门一次没拦。这些进程的窗口只要在屏就算占用
 PROMPT_OWNERS = {"UserNotificationCenter", "CoreServicesUIAgent"}
+# 通知中心的横幅 / 提醒画在一块整屏透明画布上（层 23）：画布出现在「在屏」列表里 = 屏幕角上有通知正显示着，
+# 提醒关掉它就不在屏了（2026-12-05 实测）。那天一条「后台项目已添加」的提醒在测试机右上角挂了至少 20 分钟、
+# 跨了四轮手工冒烟，截图角上全有它，闸门一次没拦（不在层 0）。名字随系统语言变：中文系统叫「通知中心」
+BANNER_OWNERS = {"NotificationCenter", "通知中心"}
 # 「前台是桌面」按 bundle id 判：中文系统上访达显示为「访达」，按名字比会把它当成别的应用
 DESKTOP_BUNDLE = "com.apple.finder"
 # 上一轮冒烟自己写的 {"run_id", "start", "end"}（epoch 秒）。run_ui_smoke.sh 里是同一个路径，改一处要改两处
@@ -85,7 +89,8 @@ def idle_seconds() -> int:
 
 
 def foreign_windows(owners_allowed=ALLOWED_OWNERS, enumerate_windows=None) -> dict:
-    """屏幕上（层 0、可见、不透明、尺寸 ≥ 80x40）不属于白名单 owner 的窗口，按 owner 计数。
+    """屏幕上（层 0、可见、不透明、尺寸 ≥ 80x40）不属于白名单 owner 的窗口，按 owner 计数；
+    系统弹窗和通知中心的横幅不分层，只要在屏就算。
 
     enumerate_windows：返回窗口字典列表的函数，缺省用 CGWindowListCopyWindowInfo（单测传假的）。"""
     if enumerate_windows is None:
@@ -97,6 +102,9 @@ def foreign_windows(owners_allowed=ALLOWED_OWNERS, enumerate_windows=None) -> di
         bounds = w.get("kCGWindowBounds", {})
         owner = w.get("kCGWindowOwnerName", "?")
         if bounds.get("Width", 0) < 80 or bounds.get("Height", 0) < 40 or w.get("kCGWindowAlpha", 1) <= 0:
+            continue
+        if owner in BANNER_OWNERS:
+            owners[f"{owner}的通知横幅"] += 1
             continue
         if w.get("kCGWindowLayer", 0) != 0 and owner not in PROMPT_OWNERS:
             continue

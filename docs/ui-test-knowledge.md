@@ -95,9 +95,10 @@
 | `Sources/QuiteNote/App/` | launch |
 
 **测试机有人在用就不跑**（`tools/ui-smoke/check_host_idle.py`，写在 `run_ui_smoke.sh` 开头，CI 和手工都拦）：最近 120 秒有键鼠输入、
-或屏幕上有不属于冒烟基础设施的窗口（层 0、≥ 80x40、不透明；系统弹窗 UserNotificationCenter / CoreServicesUIAgent 不分层、不能白名单）就退出 3（BLOCKED），不截屏、不合成输入——整屏截图会传到公开仓库，
+或屏幕上有不属于冒烟基础设施的窗口（层 0、≥ 80x40、不透明；系统弹窗 UserNotificationCenter / CoreServicesUIAgent 和通知中心的横幅 / 提醒不分层、不能白名单）就退出 3（BLOCKED），不截屏、不合成输入——整屏截图会传到公开仓库，
 2026-12-03 有人在测试机上聊微信时跑的一次手工冒烟把聊天窗口拍了进去（未上传，已删）。被拦时等机器空出来 `gh run rerun <id> --failed`。
 冒烟自己的合成输入也算键鼠输入，所以每轮把 `[开始, 结束]` 写进 `/tmp/quitenote-ui-smoke/last-run.json`：最近一次输入落在这个窗口（+2 秒）里就是上一轮自己的，不拦——背靠背的 CI 冒烟不会误伤；冒烟结束后有人碰了键鼠照常拦。拿不到键鼠空闲时间 / 枚举不了窗口一律按占用处理（`--ui-python` 要给带 PyObjC 的解释器）。
+通知中心的横幅 / 提醒同理：它的整屏画布只要在「在屏」列表里就算占用（2026-12-05 一条「后台项目已添加」的提醒在右上角挂了至少 20 分钟、截图角上全有它，层 0 过滤没拦）。提醒挂住了先关掉再重跑：`AXPress` 对它的「关闭」按钮和自定义动作都返回 -1，要用真鼠标——指针先挪开再停进横幅（原地不动不触发悬停），点左上角露出的「关闭」（`~/.agents/projects/quite-note/e2e-sticky/dismiss_notification.py`）。
 
 ## Computer Use 最短路径
 

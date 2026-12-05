@@ -1111,6 +1111,26 @@ def sidebar_hover_label_problems(entries, panel, button_frame, texts):
     return problems
 
 
+def row_frame(point):
+    """Square frame around a hover point, for the label's row tolerance."""
+    x, y = point
+    return [x - 10.0, y - 10.0, 20.0, 20.0]
+
+
+def sidebar_filter_geometry(button_frame, panel):
+    """(hover point, inside the sidebar column) for a sidebar filter button.
+
+    The icon sits on the sidebar's horizontal centre; the button's AX frame may
+    also cover the hover card to its right (even unhovered), so its own centre
+    is not the icon and must not be the hover target.
+    """
+    bx, by, bw, bh = button_frame
+    center_y = by + bh / 2
+    inside = (panel[0] <= bx < panel[0] + SIDEBAR_WIDTH_PT
+              and panel[1] < center_y < panel[1] + panel[3])
+    return (panel[0] + SIDEBAR_WIDTH_PT / 2.0, center_y), inside
+
+
 def frame_is_full_display(path: Path, display_size) -> bool:
     """Is this PNG the whole main display (screencapture -x)? An app-rendered
     window frame has a completely different aspect ratio and no screen origin."""
@@ -1241,11 +1261,11 @@ def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
         if button is None or not button.get("frame"):
             raise RuntimeError(f"sidebar filter button {button_desc!r} not in AX tree; "
                                f"tree={summarize_entries(entries, 60)}")
-        bx, by, bw, bh = button["frame"]
-        if not (panel[0] <= bx and bx + bw <= panel[0] + SIDEBAR_WIDTH_PT and panel[1] < by < panel[1] + panel[3]):
+        point, inside = sidebar_filter_geometry(button["frame"], panel)
+        if not inside:
             raise RuntimeError(f"sidebar filter button {button_desc!r} is not inside the left column: "
                                f"frame={button['frame']} panel={panel}")
-        buttons.append((key, button_desc, name, description, button["frame"]))
+        buttons.append((key, button_desc, name, description, point))
 
     _move_cursor(SIDEBAR_HOVER_PARK_X, height / 2.0)
     time.sleep(SIDEBAR_HOVER_SETTLE_SECONDS)
@@ -1260,15 +1280,14 @@ def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
 
     measured = []
     shots = [Path(rest_rel).name] if rest_rel else []
-    for key, button_desc, name, description, frame in buttons:
-        bx, by, bw, bh = frame
-        _move_cursor(bx + bw / 2.0, by + bh / 2.0)
+    for key, button_desc, name, description, point in buttons:
+        _move_cursor(*point)
         texts = (name, description, SIDEBAR_HOVER_UNFILTERED_HINT)
         problems = ["not polled yet"]
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             current = collect_window_entries(driver)
-            problems = sidebar_hover_label_problems(current, panel, frame, texts)
+            problems = sidebar_hover_label_problems(current, panel, row_frame(point), texts)
             if not problems:
                 break
             time.sleep(0.15)
@@ -1282,8 +1301,8 @@ def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
         shot_path = run.run_dir / shot_rel
         shots.append(Path(shot_rel).name)
         if rest_is_display and frame_is_full_display(shot_path, (width, height)):
-            strip = (panel[0] + SIDEBAR_WIDTH_PT + 2, by - SIDEBAR_HOVER_ROW_SLACK_PT,
-                     panel[0] + panel[2], by + bh + SIDEBAR_HOVER_ROW_SLACK_PT)
+            strip = (panel[0] + SIDEBAR_WIDTH_PT + 2, point[1] - SIDEBAR_HOVER_ROW_SLACK_PT,
+                     panel[0] + panel[2], point[1] + SIDEBAR_HOVER_ROW_SLACK_PT)
             samples = changed_samples(rest_path, shot_path, strip, scale)
             if samples < SIDEBAR_HOVER_MIN_CHANGED_SAMPLES:
                 raise RuntimeError(f"hovering {button_desc!r}: AX has the card but the strip right of the icon "
