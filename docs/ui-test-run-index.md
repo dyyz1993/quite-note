@@ -84,6 +84,10 @@ gh run download <run-id> \
 - **截图会话结束后窗口必须原样回来（套件 1.7.0，2026-12-05 起）**：展开态两次、浮球态一次，三层——on-screen 窗口列表 3 秒内重新出现同尺寸窗口、frame 与会话前差 ≤ 1pt、像素（主面板深色占比 / 浮球黄色占比 + 质心）；不断言 key 窗口和前台。收尾展开浮球要先把指针停在球心 0.8 秒再点（后台浮球的第一下点击只激活 App）。
 - **`quick-entry` 真发 `quitenote://`（套件 1.8.0）**：`/usr/bin/open -a <被测 Dev 包> <url>`，和别的 App / 脚本 / 浏览器走同一条路；记录要出现在主面板 AX 树里、面板在屏、App 日志有收件记录；同一地址再发不出现第二张卡片；`search` 把搜索词写进搜索框（AX 写入清不掉这个 SwiftUI 搜索框；PR #58 起报告按收尾之后的回读如实写 `left as is (the field still holds the query)`，搜索词会留到本轮结束，不影响后面的用例）；设置页「快捷入口」的标记在。
 - **`shortcuts-actions` 查系统有没有登记「快捷指令」动作（套件 1.9.0）**：被测包拷成探针包（id 固定 `com.quitenote.app.dev.appintents-probe`，只登记不启动），`lsregister -f` 后 60 秒内 linkd 日志要出现 `Found static metadata file` 和 `Registering … in the metadata store`；包里没有元数据就判红。用完注销并删除探针包。只证明登记，不从「快捷指令」App 里真跑动作。
+- **套件 1.10.0（PR #60，2026-12-06 起）**：
+  - `shortcuts-actions` 加查 `pbs -read_bundle`——系统认不认「存入 Quite Note」这个服务的声明。只证明声明被系统读到，**不证明服务菜单里真的出现**（那要先在系统设置里勾一次，是单独的探针阶段，不进默认冒烟）。
+  - `quick-entry` 把「服务菜单要勾选一次」整张卡滚进内容区再拍一张（`quick-entry-services-card`）：标题和它下面的状态行都要落在内容区里，页面滚不动就按实际位置判；卡片里的状态（已启用 / 还没勾选 / 只勾了一处）取决于测试机的系统设置，只记进报告不断言。开头先把前面用例留下的状态菜单收掉（单独跑这个用例时 `quitenote://` 送不到）。
+  - 报告在计划用例数跑满之前抬头只写 `IN PROGRESS`（已跑 N / 计划 M），driver 收尾才出结论。
 - 每张截图带说明、「本轮重点 / 基础回归」分段的画廊：<https://dyyz1993.github.io/quite-note/ui-evidence/>。
 
 ## 维护规则

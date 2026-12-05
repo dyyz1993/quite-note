@@ -482,3 +482,38 @@
   1. `Run` 记下这一轮计划的用例数：没跑满之前抬头写 `Result: **IN PROGRESS**（已跑 N / 计划 M 个用例…）`，`report.json` 的 `status` 同样是 `IN PROGRESS`；driver 收尾把计划清掉，之后写出的才是结论（PR #60，`test_report_progress.py` 6 条；红证：只加参数不加逻辑时中间快照的抬头是 PASS）。
   2. 在测试机上直接读 runner 工作目录时：抬头不是结论就等 job 结束；或者数行数够不够计划用例数。
 - Evidence: 04:42 读到的报告 9 行 / 2779 字节、04:43 的 11 行 / 3974 字节；`docs/ui-test-knowledge.md` 的「复查」一节补了这句
+
+## 2026-12-06 · 单独跑 `quick-entry` 时 `quitenote://` 送不到；「滚进内容区」只看标题，拍到的是半张卡
+
+- Version / Commit / Run: PR #60 分支头 `46fdbc9` → `374dec4`，测试机 lab r5 / r6 / r7（`launch + quick-entry`，仓库 driver）
+- Symptom:
+  1. r5：`quitenote://save: QNUI_SMOKE_URL_SCHEME not in the main panel AX tree within 6 s`，App 日志里没有收件行；失败帧里状态菜单开着。
+  2. r6：用例绿了，`quick-entry-services-card` 那一帧只拍到「服务菜单要勾选一次」的标题和两行说明——状态标签、「打开系统设置」按钮、步骤都还在 footer 底下。而这一帧要留的证据就是那个状态。
+- Root cause:
+  1. `launch` 把状态菜单留着（报告里一直写着 "menu stays open; later suites tolerate it"）；`smoke_quick_entry` 开头只收启动器 / 剪贴板速查面板，不收状态菜单。菜单开着的时候交给 App 的地址没有送达（机制没有单独验证，现象是对照出来的：不收菜单红、收了绿）。全量顺序里 flash-notes 先点过空桌面，所以 CI 上一直是绿的，只有单独跑才撞得上。
+  2. 第一版 `scroll_entry_into_view` 的停条件是「标题的 frame 落在内容区里」。卡片的内容都在标题下面，标题刚进来时卡片下半截还在 footer 底下。
+- Fix / Prevention:
+  1. `_close_status_menu(driver, reason)`：菜单开着就点一下空桌面（和悬停说明同一个点）并等它收掉；`quick-entry` 第一步调它，报告里如实写 `closed the status menu an earlier case left open`。`test_close_status_menu.py` 4 条。
+  2. `scroll_entry_into_view` 多一个 `bottom()`（同一条内容里最下面要看见的元素）：标题和它都在内容区里才算到；页面滚不动（连续两轮位置不变）就停，按当时的位置判；一直取不到 `bottom` 就只按标题判断。`quick-entry` 传的是状态标签（没有标签时是同一行的按钮），滚完再核一次它的下沿。`test_scroll_into_view.py` 5 → 10 条；红证：旧逻辑在同一页面上 0 次滚动就返回，状态行下沿 772（内容区到 633）。
+  3. r7 的帧是整张卡片：报告 `title y=413pt, status row bottom y=539pt`。**「元素进了内容区」要说清楚是元素的哪一部分**——要让人看见的东西是哪一行，就拿那一行做判据。
+  4. lab 的占用闸门比项目的 CI 闸门严（多查别的 ssh 会话和 Chrome 进程）。用户的口径是「只有无头自动化在跑 = 测试机是空的」；确认邻居都是 `--headless`、屏幕上没有它们的窗口、这一次的 driver 不碰 Chrome 之后，用 `QN_ALLOW_SSH=1 QN_ALLOW_CHROME=1` 自己担保放行，别死等（这次为它等了 20 多分钟）。
+- Evidence: lab r5 `quick-entry-1796503701.png`（菜单开着）、r6 `quick-entry-services-card-1796505362.png`（半张卡）、r7 `quick-entry-services-card-1796506210.png`（整张卡）
+PY
+python3 - <<'PY'
+from pathlib import Path
+p = Path("docs/ui-test-run-index.md")
+s = p.read_text(encoding="utf-8")
+anchor = "- 每张截图带说明、「本轮重点 / 基础回归」分段的画廊：<https://dyyz1993.github.io/quite-note/ui-evidence/>。"
+assert s.count(anchor) == 1
+new = ("- **套件 1.10.0（PR #60，2026-12-06 起）**：\n"
+       "  - `shortcuts-actions` 加查 `pbs -read_bundle`——系统认不认「存入 Quite Note」这个服务的声明。只证明声明被系统读到，**不证明服务菜单里真的出现**（那要先在系统设置里勾一次，是单独的探针阶段，不进默认冒烟）。\n"
+       "  - `quick-entry` 把「服务菜单要勾选一次」整张卡滚进内容区再拍一张（`quick-entry-services-card`）：标题和它下面的状态行都要落在内容区里，页面滚不动就按实际位置判；卡片里的状态（已启用 / 还没勾选 / 只勾了一处）取决于测试机的系统设置，只记进报告不断言。开头先把前面用例留下的状态菜单收掉（单独跑这个用例时 `quitenote://` 送不到）。\n"
+       "  - 报告在计划用例数跑满之前抬头只写 `IN PROGRESS`（已跑 N / 计划 M），driver 收尾才出结论。\n"
+       + anchor)
+p.write_text(s.replace(anchor, new), encoding="utf-8")
+print("scope bullets added")
+PY
+git status --short
+__zcode_status=$?
+if [ "$__zcode_status" -eq 0 ]; then pwd -P > '/var/folders/j9/bv0n54t96556fycmy511r2rc0000gn/T/zcode-fd5bc829-5ada-4b97-8c62-7573d87c45d0-cwd'; fi
+exit "$__zcode_status"
