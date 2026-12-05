@@ -1183,6 +1183,7 @@ def _open_external_url(url: str) -> None:
 
 
 def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
+    menu_closed = _close_status_menu(driver, "the quitenote:// event would not be delivered")
     dismissed = _dismiss_quick_panels()
 
     def main_panel():
@@ -1317,6 +1318,7 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed; "
             f"{QUICK_ENTRY_SERVICES_CARD} card scrolled into view (y={card_frame[1] - panel[1]:.0f}pt from the panel top), "
             f"status tag on this machine: {card_state}"
+            + ("; closed the status menu an earlier case left open" if menu_closed else "")
             + (f"; saved-frame={saved_frame}" if saved_frame else "")
             + (f"; settings-frame={settings_frame}" if settings_frame else "")
             + (f"; services-card-frame={services_card_frame}" if services_card_frame else "")
@@ -1673,6 +1675,25 @@ def _status_menu_open(driver: AXDriver) -> bool:
     if not items:
         return False
     return bool(driver.attribute("AXChildren", items[0]) or [])
+
+
+def _close_status_menu(driver: AXDriver, reason: str) -> bool:
+    """状态菜单开着就点一下空桌面把它收掉；返回「刚才是不是开着」。
+
+    launch 常把状态菜单留着。开着的时候交给 App 的 quitenote:// 地址不会送达：2026-12-06 单独跑
+    launch + quick-entry（lab r5），截图里菜单开着、等满 6 秒主面板里没有记录、App 日志没有收件行；
+    全量顺序里前面的用例点过空桌面，所以只有单独跑才撞得上。
+    """
+    if not _status_menu_open(driver):
+        return False
+    _, height = _main_display_size()
+    _click_overlay(SIDEBAR_HOVER_PARK_X, height / 2.0)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and _status_menu_open(driver):
+        time.sleep(0.2)
+    if _status_menu_open(driver):
+        raise RuntimeError(f"status menu stays open after the desktop click; {reason}")
+    return True
 
 
 def _check_sidebar_hover_labels(run: Run, driver: AXDriver, panel) -> str:
