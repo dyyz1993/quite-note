@@ -93,6 +93,9 @@ final class FloatingPanelController {
     private var windowLocked: Bool = false // 窗口锁定状态（展开模式下决定 isMovable）
     private var isProgrammaticallyMovingBall: Bool = false // 区分我们的 setFrame 与系统侧移动，用于外部移动日志
     private var isAnimatingWindowFrame: Bool = false // 窗口 frame 动画进行中（展开形变），期间 windowDidMove/Resize 不逐帧写 UserDefaults
+    /// 截图会话期间主面板整体让位：窗口收起、不抢焦点、不做悬停回退，会话结束原样放回
+    private var screenshotVisibility = ScreenshotPanelVisibility()
+    private var isSuspendedForScreenshot: Bool { screenshotVisibility.suspendedForScreenshot }
 
     var isVisible: Bool { panel.isVisible }
     
@@ -319,40 +322,6 @@ final class FloatingPanelController {
         panel.orderFrontRegardless()
     }
 
-    /// 显示悬浮窗，带缩放+淡入动效
-    func show() {
-        print("[DEBUG] show() called")
-        userHidden = false
-
-        // 1. 确保位置正确
-        forceCenterWindow()
-
-        // 2. 重置透明度，防止动画状态残留
-        panel.alphaValue = 1
-        focusProvider.morph = .identity // 防御：中断的形变不得把面板卡在缩小/透明态
-        // 确保层级高于便签窗口
-        panel.level = .mainMenu + 2  // 高于便签窗口的 .mainMenu + 1
-
-        // 3. 激活应用和窗口
-        // 对于 Accessory app，顺序很重要：先激活 App，再 OrderFront
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.orderFrontRegardless()
-
-        // 4. 执行动画
-        if animationsEnabled {
-            panel.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = ThemeDuration._300.rawValue
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().alphaValue = 1
-            }
-        }
-
-        focusProvider.isKeyWindow = panel.isKeyWindow
-        print("[DEBUG] show() 完成，isVisible: \(panel.isVisible), isKey: \(panel.isKeyWindow)")
-    }
-
     /// 启动期强制确保悬浮窗可见并可在当前空间显示
     /// 使用更稳健的策略：先尝试直接显示，如果失败则切换 Activation Policy
     func ensureVisibleOnLaunch(forceCenter: Bool = false) {
@@ -460,11 +429,23 @@ final class FloatingPanelController {
         hideInternal(withAnimation: animationsEnabled)
     }
 
-    /// 立即隐藏悬浮窗，无动画（用于截图等场景）
-    func hideImmediately() {
-        print("[FloatingPanel] hideImmediately() called - stack trace:")
-        Thread.callStackSymbols.forEach { print("  \($0)") }
+    /// 截图会话开始：把窗口收起来，免得被截进画面。
+    ///
+    /// 这是系统代为收起，不是用户主动隐藏——不碰 userHidden；会话结束后由
+    /// restoreAfterScreenshot() 原样放回。此前这条"放回"的线在 2026-01-03 的截图重构
+    /// （9b891d1）里断了：每次截图完浮球都不回来，只能靠 ⌥⌘R 再叫出来。
+    func hideForScreenshot() {
+        guard screenshotVisibility.sessionWillStart(panelVisible: panel.isVisible) else { return }
+        print("[FloatingPanel] hideForScreenshot() - mode: \(focusProvider.mode), frame: \(panel.frame)")
         hideInternal(withAnimation: false)
+    }
+
+    /// 截图会话结束：原样放回——位置、模式都不变，不居中、不抢焦点（截图完用户通常
+    /// 接着在原来的应用里干活）。截图前就不可见、或会话期间用户自己把窗口收起来了，都不放回。
+    func restoreAfterScreenshot() {
+        guard screenshotVisibility.sessionDidEnd(userHidden: userHidden) else { return }
+        panel.orderFrontRegardless()
+        DiagnosticCenter.info("Panel", "截图会话结束，悬浮窗已放回：mode=\(focusProvider.mode) frame=\(panel.frame)")
     }
 
     private func hideInternal(withAnimation: Bool) {
@@ -557,6 +538,9 @@ final class FloatingPanelController {
     func requestRegularFocus(reason: String) {
         // 如果用户主动隐藏了窗口，则不进行任何前置操作
         if userHidden { return }
+        // 截图会话期间主面板是收起的：这时抢焦点 / makeKeyAndOrderFront 会把它重新铺到
+        // 截图遮罩下面，还会夺走截图面板的 key
+        if isSuspendedForScreenshot { return }
 
         // Alfred 式快捷面板（启动器/剪贴板历史）打开期间不抢 key window——
         // 悬停计时器晚于面板打开触发时会把 key 夺走，导致面板内 ESC/键盘失灵
@@ -606,6 +590,9 @@ final class FloatingPanelController {
     func scheduleRevertToAccessory() {
         // 如果用户主动隐藏了窗口，则直接返回，不进行回退策略（避免前置）
         if userHidden { return }
+        // 截图会话期间不做回退：回退里的 orderFrontRegardless 会把收起的主面板重新铺出来，
+        // 还原焦点会从截图会话手里把前台抢走
+        if isSuspendedForScreenshot { return }
 
         hoverActive = false
         // 取消可能的聚焦定时器

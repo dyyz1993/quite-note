@@ -78,14 +78,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 将 RecordStore 注入到 ScreenshotService
         ScreenshotService.shared.attachRecordStore(store)
         
-        // ⚠️ 配置截图时的窗口隐藏逻辑
+        // ⚠️ 配置截图时的窗口隐藏逻辑：截图开始前把悬浮窗 / 浮球收起来（免得被截进画面），
+        // 会话的任何出口都经 V2ScreenshotController.close() 把它原样放回
         ScreenshotService.shared.onWillStartScreenshot = { [weak self] in
-            print("[DEBUG AppDelegate] 截图即将开始，隐藏悬浮窗")
-            self?.floatingPanelController?.hideImmediately()
+            print("[DEBUG AppDelegate] 截图即将开始，收起悬浮窗")
+            self?.floatingPanelController?.hideForScreenshot()
         }
         ScreenshotService.shared.onDidFinishScreenshot = { [weak self] in
-            print("[DEBUG AppDelegate] 截图已结束，恢复悬浮窗")
-            self?.floatingPanelController?.show()
+            print("[DEBUG AppDelegate] 截图已结束，放回悬浮窗")
+            self?.floatingPanelController?.restoreAfterScreenshot()
         }
 
         // Discover the SwiftPM resource bundle without calling load(): this is
