@@ -148,7 +148,8 @@ def main(argv=None) -> int:
 
     front, front_bundle = front_app()
     idle, foreign = idle_seconds(), foreign_windows()
-    own_run = last_run_window()
+    # 路径在调用时查模块变量（不靠 last_run_window 的默认参数）：单测要能把记录指到临时文件上
+    own_run = last_run_window(LAST_RUN_MARKER)
     free, reasons = decide(idle, front, foreign, args.idle_seconds, is_desktop=front_bundle == DESKTOP_BUNDLE, own_run=own_run)
     result = {"free": free, "front": front, "front_bundle": front_bundle, "idle_seconds": idle,
               "foreign_windows": foreign, "last_run": own_run, "reasons": reasons}

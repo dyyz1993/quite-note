@@ -83,6 +83,8 @@ def short_label(filename):
     stem = stem.replace("-sidebar-hover-rest", " · 悬停说明 基准帧")
     stem = stem.replace("-sidebar-hover-", " · 悬停说明 ")
     stem = stem.replace("-restore-", " · 会话放回 ")
+    stem = stem.replace("quick-entry-saved", "quick-entry · 保存之后")
+    stem = stem.replace("quick-entry-settings", "quick-entry · 设置页")
     return stem
 
 

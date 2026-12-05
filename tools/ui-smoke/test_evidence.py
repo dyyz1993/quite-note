@@ -502,9 +502,15 @@ class SidebarHoverAssertionTests(unittest.TestCase):
         for key, *_ in smoke.SIDEBAR_HOVER_LABELS:
             self.assertIn(f"sidebar-hover-{key}", shots)
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_main_block_is_last_so_script_mode_runs_every_test(self):
+        # `python3 test_evidence.py` 走文件末尾的 __main__ 块；它后面再定义的测试类不会被跑。
+        # 2026-12-05 实锤：套件 1.7.0 的 10 个用例被加在 __main__ 块后面，直接运行文件时
+        # 「Ran 24 tests … OK」——14 个用例静默不跑（discover 模式不受影响，所以 CI 一直是绿的）
+        lines = (ROOT / "test_evidence.py").read_text(encoding="utf-8").splitlines()
+        main_at = max(i for i, line in enumerate(lines) if line.startswith("if __name__"))
+        self.assertEqual(lines[main_at + 1].strip(), "unittest.main()")
+        stragglers = [line for line in lines[main_at + 2:] if line.startswith(("class ", "def "))]
+        self.assertEqual(stragglers, [], "测试类 / 函数定义在 __main__ 块之后，直接运行文件时不会被执行")
 
 
 class ScreenshotRestoreAssertionTests(unittest.TestCase):
@@ -756,3 +762,84 @@ class ScreenshotRestoreAssertionTests(unittest.TestCase):
         self.assertGreaterEqual(smoke.BALL_EXPAND_HOVER_SECONDS, 0.8)
         # 没停够就点 = 已知坏样本：调用顺序变成先点，测试要能分辨
         self.assertNotEqual([c[0] for c in [("click",), ("move",)]], ["move", "click"])
+
+class QuickEntryAssertionTests(unittest.TestCase):
+    """快捷入口（quitenote:// URL scheme，套件 1.8.0）：记录文字、日志层、设置页标记的纯函数部分。"""
+    TOKEN = smoke.QUICK_ENTRY_TOKEN
+
+    @staticmethod
+    def entry(role, title="", value="", desc=""):
+        return {"role": role, "title": title, "value": value, "desc": desc, "id": ""}
+
+    def test_record_text_ignores_the_search_box_and_keeps_duplicates(self):
+        # 已知坏样本：只有搜索框提到 token（quitenote://search 之后搜索词自己含 token），记录不在 → 空
+        search_only = [self.entry("AXTextField", value=self.TOKEN), self.entry("AXStaticText", value="别的记录")]
+        self.assertEqual(smoke.quick_entry_texts(search_only, self.TOKEN), [])
+        found = [self.entry("AXTextField", value=self.TOKEN),
+                 self.entry("AXStaticText", value=f"{self.TOKEN} 来自 URL scheme")]
+        self.assertEqual(smoke.quick_entry_texts(found, self.TOKEN), [f"{self.TOKEN} 来自 URL scheme"])
+        # 去重失效时同一张卡片出现两次：长度要变（集合会并成一条，抓不到）
+        twice = found + [self.entry("AXStaticText", value=f"{self.TOKEN} 来自 URL scheme")]
+        self.assertEqual(len(smoke.quick_entry_texts(twice, self.TOKEN)), 2)
+
+    def test_app_log_layer_reads_only_app_logs_under_the_storage_root(self):
+        marker = smoke.QUICK_ENTRY_LOG_MARKER
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertFalse(smoke.quick_entry_log_written(root, marker), "没有 Logs 目录：不能算写过")
+            (root / "Logs").mkdir()
+            (root / "Logs" / "crash-2026-12-05.log").write_text(f"[QuickEntry] {marker}", encoding="utf-8")
+            self.assertFalse(smoke.quick_entry_log_written(root, marker), "崩溃日志里的字样不算")
+            app_log = root / "Logs" / "app-2026-12-05.log"
+            app_log.write_text("应用启动\n", encoding="utf-8")
+            self.assertFalse(smoke.quick_entry_log_written(root, marker), "已知坏样本：日志里没有收件记录")
+            app_log.write_text(f"[INFO] [QuickEntry] {marker}（text，20 字符）\n", encoding="utf-8")
+            self.assertTrue(smoke.quick_entry_log_written(root, marker))
+            self.assertFalse(smoke.quick_entry_log_written(root, "别的字样"))
+
+    def test_asserted_copy_matches_the_app_string_tables_and_sources(self):
+        # 套件断言的是中文文案；App 改了措辞要在这里红，而不是等到测试机上
+        strings = ROOT.parent.parent / "Sources/QuiteNote/Resources/Localization/zh-Hans.lproj/Localizable.strings"
+        import re
+        table = dict(re.findall(r'^"([^"]+)"\s*=\s*"(.*)";$', strings.read_text(encoding="utf-8"), re.M))
+        self.assertEqual(smoke.QUICK_ENTRY_SETTINGS_TAB, table["quickentry.tab"])
+        self.assertIn(table["quickentry.edition.title"], smoke.QUICK_ENTRY_SETTINGS_MARKERS)
+        self.assertIn(table["quickentry.write.toggle"], smoke.QUICK_ENTRY_SETTINGS_MARKERS)
+        sources = ROOT.parent.parent / "Sources/QuiteNote/QuickEntry"
+        self.assertIn('"quitenote://save?text=', (sources / "QuickEntryCommand.swift").read_text(encoding="utf-8"))
+        self.assertIn(smoke.QUICK_ENTRY_LOG_MARKER, (sources / "QuickEntryService.swift").read_text(encoding="utf-8"))
+        self.assertEqual(smoke.QUICK_ENTRY_SETTINGS_MARKERS[-1], "允许其它 App 通过 URL scheme 写入")
+
+    def test_harness_declares_the_quick_entry_flow(self):
+        operations = json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
+        selectors = json.loads((ROOT / "selectors.json").read_text(encoding="utf-8"))
+        flow = operations["operations"]["quick-entry"]
+        self.assertEqual([op["value"] for op in flow if op.get("action") == "open_url"], [
+            f"quitenote://save?text={self.TOKEN}",
+            f"quitenote://save?text={self.TOKEN}",      # 同一地址第二次：去重
+            f"quitenote://search?q={self.TOKEN}",
+        ])
+        self.assertEqual([op.get("value") for op in flow if op.get("action") == "ax_press"],
+                         ["偏好设置", "快捷入口", "chevron left"])
+        # 只读：设置页里的写入开关不许被拨
+        self.assertNotIn("toggle", [op.get("action") for op in flow])
+        used = [op.get("selector") for op in flow if op.get("action") in ("open_url", "assert")]
+        for selector in ("quick_entry.open_url", "quick_entry.record_text", "quick_entry.app_log",
+                         "quick_entry.search_field", "quick_entry.settings_markers"):
+            self.assertIn(selector, selectors["controls"])
+            self.assertIn(selector, used)
+        shots = operations["suite_info"]["quick-entry"]["shots"]
+        for key in ("saved", "settings"):
+            self.assertIn(key, shots)
+        # 改了收件口的源码，增量回归要自动带上这个用例
+        self.assertIn("Sources/QuiteNote/QuickEntry/", operations["suite_info"]["quick-entry"]["area"])
+        # driver 的套件表和 shell 的执行顺序都登记了这个用例
+        import inspect
+        self.assertIn('"quick-entry": lambda: smoke_quick_entry(run, driver)', inspect.getsource(smoke.main))
+        shell = (ROOT / "run_ui_smoke.sh").read_text()
+        self.assertIn("settings devcore quick-entry screenshot-toolbar", shell)
+        self.assertEqual(shell.count("settings devcore quick-entry screenshot-toolbar"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

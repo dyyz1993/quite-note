@@ -151,10 +151,17 @@ class ForeignWindowsTests(unittest.TestCase):
 class MainExitCodeTests(unittest.TestCase):
     """退出码是 workflow 判断的唯一依据：0 空闲 / 3 占用（检查本身失败也算占用）。"""
 
-    def _main(self, front, idle_seconds, foreign, *extra, bundle="com.tencent.xinWeChat"):
+    # `main()` 会读机器上真实的 last-run.json。测试机上刚跑完一轮冒烟时，「200 秒前的输入」正好落在
+    # 上一轮的时间窗里，被判成上一轮自己的合成输入——测试结果就取决于这台机器刚才干了什么
+    # （2026-12-05 实锤：PR #50 的冒烟 job 紧跟在 PR #48 的冒烟后面跑，工具自测假失败 0 != 3）。
+    # 所以这里默认一律当成没有记录，要测记录的逻辑就显式传 own_run。
+    _NO_MARKER = object()
+
+    def _main(self, front, idle_seconds, foreign, *extra, bundle="com.tencent.xinWeChat", own_run=_NO_MARKER):
         patches = [mock.patch.object(idle, "front_app", return_value=(front, bundle)),
                    mock.patch.object(idle, "idle_seconds", return_value=idle_seconds),
-                   mock.patch.object(idle, "foreign_windows", return_value=foreign)]
+                   mock.patch.object(idle, "foreign_windows", return_value=foreign),
+                   mock.patch.object(idle, "last_run_window", return_value=None if own_run is self._NO_MARKER else own_run)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -188,11 +195,25 @@ class MainExitCodeTests(unittest.TestCase):
         self.assertEqual(self._main("Finder", 200, {}, "--idle-seconds", "600", bundle="com.apple.finder")[0], 3)
         self.assertEqual(self._main("Finder", 200, {}, "--idle-seconds", "120", bundle="com.apple.finder")[0], 0)
 
+    def test_the_marker_on_the_machine_does_not_leak_into_main(self):
+        # 已知坏样本：机器上有一份 last-run.json，时间窗正好盖住「200 秒前」。测试不许读它——
+        # 读了就是 2026-12-05 那种假失败（两轮冒烟前后脚跑，后一轮的工具自测判 0 != 3）。
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "last-run.json"
+            now = idle.time.time()
+            marker.write_text(json.dumps({"start": now - 400, "end": now - 10}), encoding="utf-8")
+            with mock.patch.object(idle, "LAST_RUN_MARKER", marker):
+                # 真函数读的就是这份记录（main 现在按模块变量查路径），样本才是有效的
+                self.assertIsNotNone(idle.last_run_window(idle.LAST_RUN_MARKER))
+                self.assertEqual(self._main("Finder", 200, {}, "--idle-seconds", "600", bundle="com.apple.finder")[0], 3)
+
     def test_main_uses_the_marker(self):
         # 没有上一轮记录：45 秒前的输入就是有人在用
         self.assertEqual(self._main("访达", 45, {}, bundle="com.apple.finder")[0], 3)
-        with mock.patch.object(idle, "last_run_window", return_value=(idle.time.time() - 300, idle.time.time() - 10)):
-            code, out = self._main("访达", 45, {}, bundle="com.apple.finder")
+        code, out = self._main("访达", 45, {}, bundle="com.apple.finder",
+                               own_run=(idle.time.time() - 300, idle.time.time() - 10))
         self.assertEqual(code, 0)
         self.assertIn("上一轮冒烟自己的", out)
 
