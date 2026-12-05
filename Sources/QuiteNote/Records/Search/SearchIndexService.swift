@@ -294,7 +294,7 @@ final class SearchIndexService<Document: SearchIndexDocumentProtocol> {
         guard isCurrent(requestGeneration) else { return }
         let token = currentCancelToken()
         DispatchQueue.main.async {
-            guard currentCancelToken() == token else { return }
+            guard self.currentCancelToken() == token else { return }
             deliver()
         }
     }
