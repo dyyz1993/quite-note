@@ -76,20 +76,28 @@ APP_SOURCES="$(find "$ROOT/Sources/QuiteNote" -name '*.swift' -type f -exec base
 is_ours() {
     local stem="${1##*/}"
     stem="${stem%.swiftconstvalues}"
-    [ "$stem" = "${MODULE_NAME}-primary" ] && return 0
+    # 整模块优化的那份以模块名命名（开发机 2026-12-06 实物是 <模块名>-primary）
+    case "$stem" in
+        "${MODULE_NAME}"|"${MODULE_NAME}-primary") return 0 ;;
+    esac
     printf '%s\n' "$APP_SOURCES" | grep -Fxq -- "$stem"
 }
 SAMPLE=""
 SEEN_CONSTVALS=0
+SEEN_COUNT=0
+SEEN_SAMPLE=""
 while IFS= read -r line; do
     [ -n "$line" ] || continue
     SEEN_CONSTVALS=1
     path="${line#* }"
+    SEEN_COUNT=$((SEEN_COUNT + 1))
+    [ -n "$SEEN_SAMPLE" ] || SEEN_SAMPLE="${path#${SEARCH_ROOT}/}"
     if is_ours "$path"; then SAMPLE="$path"; break; fi
 done < <(find "$SEARCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/${BUILD_CONFIG}/*" -exec stat -f '%m %N' {} + 2>/dev/null | LC_ALL=C sort -rn || true)
 if [ -z "$SAMPLE" ]; then
     if [ "$SEEN_CONSTVALS" = 1 ]; then
-        fail "${SEARCH_ROOT} 下 QuiteNote.build/${BUILD_CONFIG}/… 里的 *.swiftconstvalues 没有一个是 App 模块的（文件名既不是 Sources/QuiteNote 下的源文件、也不是 ${MODULE_NAME}-primary；只有测试 target 的？App 模块还没编？）"
+        # 把看到的名字报出来：这台机器上的命名没见过时，靠这一行才知道该怎么认（2026-12-06 托管发版机上第一次红）
+        fail "${SEARCH_ROOT} 下 QuiteNote.build/${BUILD_CONFIG}/… 里的 *.swiftconstvalues 共 ${SEEN_COUNT} 份，没有一份是 App 模块的（认的是 Sources/QuiteNote 下的源文件名、${MODULE_NAME}、${MODULE_NAME}-primary）；看到的最新一份是 ${SEEN_SAMPLE}"
     fi
     fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/…/*.swiftconstvalues（还没有 ${BUILD_CONFIG} 构建产物？）"
 fi
@@ -121,8 +129,10 @@ if [ "${QN_INTENTS_DISCOVERY_ONLY:-0}" = 1 ]; then
     echo "objects_dir=${OBJECTS_DIR}"
     echo "arch_dir=${arch_dir}"
     echo "arch=${arch_used}"
+    echo "sample=${SAMPLE}"
     exit 0
 fi
+echo "  选中的常量文件：${SAMPLE#${SEARCH_ROOT}/}"
 
 # ---------------------------------------------------------------------------
 # 跑 appintentsmetadataprocessor
