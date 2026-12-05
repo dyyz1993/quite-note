@@ -419,3 +419,18 @@
 - Root cause: 6fb2771 把 `ScreenshotRestoreAssertionTests` 加在 `if __name__ == "__main__": unittest.main()` 之后。脚本模式走到那里就收工，后面的类还没定义；CI 用的是 `unittest discover`（导入模块，不执行 `__main__` 块）所以一直是绿的——换一种跑法就空转
 - Fix / Prevention: `__main__` 块挪回文件末尾；钉子 `test_main_block_is_last_so_script_mode_runs_every_test`（块后面再出现 class / def 就红，已实测）。给这个文件加测试类一律加在 `__main__` 块之前
 - Evidence: 改前脚本模式 24 个 / discover 38 个；改后 39 / 39
+
+## 2026-12-06 · 冒烟报告里的 `(cleared)` 不属实：AX 写值返回成功、SwiftUI 搜索框没变；同一张截图的提示条我还把小字看错了
+
+- Version / Commit / Run: main @ 7dc9a53（run 47532910363，`ui-20261205-150841-7dc9a538`）和 v1.10.0 发版提交 e54df6e（run 47540168245，`ui-20261205-161123-e54df6ee`），两轮都是 11/11 PASS；修法 PR #58
+- Symptom:
+  1. 报告写 `quitenote://search → query in the main search field (cleared)`，我把「事后已清空」抄进了归档行和汇报。实际 `QNUI_SMOKE_URL_SCHEME` 从那一步起一直留在搜索框里，直到本轮结束——`quick-entry`、`screenshot-toolbar` 各帧、`cleanup` 截图里都是它。
+  2. 归档行里写「`quick-entry-saved` 右上角有一条『已复制到剪贴板』提示，哪一步触发的没查清」。实际那一条是「✓ 已自动创建新记录」。
+- Root cause:
+  1. `driver.set_value(ref, "")`（`AXUIElementSetAttributeValue(kAXValueAttribute)`）返回成功，界面没变。为什么没变没查（推测和焦点有关：写入时搜索框是不是第一响应者没量过）。脚本调完就按「调过」写成 cleared——报告里的这个词是「我调了 set_value」，不是「字段真的是空的」。两轮 88 张截图我「逐张看过」，但没注意搜索框里的残词：断言都过，眼睛只看了断言关心的区域。
+  2. 提示条那句话是看 2000 px 宽的预览图读出来的（绿底白字缩到十几像素高），没有回到原图（2880×1800）裁切确认。裁切放大后两轮都是「✓ 已自动创建新记录」——`RecordStore` 建记录后发的 success 提示，根本没有「不明触发」这回事。
+- Fix / Prevention:
+  1. 清空改成回读后再报：值不再等于 token 才写 `cleared`，否则写 `left as is (the field still holds the query)`（`clear_search_field`；自测 `test_search_field_clear.py` 4 条，坏样本就是「写入成功但界面没变」；去掉回读会红）。**搜索框本身还是清不掉**——截图里搜索框右侧有系统自带的清除钮，下一步改成按它。
+  2. 报告里的事实性措辞（cleared / removed / closed）必须来自回读。要写进归档行 / 汇报的「截图里看到什么」，凡是小字（提示条、菜单项、状态栏），回到原分辨率裁切放大再确认（`sips -c <高> <宽> --cropOffset <y> <x>`），缩略图只用来看构图。
+  3. 从这台开发机下载 Actions 产物要走代理：2026-12-06 00:37 直连 `gh run download`（153 MB）约 1 MB/分钟，加 `HTTPS_PROXY=http://192.168.0.29:7891` 后 27 秒下完。要读 App 日志 / 原图时别硬等直连。
+- Evidence: 两轮的 `quick-entry-saved` 裁切图；`screenshot-toolbar-restore-expanded.png`（搜索框里是 token、右侧有清除钮）；PR #58 的红证输出（`'cleared' != 'left as is (the field still holds the query)'`）；账本 ERR-20261206-002 / LRN-20261206-002
