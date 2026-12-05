@@ -760,7 +760,7 @@ struct FloatingRootView: View {
 
 // MARK: - Sidebar Components
 
-/// 侧边栏筛选按钮组件，包含悬停动效
+/// 侧边栏筛选按钮组件，包含悬停动效；鼠标停在按钮上时，右侧浮出说明标签
 struct SidebarFilterButton: View {
     let type: RecordType
     let isSelected: Bool
@@ -792,13 +792,81 @@ struct SidebarFilterButton: View {
             }
         }
         .buttonStyle(.plain)
+        // 说明标签画在按钮右侧（44 宽按钮 + 16），溢出到右边内容区之上——侧边栏的 zIndex 高于内容区。
+        // 标签不拦截鼠标，悬停区域仍然只有这颗按钮
+        .background(alignment: .leading) {
+            SidebarHoverLabel(type: type, isSelected: isSelected, isShown: isHovered)
+                .offset(x: 60)
+        }
         .onHover { inside in
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                 isHovered = inside
             }
         }
         .pointingHandCursor()
-        .help(isSelected ? "取消筛选" : "筛选\(type.localizedName)")
+        // 说明由上面的自绘标签承担，不再挂系统 tooltip：实测要停一秒上下才冒出来，又只有 57×18pt、
+        // 贴在光标下面（xyz-mac，2026-12-05），用户一直没注意到它，而且出现后会压在自绘标签上。
+        // 读屏软件照旧读得到「筛选 X」和点击效果
+        .accessibilityLabel(Self.accessibilityTitle(typeName: type.localizedName, isSelected: isSelected))
+        .accessibilityHelp(SidebarHoverLabel.stateHint(isSelected: isSelected))
+    }
+
+    /// 读屏软件读的按钮名：和原 tooltip 文案一致（筛选 X / 取消筛选）
+    static func accessibilityTitle(typeName: String, isSelected: Bool) -> String {
+        isSelected ? "取消筛选\(typeName)" : "筛选\(typeName)"
+    }
+}
+
+/// 左侧类型图标的悬停说明：名称 + 这类记录从哪来 + 点击效果。
+/// 悬停期间常驻；标签一直留在视图树里，只靠 opacity / scaleEffect 进出——
+/// 主面板是重内容的 NSHostingView，条件插入 + transition 会触发约束循环闪退
+struct SidebarHoverLabel: View {
+    let type: RecordType
+    let isSelected: Bool
+    let isShown: Bool
+
+    private let cornerRadius: CGFloat = ThemeRadius.lg.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(type.localizedName)
+                    .font(.themeBody.weight(.semibold))
+                    .foregroundColor(.themeTextPrimary)
+                Text(Self.stateHint(isSelected: isSelected))
+                    .font(.themeCaption)
+                    .foregroundColor(isSelected ? type.themeColor : .themeTextTertiary)
+            }
+            Text(type.localizedHoverDescription)
+                .font(.themeCaption)
+                .foregroundColor(.themeTextTertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Color.themeGray800,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(Color.themeWhite30, lineWidth: 1)
+        )
+        .shadow(color: Color.themeShadowHeavy, radius: 8, y: 4)
+        .fixedSize()
+        .scaleEffect(isShown ? 1 : 0.92, anchor: .leading)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(false)
+        // 冒烟按三段文字的 AX 节点断言「看得见」：显式做成容器，别被并进按钮那一个节点里；
+        // 不显示时整个藏起来，不在 AX 树里占位
+        .accessibilityElement(children: .contain)
+        .accessibilityHidden(!isShown)
+    }
+
+    /// 名称右边的小字：没筛选时说点击会怎样，筛选中时说再点会取消
+    static func stateHint(isSelected: Bool) -> String {
+        isSelected
+            ? L("sidebar.hover.filtered", fallback: "Filtered · click again to clear")
+            : L("sidebar.hover.filter", fallback: "Click to show only this type")
     }
 }
 

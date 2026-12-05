@@ -360,5 +360,134 @@ class VisibleAssertionTests(unittest.TestCase):
         self.assertEqual(selectors["fallback_labels"]["settings.clipboard_tab"], "剪贴板")
 
 
+class SidebarHoverAssertionTests(unittest.TestCase):
+    """Bad-sample red proofs for the sidebar hover-card assertions (suite 1.6.0).
+
+    Geometry measured on xyz-mac: main panel at [648, 63, 520, 640], the first
+    type button at panel.x + 10; the card starts 60pt right of its button."""
+
+    PANEL = [648.0, 63.0, 520.0, 640.0]
+    BUTTON = [658.0, 115.0, 44.0, 44.0]
+    TEXTS = ("截图", "用截图工具截的图", "点击只看这一类")
+
+    @staticmethod
+    def card(x=718.0, y=110.0):
+        # name and click hint share the first row, the origin line sits below
+        return [
+            entry("AXStaticText", value="截图", frame=[x, y, 26.0, 16.0]),
+            entry("AXStaticText", value="点击只看这一类", frame=[x + 34.0, y + 2.0, 77.0, 14.0]),
+            entry("AXStaticText", value="用截图工具截的图", frame=[x, y + 19.0, 99.0, 14.0]),
+        ]
+
+    def test_card_counts_as_shown_only_with_all_three_texts(self):
+        tree = [entry("AXButton", desc="筛选截图", frame=self.BUTTON)] + self.card()
+        self.assertEqual(smoke.sidebar_hover_label_problems(tree, self.PANEL, self.BUTTON, self.TEXTS), [])
+        # red: the pre-1.9.1 build — button present, no card texts at all
+        old = [entry("AXButton", desc="camera", help="筛选截图", frame=self.BUTTON),
+               entry("AXStaticText", value="没有找到匹配的记录。")]
+        problems = smoke.sidebar_hover_label_problems(old, self.PANEL, self.BUTTON, self.TEXTS)
+        self.assertEqual(len(problems), 3, problems)
+        # red: only part of the card made it into the tree
+        partial = smoke.sidebar_hover_label_problems(self.card()[:1], self.PANEL, self.BUTTON, self.TEXTS)
+        self.assertEqual(len(partial), 2, partial)
+
+    def test_card_texts_must_sit_right_of_the_sidebar_on_the_button_row(self):
+        # red: texts exist but inside the 64pt sidebar column (card drawn under the icons)
+        inside = smoke.sidebar_hover_label_problems(self.card(x=self.PANEL[0] + 8.0), self.PANEL, self.BUTTON, self.TEXTS)
+        self.assertEqual(len(inside), 3, inside)
+        # red: a type label that belongs to a record card further down the list
+        elsewhere = [entry("AXStaticText", value="截图", frame=[718.0, 410.0, 26.0, 16.0])]
+        problems = smoke.sidebar_hover_label_problems(elsewhere, self.PANEL, self.BUTTON, self.TEXTS[:1])
+        self.assertEqual(len(problems), 1, problems)
+        # red: node without a frame (remote AX can omit it) must not pass
+        unfamed = [entry("AXStaticText", value="截图")]
+        self.assertEqual(len(smoke.sidebar_hover_label_problems(unfamed, self.PANEL, self.BUTTON, self.TEXTS[:1])), 1)
+        # green: the row tolerance covers the card hanging a little above/below the icon
+        self.assertEqual(smoke.sidebar_hover_label_problems(self.card(y=81.0), self.PANEL, self.BUTTON, self.TEXTS), [])
+
+    def test_changed_samples_counts_a_painted_card_only_inside_the_strip(self):
+        # The strip is the panel area right of the sidebar on the icon's row.
+        strip = (714.0, 81.0, 1168.0, 193.0)
+        scale = 0.5  # keeps the synthetic frames small: 720x450
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            background = (17, 24, 39)
+
+            def shot(name, card_box):
+                image = Image.new("RGB", (720, 450), background)
+                if card_box is not None:
+                    left, top, right, bottom = (int(v * scale) for v in card_box)
+                    image.paste((31, 41, 55), (left, top, right, bottom))
+                    for x in range(left + 2, right - 2, 3):        # text-like light pixels
+                        for y in (top + 8, top + 10, top + 20):
+                            image.putpixel((x, y), (229, 231, 235))
+                path = root / name
+                image.save(path)
+                return path
+
+            rest = shot("rest.png", None)
+            painted = shot("painted.png", (718.0, 96.0, 900.0, 150.0))
+            hidden = shot("hidden.png", None)                      # AX node present, nothing drawn
+            elsewhere = shot("elsewhere.png", (718.0, 260.0, 900.0, 314.0))   # drawn on another row
+            self.assertGreaterEqual(smoke.changed_samples(rest, painted, strip, scale),
+                                    smoke.SIDEBAR_HOVER_MIN_CHANGED_SAMPLES)
+            self.assertEqual(smoke.changed_samples(rest, hidden, strip, scale), 0)
+            self.assertEqual(smoke.changed_samples(rest, elsewhere, strip, scale), 0)
+            # frames of different sizes are a harness fault, not a pass/fail
+            Image.new("RGB", (100, 100)).save(root / "odd.png")
+            with self.assertRaisesRegex(RuntimeError, "frame size mismatch"):
+                smoke.changed_samples(rest, root / "odd.png", strip, scale)
+
+    def test_only_full_display_shots_are_cropped_to_the_panel(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            full = root / "full.png"
+            Image.new("RGB", (2880, 1800), (17, 24, 39)).save(full)
+            window = root / "window.png"
+            Image.new("RGB", (1040, 1280), (17, 24, 39)).save(window)
+            display = (1440.0, 900.0)
+            self.assertTrue(smoke.frame_is_full_display(full, display))
+            self.assertFalse(smoke.frame_is_full_display(window, display))
+            # panel 520x640 at (648, 63) + 24pt margin, at 2 px per point
+            self.assertTrue(smoke.crop_to_panel(full, self.PANEL, 2.0, display))
+            with Image.open(full) as image:
+                self.assertEqual(image.size, ((520 + 48) * 2, (640 + 48) * 2))
+            # an app-rendered window frame has no screen origin: left alone, pixel check skipped
+            self.assertFalse(smoke.crop_to_panel(window, self.PANEL, 2.0, display))
+            with Image.open(window) as image:
+                self.assertEqual(image.size, (1040, 1280))
+
+    def test_hover_copy_matches_the_app_string_tables(self):
+        # The suite asserts Chinese copy; when the app's wording changes this
+        # must fail here instead of on the test Mac.
+        strings = ROOT.parent.parent / "Sources/QuiteNote/Resources/Localization/zh-Hans.lproj/Localizable.strings"
+        import re
+        table = dict(re.findall(r'^"([^"]+)"\s*=\s*"(.*)";$', strings.read_text(encoding="utf-8"), re.M))
+        names = {table[f"filter.{kind}"]: f"filter.{kind}"
+                 for kind in ("text", "link", "image", "screenshot", "file", "folder", "sticky")}
+        self.assertEqual(len(smoke.SIDEBAR_HOVER_LABELS), 7)
+        for key, button_desc, name, description in smoke.SIDEBAR_HOVER_LABELS:
+            self.assertIn(name, names, f"{name!r} 不是任何 filter.* 的类型名")
+            self.assertEqual(button_desc, "筛选" + name)
+            self.assertEqual(description, table[names[name] + ".hint"], f"{name} 的说明和 App 字符串表不一致")
+        self.assertEqual(smoke.SIDEBAR_HOVER_UNFILTERED_HINT, table["sidebar.hover.filter"])
+
+    def test_flash_notes_flow_hovers_without_toggling_a_filter(self):
+        operations = json.loads((ROOT / "operations.json").read_text())
+        selectors = json.loads((ROOT / "selectors.json").read_text())
+        flow = operations["operations"]["flash_notes"]
+        self.assertIn("flash_note.sidebar_filter", [op.get("selector") for op in flow if op.get("action") == "hover"])
+        self.assertIn("flash_note.sidebar_hover_card", [op.get("selector") for op in flow if op.get("action") == "assert"])
+        # read-only: the suite must never click a filter button or the panel state would leak into later suites
+        self.assertNotIn("flash_note.sidebar_filter", [op.get("selector") for op in flow if op.get("action") in ("click", "ax_press")])
+        for selector in ("flash_note.sidebar_filter", "flash_note.sidebar_hover_card", "desktop.neutral_spot"):
+            self.assertIn(selector, selectors["controls"])
+        # every hover shot the driver can name has a caption
+        shots = operations["suite_info"]["flash-notes"]["shots"]
+        self.assertIn("sidebar-hover-rest", shots)
+        for key, *_ in smoke.SIDEBAR_HOVER_LABELS:
+            self.assertIn(f"sidebar-hover-{key}", shots)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,21 @@ enum RecordType: String, Codable, CaseIterable {
         }
     }
 
+    /// 左侧栏悬停说明：一句话讲清这类记录从哪来。
+    /// 相机图标实际是「截图」、图片图标是「照片」——光看图标认不出来时靠这句话。
+    var localizedHoverDescription: String {
+        switch self {
+        case .text: return L("filter.text.hint", fallback: "Copied text")
+        case .url: return L("filter.link.hint", fallback: "Copied links")
+        case .file: return L("filter.file.hint", fallback: "Copied or dropped files")
+        case .folder: return L("filter.folder.hint", fallback: "Folders dropped into the panel")
+        case .image: return L("filter.image.hint", fallback: "Copied images")
+        case .video: return L("recordType.video.hint", fallback: "Screen recordings")
+        case .screenshot: return L("filter.screenshot.hint", fallback: "Taken with the screenshot tool")
+        case .note: return L("filter.sticky.hint", fallback: "Sticky notes you created")
+        }
+    }
+
     /// 统一图标
     var icon: IconName {
         switch self {

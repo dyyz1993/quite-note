@@ -80,6 +80,8 @@ def short_label(filename):
     stem = stem.replace("-before", " · before")
     stem = stem.replace("-frame-stage", " · stage")
     stem = stem.replace("-open", " · open")
+    stem = stem.replace("-sidebar-hover-rest", " · 悬停说明 基准帧")
+    stem = stem.replace("-sidebar-hover-", " · 悬停说明 ")
     return stem
 
 
@@ -173,7 +175,9 @@ def _section(r, names, thumbs, suite_info, focus):
     if info.get("summary"):
         parts.append(f"<p class=\"check\"><b>检查了什么</b>：{html.escape(info['summary'])}</p>")
     if r.get("reason"):
-        parts.append(f"<p class=\"measured\">实测：<code>{html.escape(r['reason'][:400])}</code></p>")
+        # flash-notes lists eight hover shots by file name; the gallery picks
+        # screenshots up from this very text, so do not cut it short of them
+        parts.append(f"<p class=\"measured\">实测：<code>{html.escape(r['reason'][:900])}</code></p>")
     if not names:
         return "".join(parts)
     parts.append("<div class=\"grid\">")

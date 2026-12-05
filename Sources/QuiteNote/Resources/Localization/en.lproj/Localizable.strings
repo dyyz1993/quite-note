@@ -25,6 +25,18 @@
 "filter.folder" = "Folders";
 "filter.sticky" = "Sticky Notes";
 "recordType.video" = "Videos";
+// Sidebar hover hints (the small line under the type name: where these records come from)
+"filter.text.hint" = "Copied text";
+"filter.link.hint" = "Copied links";
+"filter.image.hint" = "Copied images";
+"filter.screenshot.hint" = "Taken with the screenshot tool";
+"filter.file.hint" = "Copied or dropped files";
+"filter.folder.hint" = "Folders dropped into the panel";
+"filter.sticky.hint" = "Sticky notes you created";
+"recordType.video.hint" = "Screen recordings";
+// Filter state shown on the right of the hover hint
+"sidebar.hover.filter" = "Click to show only this type";
+"sidebar.hover.filtered" = "Filtered · click again to clear";
 "panel.empty" = "No matching records found.";
 "panel.recordCount" = "Records: %ld (%ld filtered)";
 "panel.aiOn" = "AI: ON (threshold > %ld characters)";
