@@ -1095,26 +1095,32 @@ def quick_entry_log_written(storage_root: Path, marker: str) -> bool:
     return any(marker in path.read_text(errors="replace") for path in sorted(logs_dir.glob("app-*.log")))
 
 
-def clear_search_field(driver: AXDriver, token: str, entries_of=None) -> str:
-    """把值等于 token 的那个输入框清空，返回一句给报告用的话。
+def _field_holding(entries: list[dict], token: str) -> dict | None:
+    return find_entry(entries, role="AXTextField", value_equals=token)
 
-    「清掉了」必须回读确认，不能因为调过 set_value 就这么写：2026-12-05 之前这里是
-    `search_cleared = "cleared" if box is not None else …`，而实测 AX 写入返回成功、SwiftUI 的搜索框
-    却没变——搜索词一直留到本轮结束，报告和归档行都在转述一件没发生的事（账本 ERR-20261206-002）。
-    这是收尾动作不是断言：清不掉也不判红，但报告里要如实写。
+
+def clear_search_field(driver: AXDriver, token: str, entries_of=None) -> bool:
+    """试一次把值等于 token 的那个输入框清空，返回「找到并写了」。清没清掉不在这里下结论。
+
+    这是收尾动作不是断言。写了之后搜索框可以空得很快又回来：2026-12-06 的实物是 AX 写入后 0.3 秒回读
+    已经是空的，几秒后的截图里搜索词还在（SwiftUI 下一轮重绘又把它画了回去）——所以刚写完的回读不可信，
+    报告里那句话由 `search_field_clear_outcome` 在收尾之后再读一次决定（账本 ERR-20261206-002 / 011）。
 
     entries_of：取当前 AX 快照的函数（默认真查；自测传一个返回假节点的）
     """
-    def field():
-        return find_entry((entries_of or (lambda: collect_window_entries(driver)))(),
-                          role="AXTextField", value_equals=token)
-
-    box = field()
+    box = _field_holding((entries_of or (lambda: collect_window_entries(driver)))(), token)
     if box is None:
-        return "left as is"
+        return False
     driver.set_value(box["ref"], "")
     time.sleep(0.3)
-    return "cleared" if field() is None else "left as is (the field still holds the query)"
+    return True
+
+
+def search_field_clear_outcome(driver: AXDriver, token: str, entries_of=None) -> str:
+    """收尾之后回读：搜索框里还有没有这个搜索词 → 给报告用的一句话。"""
+    if _field_holding((entries_of or (lambda: collect_window_entries(driver)))(), token) is None:
+        return "cleared"
+    return "left as is (the field still holds the query)"
 
 
 def _open_external_url(url: str) -> None:
@@ -1194,8 +1200,8 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"quitenote://search: no text field in the main panel holds {QUICK_ENTRY_TOKEN!r} within "
             f"{QUICK_ENTRY_TIMEOUT_SECONDS:.0f} s; panel nodes: {_describe_entries(_panel_entries_in(MAIN_PANEL_SIZE))}")
     # Best effort: leave the search box empty for the suites that follow (not an assertion —
-    # the filter is transient UI state that dies with the process). 清没清掉以回读为准。
-    search_cleared = clear_search_field(driver, QUICK_ENTRY_TOKEN)
+    # the filter is transient UI state that dies with the process). 清没清掉以收尾之后的回读为准。
+    clear_search_field(driver, QUICK_ENTRY_TOKEN)
 
     # 4. settings → 「快捷入口」: its markers are visible (read-only; the toggle is not touched)
     _press_status_menu_item("偏好设置")
@@ -1241,6 +1247,7 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
     if settings_overlay_present(collect_window_entries(driver)):
         raise RuntimeError("settings overlay still visible after close")
     time.sleep(SETTINGS_SETTLE_SECONDS)
+    search_cleared = search_field_clear_outcome(driver, QUICK_ENTRY_TOKEN)
     return (f"quitenote://save → {QUICK_ENTRY_TOKEN} in the main panel AX tree ({len(texts)} text node(s)), "
             f"panel {int(panel[2])}x{int(panel[3])} on screen, app log has {QUICK_ENTRY_LOG_MARKER!r}; "
             f"same URL again → the same {len(texts)} text node(s) (deduplicated); "
