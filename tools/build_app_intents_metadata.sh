@@ -7,10 +7,11 @@
 # 之前调本脚本（签名之后再往包里拷文件会让签名失效）。
 #
 # 用法：build_app_intents_metadata.sh <仓库根> <.app 的 Contents 目录> <架构>...
-#   架构清单来自 `lipo -archs`，只用来在中间产物里找 const-vals 目录。
+#   架构清单来自 `lipo -archs`，只用来在中间产物里挑一个有 const-vals 的架构。
 # 可选环境变量（tools/ci_app_store_flavor.sh 用它在别的中间产物上跑，默认不设 = 行为不变）：
-#   QN_INTENTS_SEARCH_ROOT   在这个目录下找 QuiteNote.build/Objects-normal（默认仓库的 .build）
+#   QN_INTENTS_SEARCH_ROOT   在这个目录下找 QuiteNote.build/<配置>/…（默认仓库的 .build）
 #   QN_INTENTS_BUILD_CONFIG  构建配置目录名（默认 Release；Debug 布局的中间产物传 Debug）
+#   QN_INTENTS_DISCOVERY_ONLY=1  只找出中间产物目录并打印（自测用），不跑工具
 #
 # 通用架构怎么办（2026-12-05 实测，结论：**只跑一次**，不用按架构各跑一遍再合并）：
 #   - 产物是 UTF-8 JSON 文本（`file` → "Unicode text, UTF-8 text"），不是 Mach-O，`lipo` 合不了也不用合；
@@ -22,13 +23,20 @@
 # 失败即非零退出；build-app.sh 把它当硬失败。产物在不在、动作列表空不空另由
 # tools/validate_bundle_info_plist.py 断言（第二道卡点）。
 #
-# 输入文件（都在 SwiftPM 的中间产物里：<搜索根>/**/QuiteNote.build/<配置>/QuiteNote-p.build/Objects-normal/<arch>/，
-# 2026-12-05 核对的实物：swiftbuild 布局 .build/out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal）：
+# 输入文件（都在 SwiftPM 的中间产物里：<搜索根>/**/QuiteNote.build/<配置>/<某个目录>/Objects-normal/<arch>/）：
 #   --source-file-list        模块的全部 .swift（短语 / 标题等「静态元数据」是从源码抽的）
 #   --swift-const-vals-list   *.swiftconstvalues（编译器为 App Intents 单独吐出的常量：动作的参数、类型）
+# 中间产物怎么找：按「*.swiftconstvalues 实际在哪」找，**不认中间那层目录的名字**——它随 Xcode / SwiftPM 版本变：
+#   开发机 Xcode（2026-12-05 实物）：…/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal/<arch>/
+#   GitHub 托管 macos-15（2026-12-05 发 1.10.0 时实锤）：同一层目录没有 -p 这类后缀
+#     （LucideIcons.build/Release/LucideIcons_Module.build/…），按 QuiteNote-p.build 找直接失败，发版构建终止；
+#     Dev 包和商店版风味的 CI 都跑在开发机同款 Xcode 上，所以一直到打了 tag 才暴露。
+# 「Objects-normal/<arch>/文件」这一层是 Xcode 构建系统定 Swift 编译产物位置的方式，各版本一致；
+# 哪天连它也变了，下面找 Objects-normal 祖先目录的那步会失败并给出看到的路径，到时再改。
 # 不传 --stringsdata-file：这个版本的工具它只收一个路径，而整模块优化下每个源文件各有一份 *.stringsdata；
 # 2026-12-05 实测不传它动作和短语照样齐全（actions 3 个、autoShortcuts 3 条）
 #
+# 自测：tools/test_validate_app_intents_metadata.py（临时目录造两种布局的样本，含已知坏样本）。
 # 只给 App Intents 用的参数都写死在下面；改之前先读 build-app.sh 里调用处上方的说明。
 set -euo pipefail
 
@@ -40,6 +48,54 @@ ARCHS=("$@")
 
 fail() { echo "错误：$*" >&2; exit 1; }
 
+MODULE_NAME="QuiteNote"
+
+# ---------------------------------------------------------------------------
+# 找中间产物（只读文件系统，不依赖 Xcode）：先定位一个 *.swiftconstvalues，再从它的路径倒推目录
+# ---------------------------------------------------------------------------
+SEARCH_ROOT="${QN_INTENTS_SEARCH_ROOT:-$ROOT/.build}"
+BUILD_CONFIG="${QN_INTENTS_BUILD_CONFIG:-Release}"
+# 只认 QuiteNote 这一个 target 的目录：QuiteNoteCoreService.build / QuiteNoteSharedStorage.build 里也有 const-vals，
+# 但那是别的模块的。`*QuiteNote.build/` 匹配不到它们（QuiteNote 后面紧跟的是 CoreService 而不是 .build）
+# 同一个搜索根下可能有好几份（开发机的 .build/out 和 .build/apple 各一套）：取最新修改的那份——
+# 刚编完的那份一定最新；按路径排序可能捡到上个分支留下的旧常量，动作列表就是旧的
+SAMPLE="$(find "$SEARCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/${BUILD_CONFIG}/*" -exec stat -f '%m %N' {} + 2>/dev/null \
+          | LC_ALL=C sort -rn | head -n 1 | cut -d' ' -f2- || true)"
+[ -n "$SAMPLE" ] || fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/…/*.swiftconstvalues（还没有 ${BUILD_CONFIG} 构建产物？）"
+# 从文件往上找叫 Objects-normal 的祖先目录；找不到（布局又变了）就把两级的报出来，别静默猜一个
+OBJECTS_DIR=""
+probe="$(dirname "$SAMPLE")"
+while [ "$probe" != "/" ] && [ "$probe" != "$(dirname "$probe")" ]; do
+    if [ "$(basename "$probe")" = "Objects-normal" ]; then OBJECTS_DIR="$probe"; break; fi
+    probe="$(dirname "$probe")"
+done
+[ -n "$OBJECTS_DIR" ] || fail "中间产物布局又变了：${SAMPLE} 的上级目录里没有 Objects-normal（更新本脚本的查找逻辑）"
+
+# 只跑一次：架构清单里第一个在中间产物里有 const-vals 的
+arch_dir=""
+arch_used=""
+for arch in "${ARCHS[@]}"; do
+    [ -d "$OBJECTS_DIR/$arch" ] || continue
+    count="$(find "$OBJECTS_DIR/$arch" -name '*.swiftconstvalues' -type f | wc -l | tr -d ' ')"
+    [ "$count" -gt 0 ] && { arch_dir="$OBJECTS_DIR/$arch"; arch_used="$arch"; break; }
+done
+# 单架构布局（没有 <arch> 这一层，文件直接在 Objects-normal 下）：只给了一个架构时才认
+if [ -z "$arch_dir" ] && [ "${#ARCHS[@]}" -eq 1 ]; then
+    count="$(find "$OBJECTS_DIR" -maxdepth 1 -name '*.swiftconstvalues' -type f | wc -l | tr -d ' ')"
+    [ "$count" -gt 0 ] && { arch_dir="$OBJECTS_DIR"; arch_used="${ARCHS[0]}"; }
+fi
+[ -n "$arch_dir" ] || fail "中间产物 ${OBJECTS_DIR} 下没有这些架构的 *.swiftconstvalues：${ARCHS[*]}（SwiftPM 布局又变了？更新本脚本的查找逻辑）"
+
+if [ "${QN_INTENTS_DISCOVERY_ONLY:-0}" = 1 ]; then
+    echo "objects_dir=${OBJECTS_DIR}"
+    echo "arch_dir=${arch_dir}"
+    echo "arch=${arch_used}"
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 跑 appintentsmetadataprocessor
+# ---------------------------------------------------------------------------
 TOOL="$(xcrun --find appintentsmetadataprocessor 2>/dev/null || true)"
 [ -n "$TOOL" ] && [ -x "$TOOL" ] || fail "找不到 xcrun appintentsmetadataprocessor（需要完整的 Xcode，不只是命令行工具）"
 SDK_ROOT="$(xcrun --show-sdk-path)"
@@ -55,18 +111,8 @@ while IFS= read -r line; do
     esac
 done <<< "$XCODE_VERSION_LINES"
 [ -n "$XCODE_VERSION" ] || fail "取不到 Xcode 版本（xcodebuild -version）"
-MODULE_NAME="QuiteNote"
 DEPLOYMENT_TARGET="13.0"      # 与 Package.swift 的 platforms 一致
 MIN_MACOS="13.0"
-
-# 中间产物目录：只认 swiftbuild 布局（2026-12-05 核对；只按目录名找，根和配置由上面的环境变量给）
-#   <搜索根>/…/QuiteNote.build/<配置>/QuiteNote-p.build/Objects-normal
-# 此前注释里写的旧布局 `.build/release/QuiteNote.build/Objects-normal` 正则根本匹配不上，已删——不要照它加分支。
-SEARCH_ROOT="${QN_INTENTS_SEARCH_ROOT:-$ROOT/.build}"
-BUILD_CONFIG="${QN_INTENTS_BUILD_CONFIG:-Release}"
-OBJECTS_DIR="$(find "$SEARCH_ROOT" -type d -name Objects-normal -path "*QuiteNote.build*" 2>/dev/null \
-               | grep -E "QuiteNote\.build/${BUILD_CONFIG}/QuiteNote-p\.build/Objects-normal$" | head -n 1 || true)"
-[ -n "$OBJECTS_DIR" ] || fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/QuiteNote-p.build/Objects-normal（还没有 ${BUILD_CONFIG} 构建产物？）"
 
 SOURCE_LIST="$(mktemp -t qn-intents-sources)"
 trap 'rm -f "$SOURCE_LIST"' EXIT
@@ -77,25 +123,18 @@ find "$ROOT/Sources/QuiteNote" -name '*.swift' -type f | LC_ALL=C sort > "$SOURC
 WORK="$(mktemp -d -t qn-appintents)"
 trap 'rm -rf "$WORK" "$SOURCE_LIST"' EXIT
 
-# 只跑一次：架构清单里第一个在中间产物里有 const-vals 的
-arch_dir=""
-for arch in "${ARCHS[@]}"; do
-    [ -d "$OBJECTS_DIR/$arch" ] && { arch_dir="$OBJECTS_DIR/$arch"; arch_used="$arch"; break; }
-done
-[ -n "$arch_dir" ] || fail "中间产物里没有这些架构的目录：${ARCHS[*]}（${OBJECTS_DIR}）"
 case "$arch_used" in
     arm64)   triple="arm64-apple-macos$MIN_MACOS" ;;
     x86_64)  triple="x86_64-apple-macos$MIN_MACOS" ;;
     *) fail "不认识的架构：$arch_used" ;;
 esac
 constvals="$WORK/constvals.txt"
-: > "$constvals"
-while IFS= read -r f; do printf '%s\n' "$f" >> "$constvals"; done < <(find "$arch_dir" -name '*.swiftconstvalues' -type f | LC_ALL=C sort)
-[ -s "$constvals" ] || fail "$arch_dir 下没有 *.swiftconstvalues（SwiftPM 布局又变了？更新本脚本的查找逻辑）"
+find "$arch_dir" -name '*.swiftconstvalues' -type f | LC_ALL=C sort > "$constvals"
+[ -s "$constvals" ] || fail "${arch_dir} 下没有 *.swiftconstvalues"
 
 out="$WORK/out"
 # 变量后面紧跟全角字符必须写 ${VAR}：bash 3.2 会把多字节字符的首字节吞进变量名（set -u 下报 unbound variable）
-echo "  appintentsmetadataprocessor（${triple}，源码 $(wc -l < "$SOURCE_LIST" | tr -d ' ') 个，const-vals $(wc -l < "$constvals" | tr -d ' ') 个；通用包也只跑这一次）..."
+echo "  appintentsmetadataprocessor（${triple}，源码 $(wc -l < "$SOURCE_LIST" | tr -d ' ') 个，const-vals $(wc -l < "$constvals" | tr -d ' ') 个；中间产物 ${arch_dir#${SEARCH_ROOT}/}；通用包也只跑这一次）..."
 # 不传 --stringsdata-file：这个版本的工具它只收一个路径，而整模块优化下每个源文件各有一份 *.stringsdata；
 # 2026-12-05 实测不传它动作和短语照样齐全（actions 3 个、autoShortcuts 3 条）
 if ! "$TOOL" \

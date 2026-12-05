@@ -39,6 +39,8 @@ permissions:
 
 jobs:
   release:
+    # 镜像和 test.yml 的「Release flavor (GitHub-hosted macos-15)」是同一个：那边在 PR 上先把
+    # `build-app.sh --universal` 在这个镜像上跑一遍（2026-12-05 发 1.10.0 失败后加的）。换镜像时两处一起改。
     runs-on: macos-15
     steps:
       - name: 检出代码
