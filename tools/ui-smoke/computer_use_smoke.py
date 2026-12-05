@@ -1925,6 +1925,11 @@ def _locate_toolbar(frame, stage: str, screen_h: float, expect_widened: bool):
 
 FRAME_TOLERANCE_PT = 1.0
 WINDOW_RESTORE_TIMEOUT_SECONDS = 3.0
+# 展开浮球前先让指针在球心停这么久。浮球在后台时（App 不在前台、窗口非 key——用户平时就是这样
+# 用它的），第一下点击只会激活 App、不触发点击手势：xyz-mac 2026-12-05 实测（探针 ball_click_probe，
+# 平时状态和截图会话刚结束各量一遍）瞬移到球心立刻点 → 球不动；原地再点一下、或者先停 0.8 秒
+# （悬停 300ms 后自动聚焦）再点 → 主面板 4~5ms 内回来。像人一样先悬停再点。
+BALL_EXPAND_HOVER_SECONDS = 0.8
 BALL_WINDOW_WIDTH_RANGE = (76, 84)      # 浮球窗口 80x80（FloatingPanelConstants.ballSize = 80）
 BALL_WINDOW_HEIGHT_RANGE = (76, 84)
 SHRINK_DOT_HELP = "缩小到浮球"           # ShrinkButton 的 .help（FloatingPanelButtons.swift）
@@ -2414,10 +2419,15 @@ def _check_ball_restore(run: Run, driver: AXDriver, width: float, height: float,
 
 
 def _expand_ball(driver: AXDriver, ball_before, main_size) -> list:
-    _click_overlay(ball_before[0] + ball_before[2] / 2, ball_before[1] + ball_before[3] / 2)
+    centre = (ball_before[0] + ball_before[2] / 2, ball_before[1] + ball_before[3] / 2)
+    # 先悬停再点：后台浮球的第一下点击会被当成激活点击吃掉（见 BALL_EXPAND_HOVER_SECONDS）
+    _move_cursor(*centre)
+    time.sleep(BALL_EXPAND_HOVER_SECONDS)
+    _click_overlay(*centre)
     restored = _wait_windows(driver, main_size, gone=BALL_SIZE)
     if restored is None:
-        raise RuntimeError(f"点浮球中心后主面板没有回来; cgwindows={driver.windows()}")
+        raise RuntimeError(f"指针在浮球中心停了 {BALL_EXPAND_HOVER_SECONDS:.1f} 秒再点，主面板还是没有回来; "
+                           f"cgwindows={driver.windows()}")
     return restored
 
 
