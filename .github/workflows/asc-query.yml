@@ -54,6 +54,51 @@ jobs:
           echo "APP_ID=$APP_ID"
           echo "=== 版本记录（状态与资料） ==="
           curl -sSg -H "$AUTH" "https://api.appstoreconnect.apple.com/v1/apps/$APP_ID/appStoreVersions?limit=10" | python3 -m json.tool | head -80
+          export AUTH APP_ID JWT
+          cat > /tmp/ascq.py <<'PYEOF'
+          import json, os, urllib.error, urllib.request
+
+          BASE = "https://api.appstoreconnect.apple.com"
+
+          def get(path):
+              req = urllib.request.Request(BASE + path, headers={"Authorization": "Bearer " + os.environ["JWT"]})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  return {"httpError": e.code, "body": e.read().decode("utf-8", "replace")[:300]}
+              except Exception as e:
+                  return {"error": repr(e)}
+
+          app_id = os.environ["APP_ID"]
+          print("=== 各版本是否真的提交了审核（READY_FOR_REVIEW 只表示已准备好，不代表点了最终提交）===")
+          for v in get("/v1/apps/%s/appStoreVersions?limit=10" % app_id).get("data", []):
+              a = v["attributes"]
+              line = {k: a.get(k) for k in ("versionString", "appVersionState", "createdDate", "releaseType")}
+              sub = get("/v1/appStoreVersions/%s/appStoreVersionSubmission" % v["id"])
+              if "data" in sub:
+                  line["submission"] = sub["data"]["attributes"]
+                  items = get("/v1/appStoreVersionSubmissions/%s/items" % sub["data"]["id"])
+                  line["items"] = [(i["type"], i["attributes"]) for i in items.get("data", [])] or items
+              else:
+                  line["submission"] = sub
+              print(json.dumps(line, ensure_ascii=False))
+          print("=== Review Submissions（送审单）===")
+          print(json.dumps(get("/v1/apps/%s/reviewSubmissions?include=items&limit=20" % app_id), ensure_ascii=False)[:2000])
+          print("=== 可用地区 ===")
+          d = get("/v1/apps/%s/appAvailabilityV2" % app_id).get("data")
+          if d:
+              obj = d[0] if isinstance(d, list) else d
+              print("availability:", json.dumps(obj, ensure_ascii=False)[:1500])
+              related = ((obj.get("relationships") or {}).get("territoryAvailabilities") or {}).get("links", {}).get("related", "")
+              path = related.split("apple.com", 1)[-1]
+              if path.startswith("/"):
+                  terr = get(path + ("&limit=200&include=territory" if "?" in path else "?limit=200&include=territory"))
+                  rows = terr.get("data", [])
+                  on = [((x.get("relationships") or {}).get("territory") or {}).get("data", {}).get("id") for x in rows if (x.get("attributes") or {}).get("available")]
+                  print("configured in %d territories, available in %d: %s" % (len(rows), len(on), on or terr))
+          PYEOF
+          python3 /tmp/ascq.py
           echo "=== 构建列表 ==="
           curl -sSg -H "$AUTH" "https://api.appstoreconnect.apple.com/v1/builds?filter[app]=$APP_ID&limit=10&sort=-uploadedDate" | python3 -c "
           import json,sys
