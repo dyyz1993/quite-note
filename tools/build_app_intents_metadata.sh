@@ -33,10 +33,12 @@
 #     Dev 包和商店版风味的 CI 都跑在开发机同款 Xcode 上，所以一直到打了 tag 才暴露。
 # 「Objects-normal/<arch>/文件」这一层是 Xcode 构建系统定 Swift 编译产物位置的方式，各版本一致；
 # 哪天连它也变了，下面找 Objects-normal 祖先目录的那步会失败并给出看到的路径，到时再改。
-# 是不是 App 模块的，看文件名（两种命名都认，2026-12-06 在开发机的中间产物里核对过）：
+# 是不是 App 模块的，看文件名（三种命名都认；前两种 2026-12-06 在开发机的中间产物里核对过，第三种在托管发版机的日志里）：
 #   逐文件编译（Debug，商店版风味 job）：QuickEntryIntents.swift → QuickEntryIntents.swiftconstvalues，源文件在 Sources/QuiteNote 下；
-#   整模块优化（Release，Dev 包和发版包都是）：只有一份 <模块名>-primary.swiftconstvalues（QuiteNote-primary.swiftconstvalues）。
-# 测试 target 的两种命名（<测试源文件名>.swiftconstvalues / QuiteNoteTests-primary.swiftconstvalues）都不满足
+#   整模块优化（Release，Dev 包和发版包都是）只有一份，按模块名命名，后缀随工具链版本变：
+#     开发机 Xcode：<模块名>-primary.swiftconstvalues（QuiteNote-primary.swiftconstvalues）；
+#     GitHub 托管 macos-15：<模块名>-master.swiftconstvalues（QuiteNote-master.swiftconstvalues）。
+# 测试 target 的这些命名（<测试源文件名>.swiftconstvalues / QuiteNoteTests-primary / QuiteNoteTests-master）都不满足
 # （它的中间产物和 App 模块在同一个 QuiteNote.build/<配置>/ 下面，只按路径筛不掉，见下面 ②）。
 # 不传 --stringsdata-file：这个版本的工具它只收一个路径，而整模块优化下每个源文件各有一份 *.stringsdata；
 # 2026-12-05 实测不传它动作和短语照样齐全（actions 3 个、autoShortcuts 3 条）
@@ -76,20 +78,30 @@ APP_SOURCES="$(find "$ROOT/Sources/QuiteNote" -name '*.swift' -type f -exec base
 is_ours() {
     local stem="${1##*/}"
     stem="${stem%.swiftconstvalues}"
-    [ "$stem" = "${MODULE_NAME}-primary" ] && return 0
+    # 整模块优化的那份以模块名命名；后缀随工具链变（开发机 Xcode 是 -primary，托管 macos-15 是 -master），
+    # 不带后缀的也认。测试 target 的模块名多一个 Tests（QuiteNoteTests-master），不会被这里放过
+    case "$stem" in
+        "${MODULE_NAME}"|"${MODULE_NAME}-primary"|"${MODULE_NAME}-master") return 0 ;;
+    esac
     printf '%s\n' "$APP_SOURCES" | grep -Fxq -- "$stem"
 }
 SAMPLE=""
 SEEN_CONSTVALS=0
+SEEN_COUNT=0
+SEEN_SAMPLE=""
 while IFS= read -r line; do
     [ -n "$line" ] || continue
     SEEN_CONSTVALS=1
     path="${line#* }"
+    SEEN_COUNT=$((SEEN_COUNT + 1))
+    [ -n "$SEEN_SAMPLE" ] || SEEN_SAMPLE="${path#${SEARCH_ROOT}/}"
     if is_ours "$path"; then SAMPLE="$path"; break; fi
 done < <(find "$SEARCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/${BUILD_CONFIG}/*" -exec stat -f '%m %N' {} + 2>/dev/null | LC_ALL=C sort -rn || true)
 if [ -z "$SAMPLE" ]; then
     if [ "$SEEN_CONSTVALS" = 1 ]; then
-        fail "${SEARCH_ROOT} 下 QuiteNote.build/${BUILD_CONFIG}/… 里的 *.swiftconstvalues 没有一个是 App 模块的（文件名既不是 Sources/QuiteNote 下的源文件、也不是 ${MODULE_NAME}-primary；只有测试 target 的？App 模块还没编？）"
+        # 把看到的名字报出来：这台机器上的命名没见过时，靠这一行才知道该怎么认
+        # （2026-12-06 实锤：前两版在托管发版机上红，第二版靠这一行才知道那边叫 -master）
+        fail "${SEARCH_ROOT} 下 QuiteNote.build/${BUILD_CONFIG}/… 里的 *.swiftconstvalues 共 ${SEEN_COUNT} 份，没有一份是 App 模块的（认的是 Sources/QuiteNote 下的源文件名、${MODULE_NAME}、${MODULE_NAME}-primary / -master）；看到的最新一份是 ${SEEN_SAMPLE}"
     fi
     fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/…/*.swiftconstvalues（还没有 ${BUILD_CONFIG} 构建产物？）"
 fi
@@ -121,8 +133,10 @@ if [ "${QN_INTENTS_DISCOVERY_ONLY:-0}" = 1 ]; then
     echo "objects_dir=${OBJECTS_DIR}"
     echo "arch_dir=${arch_dir}"
     echo "arch=${arch_used}"
+    echo "sample=${SAMPLE}"
     exit 0
 fi
+echo "  选中的常量文件：${SAMPLE#${SEARCH_ROOT}/}"
 
 # ---------------------------------------------------------------------------
 # 跑 appintentsmetadataprocessor
