@@ -104,7 +104,7 @@ final class ServicesMenuStatusTests: XCTestCase {
         // 服务菜单那一项的 available / needsSetup 都来自 ServicesMenuStatus.badge(for: servicesStatus)
         let servicesEntry = live.range(of: "Entry(id: \"services\"")
         XCTAssertNotNil(servicesEntry, "入口清单里要有服务菜单这一项")
-        let fromEntry = live[servicesEntry?.lowerBound ?? live.startIndex...]
+        let fromEntry = live[(servicesEntry?.lowerBound ?? live.startIndex)...]
         let entryBody = String(fromEntry[..<(fromEntry.range(of: "\n]")?.lowerBound ?? fromEntry.endIndex)])
         XCTAssertTrue(entryBody.contains("available: servicesBadge == .available"), entryBody)
         XCTAssertTrue(entryBody.contains("needsSetup: servicesBadge == .needsSetup"), entryBody)
@@ -114,7 +114,7 @@ final class ServicesMenuStatusTests: XCTestCase {
         // footer：不再把「服务菜单」和「可用」拼在一起（函数体 = 到下一行顶格的 `}` 为止）
         let footer = live.range(of: "static func footerStatusLines()")
         XCTAssertNotNil(footer)
-        let fromFooter = live[footer?.lowerBound ?? live.startIndex...]
+        let fromFooter = live[(footer?.lowerBound ?? live.startIndex)...]
         let footerBody = String(fromFooter[..<(fromFooter.range(of: "\n}")?.lowerBound ?? fromFooter.endIndex)])
         XCTAssertFalse(footerBody.contains("quickentry.entry.services.title"), "footer 不报服务菜单的状态：\(footerBody)")
         XCTAssertTrue(footerBody.contains("quickentry.entry.shortcuts.title"), footerBody)
