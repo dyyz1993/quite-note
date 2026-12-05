@@ -76,10 +76,10 @@ def metadata_title_keys(data):
     return found
 
 
-def strings_table_keys(resources: Path, language):
-    """resources/<language>.lproj/Localizable.strings 的全部键（resources 可以是包的 Contents/Resources，
+def strings_table_entries(resources: Path, language, name="Localizable"):
+    """resources/<language>.lproj/<name>.strings 的全部键值（resources 可以是包的 Contents/Resources，
     也可以是仓库的 Sources/QuiteNote/Resources/Localization）；表不在 / 读不了返回 None。"""
-    table = resources / f"{language}.lproj" / "Localizable.strings"
+    table = resources / f"{language}.lproj" / f"{name}.strings"
     if not table.is_file():
         return None
     with open(table, "rb") as f:
@@ -95,7 +95,26 @@ def strings_table_keys(resources: Path, language):
             entries = json.loads(done.stdout) if done.returncode == 0 else None
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
-    return set(entries) if isinstance(entries, dict) else None
+    return entries if isinstance(entries, dict) else None
+
+
+def strings_table_keys(resources: Path, language):
+    """Localizable.strings 的全部键（只要键的调用方用这个）。"""
+    entries = strings_table_entries(resources, language)
+    return set(entries) if entries is not None else None
+
+
+def service_title_errors(app: Path):
+    """服务菜单项的名字在英文系统下要被本地化：系统拿 NSMenuItem default 的原文当键，去包里的
+    <语言>.lproj/InfoPlist.strings 查译文（不是 Localizable.strings——2026-12-06 评审前的实物就放错了表）。"""
+    entries = strings_table_entries(app / "Contents" / "Resources", "en", "InfoPlist")
+    if entries is None:
+        return [f"包里读不到 en.lproj/InfoPlist.strings——英文系统下「{SERVICE_TITLE}」这个服务菜单项只能显示中文"]
+    value = entries.get(SERVICE_TITLE)
+    if not isinstance(value, str) or not value.strip() or value == SERVICE_TITLE:
+        return [f"en.lproj/InfoPlist.strings 里「{SERVICE_TITLE}」没有英文译名（现在是 {value!r}）"
+                "——英文系统下服务菜单项会显示中文"]
+    return []
 
 
 def localization_errors(app: Path):
@@ -255,6 +274,7 @@ def validate(app: Path, edition, allowed_bundle_id=None):
     errors += common_errors(info, allowed_bundle_id)
     errors += app_intents_errors(app)
     errors += localization_errors(app)
+    errors += service_title_errors(app)
     errors += EDITION_RULES[edition](app, info)
     return errors
 

@@ -16,7 +16,8 @@
 - **系统「服务」菜单**：任何 App 里选中文字 → 右键 → 服务 → 「存入 Quite Note」就能存进来（只收纯文本，选中的是链接就存成链接）。
   和 URL scheme、快捷指令动作走同一个收件口：同样的长度上限和按内容去重，记录的来源标成「快捷入口：服务菜单」；
   服务菜单是你亲手选的菜单项，不受「允许其它 App 通过 URL scheme 写入」开关管。「设置 → 快捷入口」里这个入口改为「可用」，
-  并补了刷新说明（新装或改名后系统要刷新一次：`/System/Library/CoreServices/pbs -flush`，或注销重登）
+  并补了刷新说明（新装或改名后系统要刷新一次：`/System/Library/CoreServices/pbs -flush`，或注销重登）。
+  菜单项名字英文系统下显示 Save to Quite Note（译名在 `en.lproj/InfoPlist.strings`）
 
 ### 内部
 

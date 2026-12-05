@@ -129,8 +129,8 @@
 "quickentry.write.toggle" = "允许其它 App 通过 URL scheme 写入";
 "quickentry.write.toggle.detail" = "关着时，外部发来的保存请求会被忽略，其余动作不受影响";
 "quickentry.write.note" = "任何 App 和网页都能触发这个地址（浏览器会先问要不要打开）。为防滥用：只能新增、不能删除或导出；单次最多 %ld 字符；相同内容自动去重。";
-"quickentry.footer.write.on" = "外部写入：已允许";
-"quickentry.footer.write.off" = "外部写入：已禁止";
+"quickentry.footer.write.on" = "URL scheme 写入：已允许";
+"quickentry.footer.write.off" = "URL scheme 写入：已禁止";
 "quickentry.refused.hint" = "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启";
 "quickentry.truncated.hint" = "内容超过 %ld 字符上限，只存了前 %ld 字";
 "quickentry.services.refresh.title" = "服务菜单没出现时";
@@ -166,6 +166,3 @@
 "quickentry.intent.shorttitle.save" = "存入闪记";
 "quickentry.intent.shorttitle.search" = "搜索闪记";
 "quickentry.intent.shorttitle.screenshot" = "开始截图";
-
-/* 系统「服务」菜单项的名字（Info.plist NSServices → NSMenuItem default 以它为键） */
-"存入 Quite Note" = "存入 Quite Note";

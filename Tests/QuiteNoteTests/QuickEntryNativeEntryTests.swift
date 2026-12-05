@@ -367,7 +367,7 @@ final class QuickEntryNativeEntryTests: XCTestCase {
     func testServicesSaveWorksEvenWhenTheWriteSwitchIsOff() {
         // 服务菜单是用户在当前 App 里亲手选的菜单项，不是「别的程序替用户写」
         spy.writesEnabled = false
-        XCTAssertEqual(service.handleServices(text: "选中的"), .saved(wasTruncated: false))
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "选中的"), source: .services), .saved(wasTruncated: false))
         XCTAssertEqual(spy.records.count, 1)
         XCTAssertEqual(spy.records[0].sourceApp, "快捷入口：服务菜单")
         XCTAssertEqual(spy.records[0].content, "选中的")
@@ -375,7 +375,8 @@ final class QuickEntryNativeEntryTests: XCTestCase {
     }
 
     func testServicesSelectionThatIsALinkBecomesALinkRecord() {
-        XCTAssertEqual(service.handleServices(text: "https://example.com/x"), .saved(wasTruncated: false))
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "https://example.com/x"), source: .services),
+                       .saved(wasTruncated: false))
         XCTAssertEqual(spy.records[0].type, .url)
         XCTAssertEqual(spy.records[0].sourceUrl, "https://example.com/x")
     }
@@ -383,7 +384,7 @@ final class QuickEntryNativeEntryTests: XCTestCase {
     func testInvalidInputIsLoggedNotSaved() {
         XCTAssertEqual(service.perform(shortcutsSave(" "), source: .shortcuts), .failed(.missingText))
         XCTAssertEqual(service.perform(QuickEntryCommand.shortcutsSearch(query: ""), source: .shortcuts), .failed(.missingQuery))
-        XCTAssertEqual(service.handleServices(text: "  "), .failed(.missingText))
+        XCTAssertEqual(service.perform(QuickEntryCommand.servicesSave(text: "  "), source: .services), .failed(.missingText))
         XCTAssertTrue(spy.records.isEmpty)
         XCTAssertTrue(spy.logs.contains { $0.contains("服务菜单 入参不合法") })
         XCTAssertTrue(spy.logs.contains { $0.contains("快捷指令 入参不合法") })

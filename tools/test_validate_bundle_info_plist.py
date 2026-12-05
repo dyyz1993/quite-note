@@ -107,8 +107,9 @@ class BundleInfoTest(unittest.TestCase):
         return app
 
     @staticmethod
-    def write_tables(app, tables):
-        """tables: {语言: {键: 译文}}；写了哪些语言就只留哪些语言的表。"""
+    def write_tables(app, tables, service_title="Save to Quite Note"):
+        """tables: {语言: {键: 译文}}；写了哪些语言就只留哪些语言的表。
+        service_title：en.lproj/InfoPlist.strings 里服务菜单项的英文译名；None = 这张表不放服务名（坏样本）。"""
         for language in v.LOCALIZATION_LANGUAGES:
             folder = app / "Contents" / "Resources" / f"{language}.lproj"
             if folder.exists():
@@ -119,6 +120,14 @@ class BundleInfoTest(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / "Localizable.strings", "wb") as f:
                 plistlib.dump(entries, f)
+        english = app / "Contents" / "Resources" / "en.lproj"
+        english.mkdir(parents=True, exist_ok=True)
+        # 包里本来就有这张表（权限说明文案）；服务名另算
+        info_strings = {"NSMicrophoneUsageDescription": "x"}
+        if service_title is not None:
+            info_strings[v.SERVICE_TITLE] = service_title
+        with open(english / "InfoPlist.strings", "wb") as f:
+            plistlib.dump(info_strings, f)
         return app
 
     @staticmethod
@@ -347,12 +356,43 @@ class BundleInfoTest(unittest.TestCase):
         import shutil
         shutil.rmtree(app / "Contents" / "Resources" / "en.lproj")
         errors = v.validate(app, "direct")
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn("en.lproj/Localizable.strings", errors[0])
+        # 整个 en.lproj 没了：动作文案和服务菜单名各报一条
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("en.lproj/Localizable.strings" in e for e in errors), errors)
+        self.assertTrue(any("en.lproj/InfoPlist.strings" in e for e in errors), errors)
         app = self.make_app(good_info(), name="bad-strings.app")
         (app / "Contents" / "Resources" / "zh-Hans.lproj" / "Localizable.strings").write_bytes(b"not a strings file")
         errors = v.validate(app, "direct")
         self.assertEqual(len(errors), 1, errors)
+
+    # ---------- 服务菜单项的名字（已知坏样本：放错表 / 没有英文译名） ----------
+    def test_service_title_must_be_in_the_english_infoplist_strings(self):
+        app = self.make_app(good_info())
+        self.assertEqual(v.validate(app, "direct"), [])
+        # 坏样本 1（2026-12-06 评审前的实物）：译名只写在 en 的 Localizable.strings 里，系统查不到
+        for index, title in enumerate((None, v.SERVICE_TITLE, "", "   ")):
+            with self.subTest(title=title):
+                app = self.make_app(good_info(), name=f"svc{index}.app")
+                self.write_tables(app, {language: {key: f"{language}:{key}" for key in all_title_keys()}
+                                        for language in v.LOCALIZATION_LANGUAGES}, service_title=title)
+                if title is None:
+                    with open(app / "Contents" / "Resources" / "en.lproj" / "Localizable.strings", "ab") as f:
+                        f.write(plistlib.dumps({v.SERVICE_TITLE: "Save to Quite Note"}))
+                errors = v.validate(app, "direct")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("en.lproj/InfoPlist.strings", errors[0])
+                self.assertIn(v.SERVICE_TITLE, errors[0])
+
+    def test_real_tables_carry_the_service_title_in_the_right_table(self):
+        # 对着仓库实物：英文译名在 en 的 InfoPlist.strings 里，且不在 Localizable.strings 里（放错了表系统不认）
+        repo = Path(v.__file__).resolve().parent.parent
+        localization = repo / "Sources" / "QuiteNote" / "Resources" / "Localization"
+        english = v.strings_table_entries(localization, "en", "InfoPlist")
+        self.assertIsNotNone(english, "仓库里读不到 en.lproj/InfoPlist.strings")
+        self.assertEqual(english.get(v.SERVICE_TITLE), "Save to Quite Note")
+        for language in v.LOCALIZATION_LANGUAGES:
+            self.assertNotIn(v.SERVICE_TITLE, v.strings_table_keys(localization, language),
+                              f"{language} 的 Localizable.strings 里不该再有服务名（系统不查这张表）")
 
     def test_parameter_and_shortcut_and_description_keys_are_checked(self):
         # 三处各有坏样本：参数标题、shortTitle、描述

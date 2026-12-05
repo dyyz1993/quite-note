@@ -215,8 +215,8 @@ struct QuickEntrySettingsTab: View {
             L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + " / "
                 + L("quickentry.entry.services.title", fallback: "服务菜单") + "：" + on,
             (enabled
-                ? L("quickentry.footer.write.on", fallback: "外部写入：已允许")
-                : L("quickentry.footer.write.off", fallback: "外部写入：已禁止")),
+                ? L("quickentry.footer.write.on", fallback: "URL scheme 写入：已允许")
+                : L("quickentry.footer.write.off", fallback: "URL scheme 写入：已禁止")),
         ]
     }
 }

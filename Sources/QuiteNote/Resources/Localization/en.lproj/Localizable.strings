@@ -129,8 +129,8 @@
 "quickentry.write.toggle" = "Allow other apps to write via the URL scheme";
 "quickentry.write.toggle.detail" = "When off, incoming save requests are ignored; the other actions are unaffected";
 "quickentry.write.note" = "Any app or web page can trigger this address (the browser asks first). To limit abuse: add-only, no delete or export; at most %ld characters per request; identical content is de-duplicated.";
-"quickentry.footer.write.on" = "External writes: allowed";
-"quickentry.footer.write.off" = "External writes: blocked";
+"quickentry.footer.write.on" = "URL scheme writes: allowed";
+"quickentry.footer.write.off" = "URL scheme writes: blocked";
 "quickentry.refused.hint" = "Ignored a write from another app. Re-enable it under Settings → Quick Entry";
 "quickentry.truncated.hint" = "Over the %ld-character limit, only the first %ld characters were saved";
 "quickentry.services.refresh.title" = "If the Services menu item is missing";
@@ -166,6 +166,3 @@
 "quickentry.intent.shorttitle.save" = "Save Note";
 "quickentry.intent.shorttitle.search" = "Search Notes";
 "quickentry.intent.shorttitle.screenshot" = "Start Screenshot";
-
-/* 系统「服务」菜单项的名字（Info.plist NSServices → NSMenuItem default 以它为键） */
-"存入 Quite Note" = "Save to Quite Note";

@@ -74,13 +74,6 @@ final class QuickEntryService {
         return perform(command, source: source)
     }
 
-    /// 服务菜单交来的选中文字（`AppDelegate.saveSelectionToQuiteNote` 经 `QuickEntryRelay` 交过来的是命令本身，
-    /// 和快捷指令动作一样直接走 `perform`；这里留着给单测当入口）
-    @discardableResult
-    func handleServices(text: String) -> Outcome {
-        perform(QuickEntryCommand.servicesSave(text: text), source: .services)
-    }
-
     /// 解析结果 → 执行（解析失败只记日志；要给用户看到错误的是 `perform` 之前的事，由入口自己判断）
     @discardableResult
     func perform(_ result: Result<QuickEntryCommand, QuickEntryError>, source: QuickEntryCommand.Source) -> Outcome {
