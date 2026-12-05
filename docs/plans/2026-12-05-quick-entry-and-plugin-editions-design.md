@@ -70,12 +70,39 @@
 - 验证不过就退一步：快捷指令里用「打开 URL」调 `quitenote://save`，功能一样，只是动作列表里不出现 Quite Note 自己的名字。
 - 元数据生成步骤落在 `build-app.sh` 里（两种构建都带），和 `tools/validate_bundle_info_plist.py` 一起被产物校验覆盖。
 
+- **实施记录（2026-12-05，第二批）**：动作落在 `Sources/QuiteNote/QuickEntry/Intents/`——`SaveToQuiteNote`（内容 / 可选标题 / 可选链接）、`SearchQuiteNote`、`StartQuiteNoteScreenshot`，
+  `QuiteNoteAppShortcuts`（`@AppShortcutsBuilder`，中英各一条短语）。和原设计的出入：**没做图片 / 文件参数**，只收文字和链接（走的是 URL scheme 同一份解析，上限 / 去重 / `url` 只收 http(s) 都一致）。
+  动作的 `perform()` 经 `QuickEntryRelay` 交给和 URL scheme **同一个** `QuickEntryService`（App 没启动完就等，最多 10 秒），来源标记「快捷入口：快捷指令」，受「允许其它 App 通过 URL scheme 写入」开关管。
+  元数据由新脚本 `tools/build_app_intents_metadata.sh` 生成（`swift build` 之后、`codesign` 之前；两种构建都带）：
+  **通用架构只跑一次**——产物是 UTF-8 JSON 文本不是 Mach-O（`lipo` 合不了），x86_64 / arm64 的 `*.swiftconstvalues` 逐字节相同，同一份输入连跑四次
+  `extract.actionsdata` 的 sha1 变了三次（只是 `resolvableInputTypes` 两项顺序互换，和架构无关）。产物校验新增：`Metadata.appintents/extract.actionsdata` 在、`actions` 含三个动作、`autoShortcuts` 三条短语。
+  测试机实测（xyz-mac，macOS 13.7.8，Developer ID 签名的 Dev 通用包）：`lsregister -f` 之后 linkd 日志出现 `App Intents enabled bundle(s) installed → Found static metadata file → Registering … in the metadata store`
+  （同一个包重复登记 3/3 都再触发）；「快捷指令」App 里搜 Quite Note 出现「存入闪记 / 开始截图 / 搜索闪记」三个动作（截图 r6 / r7）。
+  **评审后补的（2026-12-05）**：动作的标题 / 参数标题 / 描述 / `shortTitle` 改成 `LocalizedStringResource` 的键字面量，译文在 en 和 zh-Hans 两份 `Localizable.strings`
+  （此前写死中文，英文系统下「快捷指令」里显示中文）；产物校验加了「元数据里的每个标题键在两份表里都有」。
+  记录没存上时不再报成功（`QuickEntryError.saveFailed`：不回 `x-success`、不亮面板、给一句提示；动作抛错）。
+  `perform()` 有单测了：三个动作各调一次（经 `QuickEntryRelay` 到假收件口），加上入参不合法 / 被开关拒 / 没存上 / 没装 handler 四条抛错路径；
+  另有两条回归钉子——`MainApp.applicationDidFinishLaunching` 里装了 relay（读源码断言）、`QuiteNoteAppShortcuts.appShortcuts` 正好是这三个动作。
+  商店版风味覆盖了元数据：CI 的「App Store flavor」job 末尾从它自己的 Debug 中间产物生成元数据并走同一份产物校验（`tools/ci_app_store_flavor.sh`）。
+  `build-app.sh` 里元数据内容变了（或包的现有签名验不过）就重签，不再出现「资源换了、签名没换」。
+  **没验证的**：动作在「快捷指令」App 里真跑一遍（搭快捷指令）还没做，单测覆盖的是 `perform()` 本身；默认短语在测试机上登记不上
+  （linkd：`Could not determine Siri language`，机器没设 Siri 语言）；macOS 14+ 没测。
+  冒烟用例 `shortcuts-actions`（套件 1.9.0）只断言 linkd 日志这两行；探针拷贝在 `try` 里，`ditto` 非零即报错并清理。
+
 ### 4.4 系统「服务」菜单
 
 - 任何 App 里选中内容 → 右键 → 服务 → 「存入 Quite Note」。
 - 实现：`Info.plist` 的 `NSServices`（`NSMessage`、`NSPortName`、发送类型：纯文本 / 富文本 / 图片）+ `NSApp.servicesProvider` + 一个接收方法，转交 `QuickEntryService`。
 - 新装或改名后系统的服务列表要刷新一次（`/System/Library/CoreServices/pbs -flush_pbs`，或注销重登）。设置页「快捷入口」里给出说明。
 - 文件路径类型在商店版的沙盒里拿不到，只收文本 / 富文本 / 图片；两版一致。
+
+- **实施记录（2026-12-05，第二批）——没并进来，拆到下一个 PR**：代码（Info.plist 的 `NSServices`、`AppDelegate.saveSelectionToQuiteNote:userData:error:`、设置页说明）已经写完，
+  系统也认这份声明（测试机上 `pbs -read_bundle` 列出「存入 Quite Note」；`pbs -update` 之后在 `pbs -dump` 里也有），但**真路径没走通**：用真鼠标在「文本编辑」里选中文字，
+  右键菜单和应用菜单的「服务」子菜单里都只有系统自带的服务，没有「存入 Quite Note」；给 `pbs.plist` 的 `NSServicesStatus` 加 enabled 项、`lsregister -f` 之后新起「文本编辑」仍然没有。
+  Chrome（非沙盒）的应用菜单里也没看到，但那次 Chrome 进程是旧的、选区状态不确定，不算实锤。当时最像的解释是「文本编辑」「便笺」是沙盒 App，沙盒 App 的服务菜单不列非沙盒 App 提供的服务——**这是推断，没证实**。
+  按发版门槛（当天在测试机上真实验证过才合并）留到下一个 PR：先在 `/Applications` 装正式签名的包、注销重登后再测，并分别测沙盒 / 非沙盒宿主和商店版（沙盒提供方）。
+  顺带量到的两件事：刚解出来的新包 `pbs -flush` 之后 67 秒都不在 `pbs -dump` 里，`pbs -update` 之后才有（设置页的刷新说明里要写 `-update`）；`pbs -dump` 按 bundle id 去重，机器上有同 id 的旧 Dev 包时列出来的可能是别的副本。
+  原型的代码留在分支 `wip/quick-entry-services`（基于本批）。
 
 ### 4.5 设置页「快捷入口」
 

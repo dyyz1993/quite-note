@@ -5,8 +5,7 @@ import AppKit
 ///
 /// 本 Tab 的偏好即时写入，footer 不放保存按钮。卡片用共享的 `SettingsSectionCard`，
 /// 文案一律 `L("quickentry.*", fallback:)` 并补两份 Localizable.strings。
-/// 入口清单里只有 URL scheme 是实的；快捷指令 / 服务菜单是「即将到来」的纯说明文字，
-/// 不做成能点的假按钮。
+/// 入口清单里 URL scheme 和快捷指令动作是实的；系统服务菜单还没落地，是「即将到来」的纯说明文字。
 struct QuickEntrySettingsTab: View {
     @ObservedObject private var prefs = PreferencesManager.shared
     /// 刚复制的那条例目（显示对勾，稍后复原）
@@ -69,8 +68,8 @@ struct QuickEntrySettingsTab: View {
                   available: true),
             Entry(id: "shortcuts", icon: .zap,
                   title: L("quickentry.entry.shortcuts.title", fallback: "快捷指令"),
-                  detail: L("quickentry.entry.shortcuts.detail", fallback: "在「快捷指令」App 里直接出现 Quite Note 的动作。现在可以先用「打开 URL」动作配合上面的地址。"),
-                  available: false),
+                  detail: L("quickentry.entry.shortcuts.detail", fallback: "「快捷指令」App 里直接有「存入闪记」「搜索闪记」「开始截图」三个动作，拖进快捷指令就能用。"),
+                  available: true),
             Entry(id: "services", icon: .textCursorInput,
                   title: L("quickentry.entry.services.title", fallback: "服务菜单"),
                   detail: L("quickentry.entry.services.detail", fallback: "任何 App 里选中文字 → 右键 → 服务 → 存入 Quite Note。"),
@@ -195,9 +194,11 @@ struct QuickEntrySettingsTab: View {
     /// footer 左侧的状态摘要（SettingsOverlayView 调用）
     static func footerStatusLines() -> [String] {
         let enabled = PreferencesManager.shared.allowExternalURLEntry
+        let on = L("quickentry.entry.state.on", fallback: "可用")
         return [
             // 实拍（2026-12-05 xyz-mac）：原先拼出来是「URL scheme: URL scheme」，标签后面跟的是自己的名字
-            "URL scheme：" + L("quickentry.entry.state.on", fallback: "可用"),
+            "URL scheme：" + on,
+            L("quickentry.entry.shortcuts.title", fallback: "快捷指令") + "：" + on,
             (enabled
                 ? L("quickentry.footer.write.on", fallback: "外部写入：已允许")
                 : L("quickentry.footer.write.off", fallback: "外部写入：已禁止")),

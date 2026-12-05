@@ -502,12 +502,54 @@ cat > "$CONTENTS/Info.plist" << EOF
 </plist>
 EOF
 
+# 「快捷指令」动作的元数据（2026-12-05 第二批）：SwiftPM 不会自动产出 App Intents 元数据，包里没有
+# Contents/Resources/Metadata.appintents 的话「快捷指令」里查不到 Quite Note 的动作。两种构建都带。
+# 必须在 codesign 之前放进包（签名之后再拷进去会让签名失效）。缺失 / 动作列表为空在这里就终止，
+# 产物校验 tools/validate_bundle_info_plist.py 是第二道卡点。
+# App Store 构建在上面改过主二进制（Sparkle weak-link），所以放在那之后跑。
+# 架构清单以打出来的二进制为准（lipo -archs：单架构一个，通用包两个）
+#
+# 元数据换了就得重签（2026-12-05 评审发现）：签名步骤只在二进制变化时才跑，而下面这一步每次都重新生成、
+# 覆盖 Contents/Resources/Metadata.appintents——对签过名的包重跑脚本，资源被换掉却不重签，签名就失效了。
+# 所以这里记下「元数据内容变没变」；另外二进制没变时先验一次包的现有签名，验不过也强制走签名分支。
+# 不变式：脚本跑完，包的签名一定匹配包里的内容。
+INTENTS_ARCHS="$(lipo -archs "$MACOS_DIR/$EXECUTABLE_NAME")"
+METADATA_DIR="$RESOURCES_DIR/Metadata.appintents"
+# 按字节比，不做内容规范化：工具每次输出的字段顺序不固定（见 tools/build_app_intents_metadata.sh 头注释），
+# 同一份输入重新生成多半字节也不同——只会偏保守（多重签一次），不会漏签。
+intents_metadata_digest() {
+    if [ ! -d "$METADATA_DIR" ]; then
+        echo "absent"
+        return 0
+    fi
+    (cd "$METADATA_DIR" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+}
+METADATA_BEFORE="$(intents_metadata_digest)"
+SIGNATURE_VALID=false
+if [ "$BINARY_CHANGED" = false ] && command -v codesign >/dev/null 2>&1 \
+   && codesign --verify --deep --strict "$APP_PATH" >/dev/null 2>&1; then
+    SIGNATURE_VALID=true
+fi
+echo "生成 App Intents 元数据（快捷指令动作）..."
+if ! bash "$SCRIPT_DIR/tools/build_app_intents_metadata.sh" "$SCRIPT_DIR" "$CONTENTS" $INTENTS_ARCHS; then
+    echo "错误：App Intents 元数据生成失败，终止构建（「快捷指令」里会查不到 Quite Note 的动作）。"
+    exit 1
+fi
+METADATA_CHANGED=false
+[ "$METADATA_BEFORE" = "$(intents_metadata_digest)" ] || METADATA_CHANGED=true
+
 # 设置权限
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
 
-# 代码签名 (只在二进制变化时重新签名)
-if [ "$BINARY_CHANGED" = true ]; then
-    echo "二进制文件已变化，正在重新签名..."
+# 代码签名（二进制变了、元数据变了、或包的现有签名验不过，三者任一就重签；见上面元数据步骤前的说明）
+if [ "$BINARY_CHANGED" = true ] || [ "$METADATA_CHANGED" = true ] || [ "$SIGNATURE_VALID" = false ]; then
+    if [ "$BINARY_CHANGED" = true ]; then
+        echo "二进制文件已变化，正在重新签名..."
+    elif [ "$METADATA_CHANGED" = true ]; then
+        echo "App Intents 元数据内容变了，正在重新签名..."
+    else
+        echo "包的现有签名校验不过，正在重新签名..."
+    fi
 
     if command -v codesign >/dev/null 2>&1; then
         # 优先用 Developer ID Application 证书签名（与发布流水线同一身份）：

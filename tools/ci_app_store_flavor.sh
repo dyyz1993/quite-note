@@ -1,5 +1,6 @@
 #!/bin/bash
-# CI「App Store flavor」job 的唯一入口：带 -D APP_STORE 编译并跑全部单测，不上传任何产物。
+# CI「App Store flavor」job 的唯一入口：带 -D APP_STORE 编译并跑全部单测，再生成并校验「快捷指令」动作的
+# 元数据（脚本末尾），不上传任何产物。
 #
 # 为什么有这个 job（双版本护栏 #3，设计稿第 5 节）：商店版此前只在手动提审时才编译
 # （app-store-upload.yml），编不过要等到下次提审才发现——上次从 11-19 一直坏到 12-01。
@@ -30,3 +31,38 @@ arch -arm64 /usr/bin/xcrun swift test \
     -Xswiftc -D -Xswiftc APP_STORE \
     -Xswiftc -D -Xswiftc LEGACY_CI_SDK \
     -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
+
+# ---- 「快捷指令」动作的元数据（App Intents）：商店版风味也生成一遍、校验一遍（几秒钟，不整包构建）----
+# 为什么要有这一步（2026-12-05 评审）：产物校验 tools/validate_bundle_info_plist.py 只在 build-app.sh 打包时跑，
+# 而商店版平时不打包（只在提审时），元数据这一步在 PR CI 里对商店版零覆盖。这里从本 job 自己的中间产物
+# （scratch 目录下 Debug 布局的 QuiteNote.build/…/QuiteNote-p.build/Objects-normal）生成元数据，
+# 放进一个临时 Contents 目录，再走同一份产物校验：三个动作都在、文案键在 en / zh-Hans 两份表里都有。
+# 本机跑不了商店版风味，这一步靠 PR 的 CI 验证；任何一步失败即非零退出。
+echo "App Store flavor：生成并校验 App Intents 元数据..."
+SCRATCH_ROOT="$(cd "$SCRATCH_PATH" && pwd)"
+TMP_INTENTS="$(mktemp -d -t qn-appstore-intents)"
+trap 'rm -rf "$TMP_INTENTS"' EXIT
+INTENTS_BUNDLE="$TMP_INTENTS/QuiteNote.app"
+mkdir -p "$INTENTS_BUNDLE/Contents/Resources"
+# 译文表照 build-app.sh 的做法拷进包：校验会查元数据里的键在两份表里都有
+cp -R Sources/QuiteNote/Resources/Localization/*.lproj "$INTENTS_BUNDLE/Contents/Resources/"
+python3 - "$INTENTS_BUNDLE" <<'PY'
+import plistlib, sys
+from pathlib import Path
+# 最小的一份 Info.plist：校验只看 URL scheme / LSUIElement / bundle ID（商店版不带 Sparkle）
+info = {
+    "CFBundleIdentifier": "com.quitenote.app",
+    "CFBundleExecutable": "QuiteNote",
+    "LSUIElement": True,
+    "CFBundleURLTypes": [{"CFBundleURLName": "com.quitenote.app.entry",
+                          "CFBundleTypeRole": "Viewer", "CFBundleURLSchemes": ["quitenote"]}],
+}
+with open(Path(sys.argv[1]) / "Contents" / "Info.plist", "wb") as handle:
+    plistlib.dump(info, handle)
+PY
+# 架构目录以中间产物里实际有的为准
+INTENTS_ARCHS="$(ls "$SCRATCH_ROOT/out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal" | tr '\n' ' ')"
+QN_INTENTS_SEARCH_ROOT="$SCRATCH_ROOT" QN_INTENTS_BUILD_CONFIG=Debug \
+    bash tools/build_app_intents_metadata.sh "$PWD" "$INTENTS_BUNDLE/Contents" $INTENTS_ARCHS
+python3 tools/validate_bundle_info_plist.py "$INTENTS_BUNDLE" --edition app-store
+echo "App Store flavor：App Intents 元数据校验通过"

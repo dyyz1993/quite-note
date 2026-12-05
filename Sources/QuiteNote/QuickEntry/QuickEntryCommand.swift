@@ -2,7 +2,7 @@ import Foundation
 
 /// 快捷入口的统一收件口（纯值类型 + 纯函数，不碰 AppKit）。
 ///
-/// 三个原生入口（URL scheme / 快捷指令 / 服务菜单）只是插头不同，后面都交给同一个
+/// 原生入口（URL scheme / 快捷指令）只是插头不同，后面都交给同一个
 /// `QuickEntryCommand`；执行在 `QuickEntryService`。设计稿：
 /// `docs/plans/2026-12-05-quick-entry-and-plugin-editions-design.md` 4.1 / 4.2。
 ///
@@ -39,8 +39,33 @@ enum QuickEntryCommand: Equatable {
     static let maxTextLength = 100_000
     /// 搜索词上限：主面板搜索只搜内存里的记录，超长词没有意义
     static let maxQueryLength = 200
-    /// 来源标记（写进记录的来源 App 一栏）
-    static let sourceMarker = "快捷入口：URL scheme"
+    /// 来源标记（写进记录的来源 App 一栏）。URL scheme 入口的；快捷指令见 `Source`
+    static let sourceMarker = Source.urlScheme.marker
+
+    /// 外部入口是哪一个。各入口只是插头不同，后面是同一个收件口——区别只剩来源标记和日志里的叫法
+    ///（系统「服务」菜单的入口还没落地，另开一个 PR）
+    enum Source: String, CaseIterable {
+        /// `quitenote://…`
+        case urlScheme
+        /// 「快捷指令」App 里的 Quite Note 动作（App Intents）
+        case shortcuts
+
+        /// 写进记录「来源 App」一栏的标记
+        var marker: String {
+            switch self {
+            case .urlScheme: return "快捷入口：URL scheme"
+            case .shortcuts: return "快捷入口：快捷指令"
+            }
+        }
+
+        /// 日志里的叫法（冒烟断言 `URL scheme 写入记录` 这一行，别改）
+        var logName: String {
+            switch self {
+            case .urlScheme: return "URL scheme"
+            case .shortcuts: return "快捷指令"
+            }
+        }
+    }
     /// 外部入口只能「往里加」的动作清单（未知路由对照它）
     static let allRoutes = ["save", "screenshot", "search", "show", "history"]
 
@@ -93,6 +118,8 @@ enum QuickEntryError: Error, Equatable {
     case missingQuery
     /// `x-success` / `x-cancel` 的地址不合法（带参数名）
     case invalidCallback(String)
+    /// 记录没能写进库（`addRecord` 返回 false）；不是入参的问题，是保存这一步失败了
+    case saveFailed
 }
 
 // MARK: - 解析（纯函数）
@@ -175,6 +202,31 @@ extension QuickEntryCommand {
             // allRoutes 已经挡掉未知路由，这里只是让 switch 穷尽
             return .failure(.unknownRoute(route))
         }
+    }
+
+    /// 快捷指令「存入闪记」的参数 → 命令。和 URL 走同一条解析：上限、`url` 只收 http(s)、缺参报错都一致
+    static func shortcutsSave(text: String, title: String?, url: String?) -> Result<QuickEntryCommand, QuickEntryError> {
+        // 空文本按「没给」处理：只给了链接时，记录内容就是链接本身（和 quitenote://save?url=… 一样）
+        var items: [URLQueryItem] = []
+        if !text.isEmpty { items.append(URLQueryItem(name: "text", value: text)) }
+        if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { items.append(.init(name: "title", value: title)) }
+        if let url, !url.isEmpty { items.append(.init(name: "url", value: url)) }
+        return makeURL(route: "save", items: items)
+    }
+
+    /// 快捷指令「搜索闪记」的参数 → 命令
+    static func shortcutsSearch(query: String) -> Result<QuickEntryCommand, QuickEntryError> {
+        makeURL(route: "search", items: [URLQueryItem(name: "q", value: query)])
+    }
+
+    /// 把入口参数拼成 `quitenote://` 地址再解析——三个入口共用一份契约，不在别处再写一遍上限和校验
+    private static func makeURL(route: String, items: [URLQueryItem]) -> Result<QuickEntryCommand, QuickEntryError> {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = route
+        components.queryItems = items
+        guard let url = components.url else { return .failure(.malformedURL) }
+        return parse(url)
     }
 
     /// 解析任意字符串（`onOpenURL` 之外的地方也能用，比如快捷指令的「打开 URL」兜底）
