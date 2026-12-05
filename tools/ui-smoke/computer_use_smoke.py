@@ -1070,11 +1070,14 @@ QUICK_ENTRY_TOKEN = "QNUI_SMOKE_URL_SCHEME"
 QUICK_ENTRY_TIMEOUT_SECONDS = 6.0
 QUICK_ENTRY_LOG_MARKER = "URL scheme 写入记录"      # QuickEntryService.performSave 的 info 日志
 QUICK_ENTRY_SETTINGS_TAB = "快捷入口"               # TabButtonLucide 的 AXDescription（zh-Hans）
+QUICK_ENTRY_SERVICES_CARD = "服务菜单要勾选一次"     # 设置页最后一张卡的标题：系统默认不勾选新 App 的服务，要用户去系统设置勾一次
+QUICK_ENTRY_SERVICES_STATES = ("已启用", "还没勾选", "只勾了一处")   # 卡片里状态标签的开头（随测试机的系统设置而变，只记录不断言）
 MAIN_PANEL_SIZE = (MAIN_PANEL_WIDTH_RANGE, MAIN_PANEL_HEIGHT_RANGE)   # ((宽下限, 宽上限), (高下限, 高上限))
-QUICK_ENTRY_SETTINGS_MARKERS = (                   # 设置页「快捷入口」里必须看得见的文字（zh-Hans）
+QUICK_ENTRY_SETTINGS_MARKERS = (                   # 设置页「快捷入口」里必须在 AX 树里的文字（zh-Hans）
     "当前版本",                                    # 分区标题
     "quitenote://save?text=",                      # 可复制的地址例子
     "允许其它 App 通过 URL scheme 写入",            # 写入开关
+    QUICK_ENTRY_SERVICES_CARD,                     # 「服务菜单要勾选一次」卡片标题（在内容区最下面，见 scroll_services_card_into_view）
 )
 # 输入框的角色：搜索词自己就含 token，找记录文字时要排掉
 TEXT_INPUT_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
@@ -1121,6 +1124,40 @@ def search_field_clear_outcome(driver: AXDriver, token: str, entries_of=None) ->
     if _field_holding((entries_of or (lambda: collect_window_entries(driver)))(), token) is None:
         return "cleared"
     return "left as is (the field still holds the query)"
+
+
+def scroll_wheel_at(x: float, y: float, lines: int) -> None:
+    """在 (x, y) 处发一次滚轮事件（lines 为负 = 向下滚）。
+
+    冒烟环境里键盘事件到不了应用，滚轮事件到得了（2026-12-06 测试机 lab 实测：每次 -5 行滚 50pt）。
+    点要传 CGPoint：传元组 PyObjC 报参数个数不对。
+    """
+    if Quartz is None:
+        raise BlockedError("PyObjC is required on the UI execution Mac")
+    point = Quartz.CGPointMake(x, y)
+    move = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, move)
+    event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, lines)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+
+
+def scroll_entry_into_view(find, frame_of, viewport, point, scroll=scroll_wheel_at, max_rounds=24, settle=0.35):
+    """把一个 AX 元素滚进内容区，返回它最后的 frame；滚不进去返回 None。
+
+    只在 AX 树里查到不等于看见：设置页 520x640 的内容区装不下「快捷入口」Tab，最后一张卡在静止时完全在折叠区下面
+    （2026-12-06 这张卡上线前没有任何一帧拍到过它）。viewport 是内容区的 (上沿, 下沿)——标题 + Tab 栏在上面、
+    footer 在下面，都是不随内容滚动的。
+    find()：取当前这个元素的函数（每滚一次重新找一次，SwiftUI 重绘后旧的引用不保证还在）；
+    frame_of(entry)：取它的屏幕坐标；scroll(x, y, lines)：发一次滚动。
+    """
+    for _ in range(max_rounds):
+        entry = find()
+        frame = frame_of(entry) if entry is not None else None
+        if frame and frame[1] >= viewport[0] and frame[1] + frame[3] <= viewport[1]:
+            return frame
+        scroll(point[0], point[1], -8)
+        time.sleep(settle)
+    return None
 
 
 def _open_external_url(url: str) -> None:
@@ -1237,6 +1274,22 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
     time.sleep(SETTINGS_SETTLE_SECONDS)
     settings_frame = run.capture("quick-entry-settings")
 
+    # 4b. 「服务菜单要勾选一次」在内容区最下面，静止时看不到：滚到它、拍一张。
+    # AX 树里有这个标题只说明它存在；滚完它的坐标落在内容区里、截图里看得见才算看见。
+    # 卡里的状态（已启用 / 还没勾选 / 只勾了一处）取决于这台机器的系统设置，只记进报告，不断言。
+    card_find = lambda: find_entry(collect_window_entries(driver), value_equals=QUICK_ENTRY_SERVICES_CARD)  # noqa: E731
+    card_frame = scroll_entry_into_view(card_find, lambda e: driver.bounding_frame(e["ref"]),
+                                        viewport=(panel[1] + 112, panel[1] + panel[3] - 70),
+                                        point=(panel[0] + panel[2] / 2, panel[1] + panel[3] * 0.55))
+    if card_frame is None:
+        raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB}: the {QUICK_ENTRY_SERVICES_CARD!r} card could not be "
+                           f"scrolled into the content viewport in {panel[2]:.0f}x{panel[3]:.0f}; tree="
+                           f"{summarize_entries(collect_window_entries(driver))}")
+    time.sleep(SETTINGS_SETTLE_SECONDS)
+    card_texts = [str(e.get("value") or "") for e in collect_window_entries(driver)]
+    card_state = next((text for text in card_texts if text.startswith(QUICK_ENTRY_SERVICES_STATES)), "unknown")
+    services_card_frame = run.capture("quick-entry-services-card")
+
     close = find_entry(entries, role="AXButton", desc=SETTINGS_CLOSE_DESC)
     if close is None:
         raise RuntimeError("settings close button (chevron left) not found")
@@ -1252,9 +1305,12 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"panel {int(panel[2])}x{int(panel[3])} on screen, app log has {QUICK_ENTRY_LOG_MARKER!r}; "
             f"same URL again → the same {len(texts)} text node(s) (deduplicated); "
             f"quitenote://search → query in the main search field ({search_cleared}); "
-            f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed"
+            f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed; "
+            f"{QUICK_ENTRY_SERVICES_CARD} card scrolled into view (y={card_frame[1] - panel[1]:.0f}pt from the panel top), "
+            f"status tag on this machine: {card_state}"
             + (f"; saved-frame={saved_frame}" if saved_frame else "")
             + (f"; settings-frame={settings_frame}" if settings_frame else "")
+            + (f"; services-card-frame={services_card_frame}" if services_card_frame else "")
             + (f" (dismissed quick panels first: {dismissed})" if dismissed else ""))
 
 

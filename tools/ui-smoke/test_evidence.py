@@ -812,7 +812,10 @@ class QuickEntryAssertionTests(unittest.TestCase):
         self.assertIn("\\(source.logName) 写入记录", service_source)
         self.assertIn('case .urlScheme: return "URL scheme"', (sources / "QuickEntryCommand.swift").read_text(encoding="utf-8"))
         self.assertIn(smoke.QUICK_ENTRY_LOG_MARKER, "URL scheme" + " 写入记录")
-        self.assertEqual(smoke.QUICK_ENTRY_SETTINGS_MARKERS[-1], "允许其它 App 通过 URL scheme 写入")
+        self.assertIn("允许其它 App 通过 URL scheme 写入", smoke.QUICK_ENTRY_SETTINGS_MARKERS)
+        # 最后一个标记是最后一张卡的标题：文案跟着 App 的字符串表走（套件 1.10.0 起这张卡也要在 AX 树里）
+        self.assertEqual(smoke.QUICK_ENTRY_SETTINGS_MARKERS[-1], table["quickentry.services.title"])
+        self.assertEqual(smoke.QUICK_ENTRY_SERVICES_CARD, table["quickentry.services.title"])
 
     def test_harness_declares_the_quick_entry_flow(self):
         operations = json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
@@ -833,8 +836,18 @@ class QuickEntryAssertionTests(unittest.TestCase):
             self.assertIn(selector, selectors["controls"])
             self.assertIn(selector, used)
         shots = operations["suite_info"]["quick-entry"]["shots"]
-        for key in ("saved", "settings"):
+        for key in ("saved", "settings", "services_card"):
             self.assertIn(key, shots)
+        # 最后一张卡在折叠区下面：流程里要有「滚进内容区」这一步和对应的一帧（只在 AX 树里查到不算看见）
+        self.assertIn("quick_entry.services_card", selectors["controls"])
+        scroll_steps = [op for op in flow if op.get("action") == "scroll"]
+        self.assertEqual([op.get("selector") for op in scroll_steps], ["quick_entry.services_card"])
+        card_shots = [op for op in flow if op.get("action") == "archive" and op.get("selector") == "quick_entry.shot_services_card"]
+        self.assertEqual(len(card_shots), 1)
+        # 滚动发生在拍「静止帧」之后、关设置之前
+        order = [op.get("selector") for op in flow]
+        self.assertLess(order.index("quick_entry.shot_settings"), order.index("quick_entry.services_card"))
+        self.assertLess(order.index("quick_entry.services_card"), order.index("settings.close"))
         # 改了收件口的源码，增量回归要自动带上这个用例
         self.assertIn("Sources/QuiteNote/QuickEntry/", operations["suite_info"]["quick-entry"]["area"])
         # driver 的套件表和 shell 的执行顺序都登记了这个用例
