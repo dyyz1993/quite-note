@@ -53,6 +53,47 @@ final class ScreenshotPanelVisibilityTests: XCTestCase {
         XCTAssertFalse(visibility.sessionDidEnd(userHidden: false))
     }
 
+    // MARK: - 会话结束后的前台归属（截图面板收过键盘，前台得还回去）
+
+    func testFocusReturnsToPreviousAppAfterSession() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: false))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: true),
+                       .activatePreviousApp)
+    }
+
+    /// 截图前用户正在主面板里输入：结束后主面板重新成为 key，而不是把人拽去别的应用
+    func testPanelThatWasKeyBecomesKeyAgain() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: true))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: true),
+                       .makePanelKey)
+    }
+
+    /// 窗口本来就收起时谈不上"key"，不能把过期的 key 状态记进去
+    func testPanelKeyIsNotRecordedWhenPanelWasHidden() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertFalse(visibility.sessionWillStart(panelVisible: false, panelKey: true))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: false),
+                       .deactivate)
+    }
+
+    func testFocusIsLeftAloneWhenAppIsNotActiveOrAnotherWindowIsKey() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: false))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: false, hasPreviousApp: true),
+                       .none, "系统没让本 App 当前台：没什么可还")
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: true, appIsActive: true, hasPreviousApp: true),
+                       .none, "OCR / 反馈面板已经取到 key：焦点归它们")
+    }
+
+    func testUnknownPreviousAppDeactivates() {
+        var visibility = ScreenshotPanelVisibility()
+        XCTAssertTrue(visibility.sessionWillStart(panelVisible: true, panelKey: false))
+        XCTAssertEqual(visibility.focusHandoff(ourWindowIsKey: false, appIsActive: true, hasPreviousApp: false),
+                       .deactivate)
+    }
+
     // MARK: - 接线（回归钉子：会话结束必须通知到放回主面板）
 
     func testFinishSessionNotifiesSessionEndOnce() {
