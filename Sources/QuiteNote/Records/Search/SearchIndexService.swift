@@ -150,6 +150,9 @@ final class SearchIndexService<Document: SearchIndexDocumentProtocol> {
     private let queue = DispatchQueue(label: "com.quitenote.search-index", qos: .userInitiated)
     private let stateLock = NSLock()
     private var generation = 0
+    /// 取消的次数：只在 `cancel()` 里加。交付前看它有没有变——和代际分开，是因为重建也会推代际，
+    /// 而「重建之后旧搜索结果还要不要交付」是另一回事，这里不改它
+    private var cancelToken = 0
     private var documents: [Document] = []
     private(set) var version = 0
     private var rebuildWork: DispatchWorkItem?
@@ -186,7 +189,7 @@ final class SearchIndexService<Document: SearchIndexDocumentProtocol> {
                 guard self.isCurrent(requestGeneration) else { return }
                 self.documents = rebuilt
                 self.version += 1
-                DispatchQueue.main.async {
+                self.deliverIfCurrent(requestGeneration) {
                     completion?(self.version)
                 }
             }
@@ -247,6 +250,7 @@ final class SearchIndexService<Document: SearchIndexDocumentProtocol> {
     /// 取消挂起请求并让后台快照重建失效。
     func cancel() {
         _ = nextGeneration()
+        bumpCancelToken()
         rebuildWork?.cancel()
         rebuildWork = nil
     }
@@ -265,15 +269,32 @@ final class SearchIndexService<Document: SearchIndexDocumentProtocol> {
         return generation
     }
 
+    private func bumpCancelToken() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        cancelToken += 1
+    }
+
+    private func currentCancelToken() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cancelToken
+    }
+
     private func isCurrent(_ requestGeneration: Int) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return generation == requestGeneration
     }
 
+    /// 结果在后台队列上判完「仍是最新」之后才派发到主线程，中间有窗口：派发完、交付前调用方取消了（代际 +1），
+    /// 旧结果照样送达。所以交付那一刻再看一眼取消令牌——2026-12-06 开发机负载 287 时，
+    /// 「取消后不交付」的两条用例就是这样红的（平时窗口只有几微秒，踩不到）。
     private func deliverIfCurrent(_ requestGeneration: Int, deliver: @escaping () -> Void) {
         guard isCurrent(requestGeneration) else { return }
+        let token = currentCancelToken()
         DispatchQueue.main.async {
+            guard currentCancelToken() == token else { return }
             deliver()
         }
     }
