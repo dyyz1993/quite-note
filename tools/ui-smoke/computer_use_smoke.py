@@ -1150,20 +1150,43 @@ def scroll_wheel_at(x: float, y: float, lines: int) -> None:
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
 
-def scroll_entry_into_view(find, frame_of, viewport, point, scroll=scroll_wheel_at, max_rounds=24, settle=0.35):
-    """把一个 AX 元素滚进内容区，返回它最后的 frame；滚不进去返回 None。
+def scroll_entry_into_view(find, frame_of, viewport, point, scroll=scroll_wheel_at, max_rounds=24, settle=0.35, bottom=None):
+    """把一个 AX 元素（连同它下面属于同一条内容的部分）滚进内容区，返回这个元素最后的 frame；滚不进去返回 None。
 
     只在 AX 树里查到不等于看见：设置页 520x640 的内容区装不下「快捷入口」Tab，最后一张卡在静止时完全在折叠区下面
     （2026-12-06 这张卡上线前没有任何一帧拍到过它）。viewport 是内容区的 (上沿, 下沿)——标题 + Tab 栏在上面、
     footer 在下面，都是不随内容滚动的。
     find()：取当前这个元素的函数（每滚一次重新找一次，SwiftUI 重绘后旧的引用不保证还在）；
     frame_of(entry)：取它的屏幕坐标；scroll(x, y, lines)：发一次滚动。
+    bottom()：可选，取同一条内容里最下面那个要看见的元素。元素自己进了内容区不等于整条内容都看得见
+    （2026-12-06 lab r6：卡片标题进来就停，状态行和按钮还压在 footer 底下，那一帧只拍到卡片开头）。
+    它一直取不到就只按元素自己判断。
+    页面滚不动（连续两轮位置不变）就停，按当时的位置下结论，不猜。
     """
+    def inside(frame) -> bool:
+        return bool(frame) and frame[1] >= viewport[0] and frame[1] + frame[3] <= viewport[1]
+
+    last_top, stalled, foot_seen = None, 0, False
     for _ in range(max_rounds):
         entry = find()
         frame = frame_of(entry) if entry is not None else None
-        if frame and frame[1] >= viewport[0] and frame[1] + frame[3] <= viewport[1]:
+        foot = None
+        if frame is not None and bottom is not None:
+            foot_entry = bottom()
+            if foot_entry is not None:
+                foot_seen = True
+                foot = frame_of(foot_entry)
+        if frame is not None and inside(frame) and (bottom is None or not foot_seen or inside(foot)):
             return frame
+        if frame is not None and frame[1] < viewport[0]:
+            break                                   # 已经滚过内容区上沿了，再滚也看不见
+        if frame is not None and last_top is not None and abs(frame[1] - last_top) < 1:
+            stalled += 1
+            if stalled >= 2:
+                break
+        else:
+            stalled = 0
+        last_top = frame[1] if frame is not None else None
         scroll(point[0], point[1], -8)
         time.sleep(settle)
     return None
@@ -1285,12 +1308,22 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
     settings_frame = run.capture("quick-entry-settings")
 
     # 4b. 「服务菜单要勾选一次」在内容区最下面，静止时看不到：滚到它、拍一张。
-    # AX 树里有这个标题只说明它存在；滚完它的坐标落在内容区里、截图里看得见才算看见。
+    # AX 树里有这个标题只说明它存在；标题和它下面的状态行都落进内容区、截图里看得见才算看见
+    # （lab r6 的教训：只看标题，那一帧拍到的是卡片开头，状态行还压在 footer 底下）。
     # 卡里的状态（已启用 / 还没勾选 / 只勾了一处）取决于这台机器的系统设置，只记进报告，不断言。
+    def card_bottom():
+        # 卡片里最下面要看见的：状态标签；读不到状态（没这个标签）时退到同一行的「打开系统设置」按钮
+        for e in collect_window_entries(driver):
+            text = str(e.get("value") or e.get("title") or e.get("desc") or "")
+            if text.startswith(QUICK_ENTRY_SERVICES_STATES) or (e.get("role") == "AXButton" and "打开系统设置" in text):
+                return e
+        return None
+
     card_find = lambda: find_entry(collect_window_entries(driver), value_equals=QUICK_ENTRY_SERVICES_CARD)  # noqa: E731
     card_frame = scroll_entry_into_view(card_find, lambda e: driver.bounding_frame(e["ref"]),
                                         viewport=(panel[1] + 112, panel[1] + panel[3] - 70),
-                                        point=(panel[0] + panel[2] / 2, panel[1] + panel[3] * 0.55))
+                                        point=(panel[0] + panel[2] / 2, panel[1] + panel[3] * 0.55),
+                                        bottom=card_bottom)
     if card_frame is None:
         raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB}: the {QUICK_ENTRY_SERVICES_CARD!r} card could not be "
                            f"scrolled into the content viewport in {panel[2]:.0f}x{panel[3]:.0f}; tree="
@@ -1298,6 +1331,14 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
     time.sleep(SETTINGS_SETTLE_SECONDS)
     card_texts = [str(e.get("value") or "") for e in collect_window_entries(driver)]
     card_state = next((text for text in card_texts if text.startswith(QUICK_ENTRY_SERVICES_STATES)), "unknown")
+    foot_entry = card_bottom()
+    foot_frame = driver.bounding_frame(foot_entry["ref"]) if foot_entry is not None else None
+    # 状态行（或按钮）的下沿必须也在内容区里，否则那一帧拍不到它
+    if foot_entry is not None and not (foot_frame[1] + foot_frame[3] <= panel[1] + panel[3] - 70):
+        raise RuntimeError(f"settings tab {QUICK_ENTRY_SETTINGS_TAB}: the {QUICK_ENTRY_SERVICES_CARD!r} status row is still "
+                           f"below the content viewport (bottom {foot_frame[1] + foot_frame[3] - panel[1]:.0f}pt from the "
+                           f"panel top, viewport ends at {panel[3] - 70:.0f}pt); tree="
+                           f"{summarize_entries(collect_window_entries(driver))}")
     services_card_frame = run.capture("quick-entry-services-card")
 
     close = find_entry(entries, role="AXButton", desc=SETTINGS_CLOSE_DESC)
@@ -1316,7 +1357,8 @@ def smoke_quick_entry(run: Run, driver: AXDriver) -> str:
             f"same URL again → the same {len(texts)} text node(s) (deduplicated); "
             f"quitenote://search → query in the main search field ({search_cleared}); "
             f"settings tab {QUICK_ENTRY_SETTINGS_TAB} shows {len(QUICK_ENTRY_SETTINGS_MARKERS)} markers, closed; "
-            f"{QUICK_ENTRY_SERVICES_CARD} card scrolled into view (y={card_frame[1] - panel[1]:.0f}pt from the panel top), "
+            f"{QUICK_ENTRY_SERVICES_CARD} card scrolled into view (title y={card_frame[1] - panel[1]:.0f}pt, "
+            f"status row bottom y={(foot_frame[1] + foot_frame[3] - panel[1]) if foot_frame else float('nan'):.0f}pt from the panel top), "
             f"status tag on this machine: {card_state}"
             + ("; closed the status menu an earlier case left open" if menu_closed else "")
             + (f"; saved-frame={saved_frame}" if saved_frame else "")
