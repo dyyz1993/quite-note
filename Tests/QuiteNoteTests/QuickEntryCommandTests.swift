@@ -155,6 +155,111 @@ final class QuickEntryCommandTests: XCTestCase {
         XCTAssertNil(QuickEntryCommand.validCallbackURL("ab c://x"), "scheme 里不能有空白")
     }
 
+    // MARK: - x-error：解析 / 错误码 / 回跳地址
+
+    func testErrorCallbackIsParsedLikeSuccessAndCancel() throws {
+        let command = try parse("quitenote://save?text=a&x-success=https://example.com/done&x-cancel=shortcuts://back&x-error=myapp://fail").get()
+        guard case .save(let save) = command else { return XCTFail("应为 save") }
+        XCTAssertEqual(save.callback.success, url("https://example.com/done"))
+        XCTAssertEqual(save.callback.cancel, url("shortcuts://back"))
+        XCTAssertEqual(save.callback.error, url("myapp://fail"))
+        // 只给 x-error 时另两个是 nil；`.none` 是三个都 nil
+        XCTAssertEqual(try parse("quitenote://show?x-error=myapp://fail").get(), .show(callback: .init(success: nil, cancel: nil, error: url("myapp://fail"))))
+        XCTAssertNil(QuickEntryCommand.Callback.none.error)
+    }
+
+    func testInvalidErrorCallbackFails() {
+        for bad in ["www.apple.com", "", "file:///etc/passwd", "quitenote://show"] {
+            XCTAssertEqual(parse("quitenote://show?x-error=\(bad)").failureValue, .invalidCallback("x-error"), bad)
+        }
+        XCTAssertNil(try? parse("quitenote://show?x-error=file:///etc/passwd").get(), "非法 x-error = 整条命令失败")
+    }
+
+    /// 错误码是对外契约：每个 case 都要有，而且固定
+    func testEveryErrorHasAStableCode() {
+        let samples: [(QuickEntryError, String)] = [
+            (.wrongScheme("https"), "wrong_scheme"), (.malformedURL, "malformed_url"), (.missingRoute, "missing_route"),
+            (.unknownRoute("delete"), "unknown_route"), (.missingText, "missing_text"),
+            (.invalidParameter("url"), "invalid_parameter"), (.missingQuery, "missing_query"),
+            (.invalidCallback("x-error"), "invalid_callback"), (.saveFailed, "save_failed"),
+        ]
+        XCTAssertEqual(Set(samples.map(\.0.code)).count, samples.count, "错误码互不重复")
+        for (error, code) in samples {
+            XCTAssertEqual(error.code, code)
+            XCTAssertFalse(error.localizedMessage.isEmpty, "\(code) 没有说明文字")
+            XCTAssertFalse(error.localizedMessage.contains("error("), "\(code) 的说明不能是 enum 的默认描述")
+        }
+        XCTAssertTrue(QuickEntryError.invalidParameter("url").localizedMessage.contains("url"), "说明里要点名参数")
+    }
+
+    /// 两份 Localizable.strings 里都要有每个错误码的说明（`L` 在测试进程里读不到 lproj，所以直接读文件）
+    func testErrorMessagesExistInBothLocalizationTables() throws {
+        let tables = try LocalizationTables.read()
+        let keys: [(String, String)] = [
+            ("wrong_scheme", "quickentry.error.wrong_scheme"), ("malformed_url", "quickentry.error.malformed_url"),
+            ("missing_route", "quickentry.error.missing_route"), ("unknown_route", "quickentry.error.unknown_route"),
+            ("missing_text", "quickentry.error.missing_text"), ("invalid_parameter", "quickentry.error.invalid_parameter"),
+            ("missing_query", "quickentry.error.missing_query"), ("invalid_callback", "quickentry.error.invalid_callback"),
+            ("save_failed", "quickentry.error.save_failed"),
+        ]
+        for (code, key) in keys {
+            for (language, table) in tables {
+                XCTAssertFalse(table[key]?.isEmpty ?? true, "\(language) 缺少 \(key)")
+            }
+        }
+        // 设置页的说明要提到 x-error
+        for (language, table) in tables {
+            XCTAssertTrue(table["quickentry.examples.note"]?.contains("x-error") ?? true, "\(language) 的说明没提 x-error")
+        }
+    }
+
+    func testErrorCallbackURLAppendsWithoutQuery() {
+        let result = QuickEntryCommand.errorCallbackURL(base: url("myapp://fail"), code: "missing_text", message: "Nothing to save")
+        XCTAssertEqual(result.absoluteString, "myapp://fail?errorCode=missing_text&errorMessage=Nothing%20to%20save")
+    }
+
+    func testErrorCallbackURLKeepsExistingQueryAndFragment() {
+        let result = QuickEntryCommand.errorCallbackURL(base: url("https://example.com/hook?a=1&b=%E4%BD%A0%E5%A5%BD#frag"), code: "save_failed", message: "x")
+        XCTAssertEqual(result.absoluteString, "https://example.com/hook?a=1&b=%E4%BD%A0%E5%A5%BD&errorCode=save_failed&errorMessage=x#frag",
+                       "原有查询串原样保留（不重新编码），fragment 在最后")
+        XCTAssertEqual(result.fragment, "frag")
+    }
+
+    func testErrorCallbackURLPercentEncodesTheMessage() {
+        let result = QuickEntryCommand.errorCallbackURL(base: url("https://example.com/hook"), code: "save_failed",
+                                                       message: "没存上 a&b=c d+e?f#g")
+        XCTAssertEqual(result.absoluteString, "https://example.com/hook?errorCode=save_failed&errorMessage=%E6%B2%A1%E5%AD%98%E4%B8%8A%20a%26b%3Dc%20d%2Be%3Ff%23g")
+        let items = URLComponents(url: result, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items, [URLQueryItem(name: "errorCode", value: "save_failed"),
+                               URLQueryItem(name: "errorMessage", value: "没存上 a&b=c d+e?f#g")], "解码回来一字不差")
+    }
+
+    func testErrorCallbackURLReplacesCallerSuppliedParameters() {
+        // 调用方自己写的同名参数以我们的为准：旧的全部去掉，新的接在最后
+        let result = QuickEntryCommand.errorCallbackURL(base: url("https://example.com/hook?errorCode=old&errorMessage=old%20msg&keep=1"),
+                                                       code: "save_failed", message: "new")
+        let items = URLComponents(url: result, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items, [URLQueryItem(name: "keep", value: "1"),
+                               URLQueryItem(name: "errorCode", value: "save_failed"),
+                               URLQueryItem(name: "errorMessage", value: "new")])
+        XCTAssertEqual(result.fragment, nil)
+        let onlyOld = QuickEntryCommand.errorCallbackURL(base: url("https://example.com/hook?errorCode=old"), code: "a", message: "b")
+        XCTAssertEqual(onlyOld.absoluteString, "https://example.com/hook?errorCode=a&errorMessage=b")
+    }
+
+    /// 解析失败时的回跳地址：不看路由，但白名单照旧
+    func testErrorCallbackExtractorAppliesWhitelist() {
+        XCTAssertEqual(QuickEntryCommand.errorCallback(from: url("quitenote://delete?x-error=myapp://fail")), url("myapp://fail"))
+        XCTAssertEqual(QuickEntryCommand.errorCallback(from: url("quitenote://?x-error=https%3A%2F%2Fa.b%2Fc%3Fx%3D1")), url("https://a.b/c?x=1"),
+                       "和 parse 同一套解码")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("quitenote://delete")), "没给参数")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("quitenote://delete?x-error=file:///etc/passwd")), "不打开本地文件")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("quitenote://delete?x-error=quitenote://show")), "不自己调自己")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("quitenote://delete?x-error=www.apple.com")), "没有 scheme")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("quitenote://delete?x-error=")), "空串")
+        XCTAssertNil(QuickEntryCommand.errorCallback(from: url("https://example.com/?x-error=https://a.b/c")), "不是 quitenote:// 的地址不回")
+    }
+
     // MARK: - 超长文本
 
     func testTextOverLimitIsTruncatedAndFlagged() throws {
@@ -386,6 +491,97 @@ final class QuickEntryServiceTests: XCTestCase {
         XCTAssertTrue(spy.opened.isEmpty, "非法输入不帮调用方打开任何地址")
         XCTAssertEqual(spy.panelShows, 0)
         XCTAssertTrue(spy.logs.contains { $0.hasPrefix("warning:") && $0.contains("URL scheme 解析失败") })
+    }
+
+    // MARK: - x-error 回跳（失败只回 x-error）
+
+    private func errorParameters(_ opened: URL) -> (code: String, message: String?) {
+        let items = URLComponents(url: opened, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return (items.first { $0.name == "errorCode" }?.value ?? "", items.first { $0.name == "errorMessage" }?.value)
+    }
+
+    /// (a) 解析失败 + 合法 x-error：正好打开一次，带 missing_text
+    func testParseFailureOpensErrorCallback() {
+        XCTAssertEqual(handle("quitenote://save?x-error=https%3A%2F%2Fexample.com%2Fhook%3Fkeep%3D1"), .failed(.missingText))
+        XCTAssertEqual(spy.opened.count, 1)
+        let opened = spy.opened.first
+        XCTAssertEqual(opened?.scheme, "https")
+        XCTAssertEqual(opened?.host, "example.com")
+        XCTAssertEqual(errorParameters(opened ?? URL(string: "about:invalid")!).code, "missing_text")
+        XCTAssertEqual(errorParameters(opened ?? URL(string: "about:invalid")!).message, "缺少要存入的文字或链接", "说明文字随系统语言（测试进程里是兜底中文）")
+        XCTAssertTrue(spy.records.isEmpty)
+        XCTAssertEqual(spy.panelShows, 0)
+    }
+
+    /// (b) addRecord 没落库 + x-error：一次 save_failed，没有 x-success
+    func testFailedSaveOpensErrorCallbackWithSaveFailed() {
+        spy.saveSucceeds = false
+        XCTAssertEqual(handle("quitenote://save?text=a&x-success=https%3A%2F%2Fexample.com%2Fdone&x-error=myapp%3A%2F%2Ffail"), .failed(.saveFailed))
+        XCTAssertEqual(spy.opened.count, 1)
+        let opened = spy.opened.first ?? URL(string: "about:invalid")!
+        XCTAssertEqual(opened.scheme, "myapp", "回的是 x-error")
+        XCTAssertEqual(errorParameters(opened).code, "save_failed")
+        XCTAssertFalse(spy.opened.contains { $0.host == "example.com" }, "没存上不得回 x-success")
+        XCTAssertEqual(spy.hints.count, 1, "用户可见的提示照旧")
+        XCTAssertTrue(spy.logs.contains { $0.hasPrefix("error:") && $0.contains("写入失败") })
+    }
+
+    /// (c) 被开关拒绝：只回 x-cancel，不叠 x-error
+    func testRefusedWriteOnlyCancelsEvenWithErrorCallback() {
+        spy.writesEnabled = false
+        XCTAssertEqual(handle("quitenote://save?text=a&x-error=myapp%3A%2F%2Ffail&x-cancel=shortcuts%3A%2F%2Fback"), .refusedWritesDisabled)
+        XCTAssertEqual(spy.opened, [URL(string: "shortcuts://back")!])
+    }
+
+    /// (d) 解析失败但没给 x-error：什么都不打开
+    func testParseFailureWithoutErrorCallbackOpensNothing() {
+        XCTAssertEqual(handle("quitenote://save?x-success=https%3A%2F%2Fexample.com%2Fdone"), .failed(.missingText))
+        XCTAssertEqual(handle("quitenote://delete?id=1"), .failed(.unknownRoute("delete")))
+        XCTAssertTrue(spy.opened.isEmpty)
+    }
+
+    /// (e) x-error 自己就不合法：什么都不打开
+    func testInvalidErrorCallbackOpensNothing() {
+        XCTAssertEqual(handle("quitenote://save?x-error=file%3A%2F%2F%2Fetc%2Fpasswd"), .failed(.invalidCallback("x-error")))
+        XCTAssertEqual(handle("quitenote://save?x-error=www.apple.com"), .failed(.invalidCallback("x-error")))
+        XCTAssertEqual(handle("quitenote://save?x-error=quitenote%3A%2F%2Fshow"), .failed(.invalidCallback("x-error")))
+        XCTAssertTrue(spy.opened.isEmpty, "回跳地址自己不合法时不帮调用方打开任何地址")
+    }
+
+    /// x-success 坏了但 x-error 是好的：回跳地址不合法 = 输入非法，x-error 也不回
+    func testInvalidSuccessCallbackDoesNotOpenErrorCallback() {
+        XCTAssertEqual(handle("quitenote://save?x-success=www.apple.com&x-error=myapp%3A%2F%2Ffail"), .failed(.invalidCallback("x-success")))
+        XCTAssertTrue(spy.opened.isEmpty)
+    }
+
+    /// (f) 成功 + 三个回跳：只回 x-success
+    func testSuccessWithAllCallbacksOnlyOpensSuccess() {
+        XCTAssertEqual(handle("quitenote://save?text=a&x-success=https%3A%2F%2Fexample.com%2Fdone&x-cancel=shortcuts%3A%2F%2Fback&x-error=myapp%3A%2F%2Ffail"),
+                       .saved(wasTruncated: false))
+        XCTAssertEqual(spy.opened, [URL(string: "https://example.com/done")!])
+    }
+
+    /// (g) 未知路由 + 合法 x-error：unknown_route
+    func testUnknownRouteOpensErrorCallbackWithUnknownRoute() {
+        XCTAssertEqual(handle("quitenote://delete?id=1&x-error=myapp%3A%2F%2Ffail%3Fa%3D1"), .failed(.unknownRoute("delete")))
+        XCTAssertEqual(spy.opened.count, 1)
+        let opened = spy.opened.first ?? URL(string: "about:invalid")!
+        XCTAssertEqual(errorParameters(opened).code, "unknown_route")
+        XCTAssertTrue(opened.absoluteString.hasPrefix("myapp://fail?a=1&"), "原有的查询串保留，实际 \(opened.absoluteString)")
+
+        // 其余几种解析失败也各回各的错误码
+        for (raw, code) in [("quitenote://?x-error=myapp%3A%2F%2Ffail", "missing_route"),
+                            ("quitenote://search?x-error=myapp%3A%2F%2Ffail", "missing_query"),
+                            ("quitenote://save?url=javascript%3Aalert(1)&x-error=myapp%3A%2F%2Ffail", "invalid_parameter")] {
+            spy.opened = []
+            XCTAssertEqual(errorParameters(handleAndOpen(raw)).code, code, raw)
+        }
+    }
+
+    private func handleAndOpen(_ raw: String) -> URL {
+        _ = handle(raw)
+        XCTAssertEqual(spy.opened.count, 1, raw)
+        return spy.opened.first ?? URL(string: "about:invalid")!
     }
 
     func testParseFailureLogDoesNotLeakTheTextParameter() {
