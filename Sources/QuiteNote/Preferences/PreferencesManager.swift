@@ -77,6 +77,15 @@ final class PreferencesManager: ObservableObject {
     // App 内不单独存音量（走 AudioServices 系统音效，没有音量接口，见 SoundEffectManager）
     var soundEnabled: Bool { d.object(forKey: "soundEnabled") == nil ? true : d.bool(forKey: "soundEnabled") }
     var soundCopyEnabled: Bool { d.object(forKey: "soundCopyEnabled") == nil ? true : d.bool(forKey: "soundCopyEnabled") }
+
+    // 快捷入口：允许其它 App / 网页通过 URL scheme（quitenote://save）写入记录。默认开；
+    // 关着时 save 路由只给一条轻提示并回 x-cancel，不写任何数据（设计稿 4.2）
+    var allowExternalURLEntry: Bool { d.object(forKey: "allowExternalURLEntry") == nil ? true : d.bool(forKey: "allowExternalURLEntry") }
+    func setAllowExternalURLEntry(_ v: Bool) {
+        objectWillChange.send()
+        d.set(v, forKey: "allowExternalURLEntry")
+        DiagnosticCenter.info("QuickEntry", v ? "已允许 URL scheme 写入" : "已禁止 URL scheme 写入")
+    }
     var attachmentsPath: String? { d.string(forKey: "attachmentsPath") }
     var preferredEditor: String { d.string(forKey: "preferredEditor") ?? "System Default" }
 

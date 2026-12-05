@@ -20,6 +20,50 @@ struct MainApp: App {
     }
 }
 
+extension QuickEntryService.Environment {
+    /// 真机环境：接到现有的保存 / 截图 / 面板入口（主线程上下文：面板控制器是 @MainActor）
+    @MainActor
+    static func live(store: RecordStore, floatingPanel: FloatingPanelController?) -> QuickEntryService.Environment {
+        QuickEntryService.Environment(
+            addRecord: { content, hash, sourceApp, sourceUrl, type in
+                store.addRecord(content: content, hash: hash, sourceApp: sourceApp, sourceUrl: sourceUrl, type: type) != nil
+            },
+            startScreenshot: {
+                ScreenshotService.shared.startScreenshot()
+            },
+            showPanel: {
+                floatingPanel?.ensureVisibleOnLaunch()
+            },
+            search: { query in
+                floatingPanel?.ensureVisibleOnLaunch()
+                // 先让面板从浮球恢复再送搜索词：恢复是瞬时换内容，下一拍写搜索框最稳
+                DispatchQueue.main.async {
+                    QuiteNoteNotification.post(.quickEntrySearch, userInfo: ["query": query])
+                }
+            },
+            showHistory: {
+                ClipboardHistoryPanelController.shared.show()
+            },
+            openURL: { url in
+                NSWorkspace.shared.open(url)
+            },
+            hint: { text in
+                store.postLightHint(text)
+            },
+            writesEnabled: {
+                PreferencesManager.shared.allowExternalURLEntry
+            },
+            log: { level, message in
+                switch level {
+                case "warning": DiagnosticCenter.warning("QuickEntry", message)
+                case "error": DiagnosticCenter.error("QuickEntry", message)
+                default: DiagnosticCenter.info("QuickEntry", message)
+                }
+            }
+        )
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var floatingPanelController: FloatingPanelController?
@@ -32,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 公开的 store 和 bluetooth 属性供 PreferencesView 使用
     var recordStore: RecordStore!
     var bluetoothManager: BluetoothManager!
+
+    /// 快捷入口收件口的实际存放处（第一次有外部 URL 进来时才建）
+    private var quickEntryStorage: QuickEntryService?
 
     /// 应用启动回调：初始化状态栏与悬浮窗
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -224,6 +271,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
         
         print("[DEBUG] 应用启动完成")
+    }
+
+    // MARK: - 快捷入口（URL scheme）
+
+    /// 收件口：第一次用到时才建（那时 store 和悬浮窗都已就绪）
+    @MainActor
+    private var quickEntry: QuickEntryService {
+        if let existing = quickEntryStorage { return existing }
+        let created = QuickEntryService(environment: .live(store: recordStore, floatingPanel: floatingPanelController))
+        quickEntryStorage = created
+        return created
+    }
+
+    /// 快捷入口的唯一入口：系统把 `quitenote://…` 交给 App 时调用（两个版本都带，解析与执行在 QuickEntry/）。
+    ///
+    /// 走 AppKit 通道而不是 SwiftUI 的 `onOpenURL`：本应用只有 `Settings` 一个场景，而 `Settings`
+    /// 没有 `onOpenURL`（编译器实锤：value of type 'Settings<…>' has no member 'onOpenURL'），
+    /// 挂在设置窗口的视图上又只有窗口开着时才收得到。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            receiveExternalURL(url)
+        }
+    }
+
+    /// 收件在主线程：收件要碰主面板和偏好
+    private func receiveExternalURL(_ url: URL) {
+        Task { @MainActor [weak self] in
+            _ = self?.quickEntry.handle(url)
+        }
     }
 
     /// 导出必须经过系统保存面板，确保 App Sandbox 获得用户选择的文件授权。

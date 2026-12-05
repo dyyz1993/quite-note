@@ -102,3 +102,34 @@
 "sticky.settings.usage.noteColor.detail" = "Press the color swatch in the toolbar and release on a color";
 "sticky.settings.usage.list" = "Lists";
 "sticky.settings.usage.list.detail" = "Type \"- item\" or \"1. item\". Press Return to continue the list.";
+
+/* Quick entry (Settings → Quick Entry; the URL scheme contract lives in Sources/QuiteNote/QuickEntry/QuickEntryCommand.swift) */
+"quickentry.tab" = "Quick Entry";
+"quickentry.edition.title" = "Current Edition";
+"quickentry.edition.dev" = "Dev build";
+"quickentry.edition.note" = "The App Store and website editions are the same app with the same identifier, so they cannot be installed side by side. Data does not carry over when you switch: export from Records, then import.";
+"quickentry.entries.title" = "Entry Points";
+"quickentry.entry.state.on" = "Available";
+"quickentry.entry.state.soon" = "Coming soon";
+"quickentry.entry.url.title" = "URL scheme";
+"quickentry.entry.url.detail" = "Other apps, scripts and Shortcuts (Open URL) can use quitenote:// to save text and links, or to start a screenshot, search and show the main panel. Add-only: nothing can be deleted or exported.";
+"quickentry.entry.shortcuts.title" = "Shortcuts";
+"quickentry.entry.shortcuts.detail" = "Quite Note actions listed directly in the Shortcuts app. For now, use the Open URL action with the addresses below.";
+"quickentry.entry.services.title" = "Services menu";
+"quickentry.entry.services.detail" = "Select text in any app, right-click, Services, then Save to Quite Note.";
+"quickentry.examples.title" = "Addresses to Copy";
+"quickentry.example.save.text" = "Save text";
+"quickentry.example.save.link" = "Save a link";
+"quickentry.example.screenshot" = "Start a screenshot";
+"quickentry.example.search" = "Search notes";
+"quickentry.examples.copy" = "Copy";
+"quickentry.examples.copied" = "Copied";
+"quickentry.examples.note" = "Percent-encode text inside the address; add an x-success parameter to return to your app after saving.";
+"quickentry.write.title" = "Write Access";
+"quickentry.write.toggle" = "Allow other apps to write via the URL scheme";
+"quickentry.write.toggle.detail" = "When off, incoming save requests are ignored; the other actions are unaffected";
+"quickentry.write.note" = "Any app or web page can trigger this address (the browser asks first). To limit abuse: add-only, no delete or export; at most %ld characters per request; identical content is de-duplicated.";
+"quickentry.footer.write.on" = "External writes: allowed";
+"quickentry.footer.write.off" = "External writes: blocked";
+"quickentry.refused.hint" = "Ignored a write from another app. Re-enable it under Settings → Quick Entry";
+"quickentry.truncated.hint" = "Over the %ld-character limit, only the first %ld characters were saved";
