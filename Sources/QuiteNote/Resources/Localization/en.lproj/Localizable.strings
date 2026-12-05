@@ -116,7 +116,7 @@
 "quickentry.entry.shortcuts.title" = "Shortcuts";
 "quickentry.entry.shortcuts.detail" = "The Shortcuts app lists three Quite Note actions — Save Note, Search Notes and Start Screenshot. Drag one into a shortcut to use it.";
 "quickentry.entry.services.title" = "Services menu";
-"quickentry.entry.services.detail" = "Select text in any app, right-click, Services, then Save to Quite Note.";
+"quickentry.entry.services.detail" = "Select text in any app, right-click, Services, then Save to Quite Note. Tick it once in System Settings first (see below).";
 "quickentry.examples.title" = "Addresses to Copy";
 "quickentry.example.save.text" = "Save text";
 "quickentry.example.save.link" = "Save a link";
@@ -133,8 +133,14 @@
 "quickentry.footer.write.off" = "URL scheme writes: blocked";
 "quickentry.refused.hint" = "Ignored a write from another app. Re-enable it under Settings → Quick Entry";
 "quickentry.truncated.hint" = "Over the %ld-character limit, only the first %ld characters were saved";
-"quickentry.services.refresh.title" = "If the Services menu item is missing";
-"quickentry.services.refresh.note" = "After installing Quite Note or renaming the service, the system's services list needs one refresh before Save to Quite Note shows up: run %@ in Terminal, or log out and back in. Then confirm it is ticked under any app's Services menu → Services Settings….";
+"quickentry.services.title" = "The Services menu item needs one tick";
+"quickentry.services.note" = "macOS leaves services from newly installed apps unticked. Tick it once, then select text in any app, right-click, Services, Save to Quite Note.";
+"quickentry.services.steps" = "System Settings → Keyboard → Keyboard Shortcuts… → Services → Text → tick “Save to Quite Note”";
+"quickentry.services.state.enabled" = "Enabled";
+"quickentry.services.state.partial" = "Only one of the two menus is ticked";
+"quickentry.services.state.disabled" = "Not ticked yet";
+"quickentry.services.open" = "Open System Settings";
+"quickentry.services.after" = "Come back here and the status refreshes on its own. If the item is not in the list at all, run /System/Library/CoreServices/pbs -flush in Terminal and look again.";
 "quickentry.intent.saved" = "Saved to Quite Note";
 "quickentry.intent.searched" = "Searching Quite Note for “%@”";
 "quickentry.intent.screenshot" = "Screenshot started — choose an area";
