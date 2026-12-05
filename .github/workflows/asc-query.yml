@@ -86,17 +86,14 @@ jobs:
           print("=== Review Submissions（送审单）===")
           print(json.dumps(get("/v1/apps/%s/reviewSubmissions?include=items&limit=20" % app_id), ensure_ascii=False)[:2000])
           print("=== 可用地区 ===")
-          terr = get("/v1/apps/%s/appAvailabilityV2/availableTerritories?limit=200" % app_id)
-          ids = [t["id"] for t in terr.get("data", [])]
-          print("available in %d territories: %s" % (len(ids), ids or terr))
-          print("=== 销量报告（密钥权限不够会返回 403）===")
-          fin = get("/v1/financeDevs")
-          vendor = (fin.get("data") or [{}])[0].get("attributes", {}).get("vendorNumber") if isinstance(fin.get("data"), list) else None
-          print("financeDevs:", vendor or fin)
-          if vendor:
-              url = "/v1/salesReports?filter[frequency]=WEEKLY&filter[reportType]=SALES&filter[reportSubType]=SUMMARY&filter[vendorNumber]=%s&filter[reportDate]=2026-11-28" % vendor
-              raw = get(url)
-              print(json.dumps(raw, ensure_ascii=False)[:1500])
+          avail = get("/v1/apps/%s/appAvailabilityV2?fields[appAvailabilities]=availableInNewTerritories" % app_id)
+          if avail.get("data"):
+              aid = avail["data"][0]["id"]
+              terr = get("/v1/appAvailabilities/%s/availableTerritories?limit=200" % aid)
+              ids = [t["id"] for t in terr.get("data", [])]
+              print("availableInNewTerritories:", avail["data"]["attributes"].get("availableInNewTerritories"), "| available in %d territories: %s" % (len(ids), ids or terr))
+          else:
+              print("appAvailabilityV2:", avail)
           PYEOF
           python3 /tmp/ascq.py
           echo "=== 构建列表 ==="
