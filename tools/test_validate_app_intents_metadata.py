@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""tools/build_app_intents_metadata.sh「找中间产物」那一段的自测：临时目录造各种布局的样本，好样本过、已知坏样本红。
+
+    python3 -m unittest discover -s tools -p 'test_validate_app_intents_metadata.py' -v
+
+只跑脚本的查找阶段（QN_INTENTS_DISCOVERY_ONLY=1，找到就打印并退出），所以不需要 Xcode、不编译、几秒跑完；
+真正跑 appintentsmetadataprocessor 的那一段由 CI 的各个构建 job 覆盖（Dev 包 / 商店版风味 / 托管 macos-15 上的发版风味）。
+
+为什么要按「*.swiftconstvalues 在哪」找而不是认目录名：2026-12-05 发 1.10.0，脚本按开发机 Xcode 的
+`QuiteNote-p.build` 找，GitHub 托管 macos-15 上同一层目录没有这个后缀，发版构建直接终止（run 47535974012）。
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "build_app_intents_metadata.sh"
+
+
+def touch(path: Path, mtime=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+
+
+class DiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "repo"
+        self.root.mkdir()
+        self.build = self.root / ".build"
+
+    def constvals(self, relative, mtime=None):
+        """在 .build/<relative>/<arch>/ 下放一个假的 *.swiftconstvalues，返回它的完整相对路径。"""
+        path = self.build / relative
+        touch(path, mtime)
+        return path
+
+    def discover(self, archs, config="Release", search_root=None):
+        env = dict(os.environ, QN_INTENTS_DISCOVERY_ONLY="1", QN_INTENTS_BUILD_CONFIG=config)
+        env.pop("QN_INTENTS_SEARCH_ROOT", None)
+        if search_root:
+            env["QN_INTENTS_SEARCH_ROOT"] = str(search_root)
+        return subprocess.run(
+            ["bash", str(SCRIPT), str(self.root), str(self.root / "QuiteNote.app/Contents"), *archs],
+            env=env, capture_output=True, text=True)
+
+    def fields(self, run):
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return dict(line.split("=", 1) for line in run.stdout.strip().splitlines())
+
+    def test_dev_machine_layout_quitenote_p_build(self):
+        base = "out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal"
+        self.constvals(f"{base}/arm64/QuickEntryIntents.swiftconstvalues")
+        self.constvals(f"{base}/x86_64/QuickEntryIntents.swiftconstvalues")
+        got = self.fields(self.discover(["arm64", "x86_64"]))
+        self.assertEqual(got["objects_dir"], str(self.build / base))
+        self.assertEqual(got["arch_dir"], str(self.build / base / "arm64"))
+        self.assertEqual(got["arch"], "arm64")
+
+    def test_hosted_runner_layout_without_the_p_suffix(self):
+        # 2026-12-05 发版失败的实物：同一层目录没有 -p 这类后缀。按目录名找的旧版本在这个样本上失败
+        base = "apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNote.build/Objects-normal"
+        self.constvals(f"{base}/arm64/QuickEntryIntents.swiftconstvalues")
+        self.constvals(f"{base}/x86_64/QuickEntryIntents.swiftconstvalues")
+        got = self.fields(self.discover(["x86_64", "arm64"]))
+        self.assertEqual(got["objects_dir"], str(self.build / base))
+        self.assertEqual(got["arch"], "x86_64")          # 清单里第一个有产物的架构
+
+    def test_first_arch_without_objects_is_skipped(self):
+        base = "apple/Intermediates.noindex/QuiteNote.build/Release/Whatever.build/Objects-normal"
+        self.constvals(f"{base}/x86_64/A.swiftconstvalues")
+        self.assertEqual(self.fields(self.discover(["arm64", "x86_64"]))["arch"], "x86_64")
+        (self.build / base / "arm64").mkdir()             # 目录在但里面没有 const-vals：同样跳过
+        self.assertEqual(self.fields(self.discover(["arm64", "x86_64"]))["arch"], "x86_64")
+
+    def test_single_arch_layout_without_an_arch_level(self):
+        base = "arm64-apple-macosx/release/QuiteNote.build/Release/QuiteNote.build/Objects-normal"
+        self.constvals(f"{base}/A.swiftconstvalues")
+        got = self.fields(self.discover(["arm64"]))
+        self.assertEqual(got["arch_dir"], str(self.build / base))
+        self.assertEqual(got["arch"], "arm64")
+        # 给了两个架构却说不出文件属于哪个：不猜
+        run = self.discover(["arm64", "x86_64"])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("没有这些架构", run.stderr)
+
+    def test_no_constvals_at_all(self):
+        run = self.discover(["arm64", "x86_64"])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("找不到 QuiteNote.build/Release/", run.stderr)
+        self.assertIn(str(self.build), run.stderr)
+
+    def test_config_must_match(self):
+        base = "out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal"
+        self.constvals(f"{base}/arm64/A.swiftconstvalues")
+        run = self.discover(["arm64"], config="Release")   # 商店版风味传 Debug；这里反过来验证配置目录是硬条件
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("QuiteNote.build/Debug/", self.fields(self.discover(["arm64"], config="Debug"))["objects_dir"])
+
+    def test_other_targets_constvals_are_not_ours(self):
+        for target in ("QuiteNoteCoreService", "QuiteNoteSharedStorage"):
+            self.constvals(f"out/Intermediates.noindex/{target}.build/Release/{target}-p.build/Objects-normal/arm64/A.swiftconstvalues")
+        run = self.discover(["arm64"])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("找不到 QuiteNote.build/Release/", run.stderr)
+
+    def test_layout_change_without_objects_normal_fails_loudly(self):
+        self.constvals("x/QuiteNote.build/Release/QuiteNote.build/Objects-weird/arm64/A.swiftconstvalues")
+        run = self.discover(["arm64"])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("布局又变了", run.stderr)
+        self.assertIn("Objects-weird/arm64/A.swiftconstvalues", run.stderr)
+
+    def test_newest_build_wins_when_several_scratch_dirs_exist(self):
+        old = self.constvals("apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNote.build/Objects-normal/arm64/Old.swiftconstvalues",
+                             mtime=1_000_000)
+        new = self.constvals("zz-out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal/arm64/New.swiftconstvalues",
+                             mtime=2_000_000)
+        # 路径排序时 apple 在 zz-out 前面：按排序会捡到旧的那份；必须按修改时间取新的
+        self.assertLess(str(old), str(new))
+        got = self.fields(self.discover(["arm64"]))
+        self.assertEqual(got["objects_dir"], str(new.parent.parent))
+
+    def test_search_root_env_points_somewhere_else(self):
+        elsewhere = Path(self.temp.name) / "scratch/out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal"
+        touch(elsewhere / "arm64/A.swiftconstvalues")
+        got = self.fields(self.discover(["arm64"], config="Debug", search_root=elsewhere.parents[5]))
+        self.assertEqual(got["arch_dir"], str(elsewhere / "arm64"))
+
+    def test_no_archs_given(self):
+        run = self.discover([])
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("没给架构", run.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -74,13 +74,33 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
 
+  # 双版本护栏 #5：发版风味——和 release.yml 同一个 GitHub 托管镜像（macos-15，两处要一起改）、
+  # 同样跑 `build-app.sh --universal`，打包末尾的产物校验（URL scheme / App Intents 元数据）全走一遍；
+  # 没有签名证书就落 ad-hoc 签名，不出 DMG、不发布、不上传。
+  # 起因：2026-12-05 发 1.10.0 失败（run 47535974012）——PR #53 新加的「生成 App Intents 元数据」只认开发机
+  # Xcode 的中间产物目录名，托管 macos-15 上找不到。Dev 包和商店版风味都跑在开发机同款 Xcode 上，
+  # 这种「只在托管镜像上出现」的差异此前要等打了 tag、发版构建第一次跑到那一步才暴露。
+  release-flavor:
+    name: Release flavor (GitHub-hosted macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 这一段不许在本机手工跑（不带 --dev 的构建是铁律拦的）：它的验证就是这个 job 自己在 CI 上跑通
+      - name: 按发版的方式打通用架构包（ad-hoc 签名，不发布）
+        run: |
+          chmod +x build-app.sh
+          ./build-app.sh --universal --no-launch
+
   feishu-notify:
     name: Feishu Notification
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [unit-tests, app-store-flavor]
+    needs: [unit-tests, app-store-flavor, release-flavor]
     uses: dyyz1993/ci-tools/.github/workflows/feishu-notify.yml@main
     with:
-      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}"}'
+      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}"}'
       sha: ${{ github.sha }}
       ref: ${{ github.ref_name }}
       actor: ${{ github.actor }}
