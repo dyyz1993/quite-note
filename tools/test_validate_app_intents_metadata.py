@@ -8,6 +8,10 @@
 
 为什么要按「*.swiftconstvalues 在哪」找而不是认目录名：2026-12-05 发 1.10.0，脚本按开发机 Xcode 的
 `QuiteNote-p.build` 找，GitHub 托管 macos-15 上同一层目录没有这个后缀，发版构建直接终止（run 47535974012）。
+
+为什么还要按文件名认「是不是 App 模块的」：测试 target 的中间产物和 App 模块在同一个 QuiteNote.build/<配置>/ 下面，
+2026-12-06 商店版风味 job（run 47559393119）增量编译后最新的 const-vals 在测试 target 那边，被「取最新」选中，
+里面没有任何 App Intents 符号，job 直接红。坏样本见 test_test_target_constvals_newest_are_not_ours。
 """
 import os
 import subprocess
@@ -33,10 +37,18 @@ class DiscoveryTests(unittest.TestCase):
         self.root.mkdir()
         self.build = self.root / ".build"
 
-    def constvals(self, relative, mtime=None):
-        """在 .build/<relative>/<arch>/ 下放一个假的 *.swiftconstvalues，返回它的完整相对路径。"""
+    def constvals(self, relative, mtime=None, source=True):
+        """在 .build/<relative>/<arch>/ 下放一个假的 *.swiftconstvalues，返回它的完整路径。
+
+        source=True：同时在 Sources/QuiteNote 下放一个同名的源文件——编译器按源文件名给 const-vals 命名
+        （QuickEntryIntents.swift → QuickEntryIntents.swiftconstvalues），脚本靠这个认「是不是 App 模块的」。
+        测试 target / 别的模块的样本传 source=False。
+        """
         path = self.build / relative
         touch(path, mtime)
+        if source:
+            stem = path.name.removesuffix(".swiftconstvalues")
+            touch(self.root / "Sources/QuiteNote" / (stem if stem.endswith(".swift") else stem + ".swift"))
         return path
 
     def discover(self, archs, config="Release", search_root=None):
@@ -103,10 +115,54 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_other_targets_constvals_are_not_ours(self):
         for target in ("QuiteNoteCoreService", "QuiteNoteSharedStorage"):
-            self.constvals(f"out/Intermediates.noindex/{target}.build/Release/{target}-p.build/Objects-normal/arm64/A.swiftconstvalues")
+            self.constvals(f"out/Intermediates.noindex/{target}.build/Release/{target}-p.build/Objects-normal/arm64/A.swiftconstvalues",
+                           source=False)
         run = self.discover(["arm64"])
         self.assertEqual(run.returncode, 1)
         self.assertIn("找不到 QuiteNote.build/Release/", run.stderr)
+
+    def test_test_target_constvals_newest_are_not_ours(self):
+        # 2026-12-06 run 47559393119 的实物：测试 target 的中间产物和 App 模块在同一个 QuiteNote.build/<配置>/ 下面
+        # （…/QuiteNote.build/Debug/QuiteNoteTests-p.build/…），增量编译后它的 const-vals 最新。
+        # 只按路径筛 + 取最新的旧脚本在这个样本上选中了测试 target 的目录（79 个 const-vals，没有一个 App Intents 符号）
+        app = "out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-30585AB7C660E7A7-testable-t.build/Objects-normal/arm64/ServicesMenuStatus.swiftconstvalues"
+        tests = "out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNoteTests-p.build/Objects-normal/arm64/ServicesMenuStatusTests.swiftconstvalues"
+        self.constvals(app, mtime=1_000_000)
+        self.constvals(tests, mtime=2_000_000, source=False)
+        got = self.fields(self.discover(["arm64"], config="Debug"))
+        self.assertEqual(got["objects_dir"], str((self.build / app).parent.parent))
+        self.assertEqual(got["arch_dir"], str((self.build / app).parent))
+
+    def test_release_whole_module_constvals_are_named_after_the_module(self):
+        # 整模块优化（Release：Dev 包 / 发版包）只有一份 const-vals，按模块名命名而不是按源文件——
+        # 2026-12-06 在开发机 .build/out 的中间产物里核对（QuiteNote-primary.swiftconstvalues）。
+        # 只认源文件名的那一版脚本在这个样本上会说「没有一个是 App 模块的」，把 Dev 包和发版构建一起弄坏
+        hosted = "apple/Intermediates.noindex/QuiteNote.build/Release/QuiteNote.build/Objects-normal/x86_64/QuiteNote-primary.swiftconstvalues"
+        self.constvals(hosted, source=False)
+        got = self.fields(self.discover(["x86_64", "arm64"]))
+        self.assertEqual(got["objects_dir"], str((self.build / hosted).parent.parent))
+        self.assertEqual(got["arch"], "x86_64")
+        dev = "out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal/arm64/QuiteNote-primary.swiftconstvalues"
+        (self.build / hosted).unlink()
+        self.constvals(dev, source=False)
+        self.assertIn("QuiteNote-p.build", self.fields(self.discover(["arm64"]))["objects_dir"])
+
+    def test_release_test_target_primary_constvals_newest_are_not_ours(self):
+        # 整模块优化下测试 target 的那份叫 QuiteNoteTests-primary：模块名差一个 Tests，不能当成 App 模块的
+        app = "out/Intermediates.noindex/QuiteNote.build/Release/QuiteNote-p.build/Objects-normal/arm64/QuiteNote-primary.swiftconstvalues"
+        tests = "out/Intermediates.noindex/QuiteNote.build/Release/QuiteNoteTests-p.build/Objects-normal/arm64/QuiteNoteTests-primary.swiftconstvalues"
+        self.constvals(app, mtime=1_000_000, source=False)
+        self.constvals(tests, mtime=2_000_000, source=False)
+        got = self.fields(self.discover(["arm64"]))
+        self.assertEqual(got["objects_dir"], str((self.build / app).parent.parent))
+
+    def test_only_test_target_constvals_fails_with_a_hint(self):
+        tests = "out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNoteTests-p.build/Objects-normal/arm64/ServicesMenuStatusTests.swiftconstvalues"
+        self.constvals(tests, source=False)
+        run = self.discover(["arm64"], config="Debug")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("QuiteNote-primary", run.stderr)
+        self.assertIn("测试 target", run.stderr)
 
     def test_layout_change_without_objects_normal_fails_loudly(self):
         self.constvals("x/QuiteNote.build/Release/QuiteNote.build/Objects-weird/arm64/A.swiftconstvalues")
@@ -128,6 +184,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_search_root_env_points_somewhere_else(self):
         elsewhere = Path(self.temp.name) / "scratch/out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal"
         touch(elsewhere / "arm64/A.swiftconstvalues")
+        touch(self.root / "Sources/QuiteNote/A.swift")          # 文件名要对应 App 模块的源文件才算数
         got = self.fields(self.discover(["arm64"], config="Debug", search_root=elsewhere.parents[5]))
         self.assertEqual(got["arch_dir"], str(elsewhere / "arm64"))
 

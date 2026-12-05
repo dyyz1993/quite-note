@@ -33,6 +33,11 @@
 #     Dev 包和商店版风味的 CI 都跑在开发机同款 Xcode 上，所以一直到打了 tag 才暴露。
 # 「Objects-normal/<arch>/文件」这一层是 Xcode 构建系统定 Swift 编译产物位置的方式，各版本一致；
 # 哪天连它也变了，下面找 Objects-normal 祖先目录的那步会失败并给出看到的路径，到时再改。
+# 是不是 App 模块的，看文件名（两种命名都认，2026-12-06 在开发机的中间产物里核对过）：
+#   逐文件编译（Debug，商店版风味 job）：QuickEntryIntents.swift → QuickEntryIntents.swiftconstvalues，源文件在 Sources/QuiteNote 下；
+#   整模块优化（Release，Dev 包和发版包都是）：只有一份 <模块名>-primary.swiftconstvalues（QuiteNote-primary.swiftconstvalues）。
+# 测试 target 的两种命名（<测试源文件名>.swiftconstvalues / QuiteNoteTests-primary.swiftconstvalues）都不满足
+# （它的中间产物和 App 模块在同一个 QuiteNote.build/<配置>/ 下面，只按路径筛不掉，见下面 ②）。
 # 不传 --stringsdata-file：这个版本的工具它只收一个路径，而整模块优化下每个源文件各有一份 *.stringsdata；
 # 2026-12-05 实测不传它动作和短语照样齐全（actions 3 个、autoShortcuts 3 条）
 #
@@ -55,13 +60,39 @@ MODULE_NAME="QuiteNote"
 # ---------------------------------------------------------------------------
 SEARCH_ROOT="${QN_INTENTS_SEARCH_ROOT:-$ROOT/.build}"
 BUILD_CONFIG="${QN_INTENTS_BUILD_CONFIG:-Release}"
-# 只认 QuiteNote 这一个 target 的目录：QuiteNoteCoreService.build / QuiteNoteSharedStorage.build 里也有 const-vals，
-# 但那是别的模块的。`*QuiteNote.build/` 匹配不到它们（QuiteNote 后面紧跟的是 CoreService 而不是 .build）
-# 同一个搜索根下可能有好几份（开发机的 .build/out 和 .build/apple 各一套）：取最新修改的那份——
-# 刚编完的那份一定最新；按路径排序可能捡到上个分支留下的旧常量，动作列表就是旧的
-SAMPLE="$(find "$SEARCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/${BUILD_CONFIG}/*" -exec stat -f '%m %N' {} + 2>/dev/null \
-          | LC_ALL=C sort -rn | head -n 1 | cut -d' ' -f2- || true)"
-[ -n "$SAMPLE" ] || fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/…/*.swiftconstvalues（还没有 ${BUILD_CONFIG} 构建产物？）"
+# 只认 App 模块（QuiteNote）自己的 const-vals，筛两层：
+# ① 路径：QuiteNoteCoreService.build / QuiteNoteSharedStorage.build 里也有 const-vals，但那是别的模块的。
+#    `*QuiteNote.build/` 匹配不到它们（QuiteNote 后面紧跟的是 CoreService 而不是 .build）。
+# ② 文件名：**测试 target 的中间产物和 App 模块在同一个 QuiteNote.build/<配置>/ 下面**
+#    （2026-12-06 实物：…/QuiteNote.build/Debug/QuiteNoteTests-p.build/Objects-normal/<arch>/），只筛路径筛不掉。
+#    那天商店版风味 job（run 47559393119）增量编译后最新的 const-vals 在测试 target 那边，被「取最新」选中——
+#    里面没有一个 App Intents 符号，工具不产出目录，脚本以 find 报错收场。以前的轮次没红只是因为碰巧
+#    App 模块的文件最后写。
+# 同一个搜索根下可能有好几份 App 模块的（开发机的 .build/out 和 .build/apple 各一套；给测试用的 testable 副本也算）：
+# 按「最新的 const-vals」从新到旧试，取第一个属于 App 模块的——刚编完的那份一定最新；
+# 按路径排序可能捡到上个分支留下的旧常量，动作列表就是旧的
+# 目录不存在时 find 非零退出，命令替换会把 set -e 触发成无声退出——所以收尾加 `|| true`，让下面按「没有」报错
+APP_SOURCES="$(find "$ROOT/Sources/QuiteNote" -name '*.swift' -type f -exec basename {} \; 2>/dev/null | sed 's/\.swift$//' | LC_ALL=C sort -u || true)"
+is_ours() {
+    local stem="${1##*/}"
+    stem="${stem%.swiftconstvalues}"
+    [ "$stem" = "${MODULE_NAME}-primary" ] && return 0
+    printf '%s\n' "$APP_SOURCES" | grep -Fxq -- "$stem"
+}
+SAMPLE=""
+SEEN_CONSTVALS=0
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    SEEN_CONSTVALS=1
+    path="${line#* }"
+    if is_ours "$path"; then SAMPLE="$path"; break; fi
+done < <(find "$SEARCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/${BUILD_CONFIG}/*" -exec stat -f '%m %N' {} + 2>/dev/null | LC_ALL=C sort -rn || true)
+if [ -z "$SAMPLE" ]; then
+    if [ "$SEEN_CONSTVALS" = 1 ]; then
+        fail "${SEARCH_ROOT} 下 QuiteNote.build/${BUILD_CONFIG}/… 里的 *.swiftconstvalues 没有一个是 App 模块的（文件名既不是 Sources/QuiteNote 下的源文件、也不是 ${MODULE_NAME}-primary；只有测试 target 的？App 模块还没编？）"
+    fi
+    fail "在 ${SEARCH_ROOT} 下找不到 QuiteNote.build/${BUILD_CONFIG}/…/*.swiftconstvalues（还没有 ${BUILD_CONFIG} 构建产物？）"
+fi
 # 从文件往上找叫 Objects-normal 的祖先目录；找不到（布局又变了）就把两级的报出来，别静默猜一个
 OBJECTS_DIR=""
 probe="$(dirname "$SAMPLE")"
