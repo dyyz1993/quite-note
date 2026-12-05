@@ -87,8 +87,9 @@ jobs:
           print(json.dumps(get("/v1/apps/%s/reviewSubmissions?include=items&limit=20" % app_id), ensure_ascii=False)[:2000])
           print("=== 可用地区 ===")
           avail = get("/v1/apps/%s/appAvailabilityV2?fields[appAvailabilities]=availableInNewTerritories" % app_id)
-          if avail.get("data"):
-              aid = avail["data"][0]["id"]
+          d = avail.get("data")
+          if d:
+              aid = (d[0] if isinstance(d, list) else d)["id"]
               terr = get("/v1/appAvailabilities/%s/availableTerritories?limit=200" % aid)
               ids = [t["id"] for t in terr.get("data", [])]
               print("availableInNewTerritories:", avail["data"]["attributes"].get("availableInNewTerritories"), "| available in %d territories: %s" % (len(ids), ids or terr))
