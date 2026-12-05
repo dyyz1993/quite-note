@@ -1,5 +1,5 @@
 {
- "suite_version": "1.6.0",
+ "suite_version": "1.7.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -267,6 +267,11 @@
     "note": "do not replace with Escape/shortcut: keyboard events do not reach the app in the smoke environment (2026-11-27)"
    },
    {
+    "action": "assert",
+    "selector": "windows.main_panel",
+    "condition": "main panel is in the on-screen window list BEFORE the first session (CGWindowList on-screen-only); record its frame; a full-display baseline shot measures the dark-theme pixel ratio of the panel rect"
+   },
+   {
     "action": "wait",
     "condition": "overlay_window_layer>=1000_visible",
     "timeout_ms": 3000
@@ -314,6 +319,48 @@
     "selector": "screenshot.overlay_windows"
    },
    {
+    "action": "wait",
+    "selector": "screenshot.session_restore",
+    "condition": "main panel back in the on-screen window list",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "assert",
+    "selector": "window.restore_after_session",
+    "condition": "a 480-560x600-680 window owned by the app is on screen again (it was ordered out at session start)"
+   },
+   {
+    "action": "assert",
+    "selector": "window.frame_unchanged",
+    "condition": "x, y, w, h each within 1pt of the pre-session frame — not re-centred, still the expanded panel; key window / frontmost are not asserted (restore is orderFrontRegardless)"
+   },
+   {
+    "action": "assert",
+    "selector": "window.pixels_restored",
+    "condition": "full-display shot: dark-theme pixels in the panel rect >= max(0.30, 0.85 x baseline, baseline - 0.10); shot saved cropped as screenshots/screenshot-toolbar-restore-panel-<n>-<ts>.png"
+   },
+   {
+    "action": "wait",
+    "selector": "screenshot.session_restore",
+    "condition": "main panel back in the on-screen window list",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "assert",
+    "selector": "window.restore_after_session",
+    "condition": "a 480-560x600-680 window owned by the app is on screen again (it was ordered out at session start)"
+   },
+   {
+    "action": "assert",
+    "selector": "window.frame_unchanged",
+    "condition": "x, y, w, h each within 1pt of the pre-session frame — not re-centred, still the expanded panel; key window / frontmost are not asserted (restore is orderFrontRegardless)"
+   },
+   {
+    "action": "assert",
+    "selector": "window.pixels_restored",
+    "condition": "full-display shot: dark-theme pixels in the panel rect >= max(0.30, 0.85 x baseline, baseline - 0.10); shot saved cropped as screenshots/screenshot-toolbar-restore-panel-<n>-<ts>.png"
+   },
+   {
     "action": "drag",
     "selector": "screenshot.selection_area",
     "value": "mid-screen selection: (420,300)->(760,480); no edge clamping"
@@ -342,6 +389,79 @@
     "action": "assert",
     "condition": "overlay_window_count == 0",
     "selector": "screenshot.overlay_windows"
+   },
+   {
+    "action": "click",
+    "selector": "floating_ball.shrink_button",
+    "purpose": "real mouse click on the yellow header dot: AXHelp 缩小到浮球 in the header strip right of the 64pt sidebar (x +64..+200, y 0..+46pt; the dot is ≈ +106,+24), else the yellow pixel centroid there"
+   },
+   {
+    "action": "wait",
+    "selector": "windows.floating_ball",
+    "condition": "80x80 ball window on screen and the 520x640 window gone",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot.session_restore",
+    "condition": "baseline: ball frame inside the main display; yellow pixels (r>165, g>120, b<80, r>g>b) in the ball rect >= 0.20 and their centroid within 3pt of the window centre (shot: restore-ball-before)"
+   },
+   {
+    "action": "ax_press",
+    "selector": "screenshot.trigger_menu",
+    "value": "捕获屏幕截图",
+    "note": "third session, panel parked as the ball (the user's real scenario)"
+   },
+   {
+    "action": "drag",
+    "selector": "screenshot.selection_area",
+    "value": "mid-screen selection: (420,300)->(760,480)"
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot.toolbar_selected_group_button",
+    "condition": "highlight found at default width on stage5_ball"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot.toolbar_copy_button",
+    "value": "record.x - 45"
+   },
+   {
+    "action": "assert",
+    "condition": "overlay_window_count == 0",
+    "selector": "screenshot.overlay_windows"
+   },
+   {
+    "action": "wait",
+    "selector": "screenshot.session_restore",
+    "condition": "80x80 ball window back in the on-screen window list",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "assert",
+    "selector": "window.restore_after_session",
+    "condition": "a 76-84x76-84 window owned by the app is on screen again"
+   },
+   {
+    "action": "assert",
+    "selector": "window.frame_unchanged",
+    "condition": "ball frame within 1pt of the pre-session frame — still the ball, not expanded or re-centred"
+   },
+   {
+    "action": "assert",
+    "selector": "window.pixels_restored",
+    "condition": "yellow pixels in the ball rect >= max(0.20, 0.80 x baseline) and yellow centroid within 3pt of the window centre (measured ball 0.350, centroid off by 0.1pt); shot: restore-ball-1"
+   },
+   {
+    "action": "click",
+    "selector": "floating_ball.expand",
+    "purpose": "cleanup: real mouse click on the ball centre brings the 520x640 main panel back, so later suites and the next run start expanded"
+   },
+   {
+    "action": "assert",
+    "selector": "windows.main_panel",
+    "condition": "520x640 window back and the 80x80 window gone within 3 s (shot: restore-expanded); if the ball cannot be expanded the case fails even when the restore assertions passed"
    },
    {
     "action": "archive",
@@ -440,7 +560,7 @@
   },
   "screenshot-toolbar": {
    "title": "截图标注工具栏",
-   "summary": "真鼠标拖出选区、换工具：选中高亮停在点击处（右缘选区允许 234pt 贴边让位）且主栏真的变宽；最后点「复制」结束会话",
+   "summary": "真鼠标拖出选区、换工具：选中高亮停在点击处（右缘选区允许 234pt 贴边让位）且主栏真的变宽；每次点「复制」结束后，会话开始时收起的主面板要原样回来（在屏、frame 一致、像素是深色面板）；最后缩到浮球再测一次——浮球也要原样回来（黄色球在原位），测完展开回主面板",
    "area": [
     "Sources/QuiteNote/UI/ScreenshotV2/"
    ],
@@ -450,7 +570,15 @@
     "stage2_widened": "换成文字工具后：主栏整体左移变宽（贴边让位，高亮 874→640），颜色 / 粗细二级栏展开",
     "stage3_mid_default": "居中选区 + 默认箭头工具",
     "stage4_mid_text": "居中选区换成文字工具：主栏左缘不动（高亮 370→370），二级栏向右展开",
-    "after": "点「复制」结束会话后的桌面"
+    "after": "收尾点浮球中心展开回主面板后的桌面（浮球态测完必须回到展开态）",
+    "restore-panel-before": "第一次截图会话前的主面板：深色像素占比的标定帧",
+    "restore-panel-1": "右缘选区那次会话点「复制」结束后：主面板回到原位（窗口列表 + frame + 像素三层都过才有这张）",
+    "restore-panel-2": "居中选区那次会话结束后：主面板回到原位",
+    "restore-shrink-dot": "辅助功能树里找不到黄点时才有的帧：在面板头部搜索带里按像素找「缩小到浮球」",
+    "restore-ball-before": "缩到浮球后的标定帧：80x80 窗口正中的黄色球",
+    "stage5_ball": "浮球态开的截图会话：居中选区 + 默认箭头工具",
+    "restore-ball-1": "浮球态会话点「复制」结束后：浮球回到原位",
+    "restore-expanded": "收尾：点浮球中心展开回的主面板"
    }
   },
   "cleanup": {

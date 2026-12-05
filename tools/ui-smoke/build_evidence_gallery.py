@@ -82,6 +82,7 @@ def short_label(filename):
     stem = stem.replace("-open", " · open")
     stem = stem.replace("-sidebar-hover-rest", " · 悬停说明 基准帧")
     stem = stem.replace("-sidebar-hover-", " · 悬停说明 ")
+    stem = stem.replace("-restore-", " · 会话放回 ")
     return stem
 
 

@@ -505,3 +505,224 @@ class SidebarHoverAssertionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScreenshotRestoreAssertionTests(unittest.TestCase):
+    """截图会话结束后主面板 / 浮球要原样回来（套件 1.7.0）：三层断言的纯函数部分。"""
+
+    PANEL = [648.0, 63.0, 520.0, 640.0]
+    MAIN_SIZE = (smoke.MAIN_PANEL_WIDTH_RANGE, smoke.MAIN_PANEL_HEIGHT_RANGE)
+    BALL_SIZE = (smoke.BALL_WINDOW_WIDTH_RANGE, smoke.BALL_WINDOW_HEIGHT_RANGE)
+    WALLPAPER = (214, 86, 49)        # 橙红壁纸的合成替身（实测段 (208,80,32) / (224,112,48)）
+    WALLPAPER_YELLOW = (250, 202, 75)  # 壁纸的亮黄段，实测；g/r 和黄球一样，颜色分不开
+    PANEL_BG = (17, 24, 39)          # themeGray900
+    YELLOW = (234, 179, 8)           # themeYellow500
+
+    @staticmethod
+    def rect(frame, scale):
+        """[x, y, w, h]（pt）→ 图片像素盒 [x0, y0, x1, y1]。"""
+        x, y, w, h = frame
+        return int(x * scale), int(y * scale), int((x + w) * scale), int((y + h) * scale)
+
+    def blend(self, top, alpha, bottom):
+        return tuple(round(alpha * t + (1 - alpha) * b) for t, b in zip(top, bottom))
+
+    def test_frame_match_uses_the_tolerance_on_every_component(self):
+        before = [100.0, 200.0, 520.0, 640.0]
+        self.assertTrue(smoke.frames_match(before, [101.0, 199.0, 521.0, 639.0]))
+        self.assertFalse(smoke.frames_match(before, [101.01, 200.0, 520.0, 640.0]))
+        self.assertFalse(smoke.frames_match(before, [100.0, 200.0, 80.0, 80.0]))   # 模式变了：面板成了浮球
+        self.assertFalse(smoke.frames_match(None, before))
+        self.assertFalse(smoke.frames_match(before, [1, 2, 3]))
+
+    def test_window_must_be_back_in_the_onscreen_list_with_the_same_frame(self):
+        before = self.PANEL
+        self.assertEqual(smoke.restore_problems(before, [[700.0, 63.0, 760.0, 520.0]], 1.0, self.MAIN_SIZE),
+                         ["on-screen 窗口列表里没有 480-560x600-680 的窗口（被收起后没放回）"])
+        moved = smoke.restore_problems(before, [[648.0, 63.0, 520.0, 640.0], [720.0, 130.0, 520.0, 640.0]], 1.0, self.MAIN_SIZE)
+        self.assertEqual(moved, [], "another same-size window elsewhere does not matter when one matches")
+        self.assertTrue(all("frame 变了" in p for p in
+                            smoke.restore_problems(before, [[720.0, 130.0, 520.0, 640.0]], 1.0, self.MAIN_SIZE)))
+        self.assertTrue(smoke.restore_problems(before, [], 1.0, self.MAIN_SIZE))
+        self.assertTrue(smoke.restore_problems(None, [before], 1.0, self.MAIN_SIZE))
+        # the ball window is the same window at 80x80: the panel-size lookup must not accept it
+        self.assertTrue(smoke.restore_problems(before, [[918.0, 343.0, 80.0, 80.0]], 1.0, self.MAIN_SIZE))
+        self.assertEqual(smoke.restore_problems([918.0, 343.0, 80.0, 80.0], [[918.5, 342.5, 80.0, 80.0]], 1.0, self.BALL_SIZE), [])
+
+    def display_shot(self, root, name, panel_drawn, ball=None, ball_drawn=True, ball_offset=(0.0, 0.0),
+                     wallpaper_band=False):
+        """720x450 的合成整屏帧（1440x900 的一半）：壁纸 + 可选的深色面板 + 可选的黄色浮球。"""
+        image = Image.new("RGB", (720, 450), self.WALLPAPER)
+        draw = __import__("PIL.ImageDraw", fromlist=["ImageDraw"]).Draw(image)
+        if wallpaper_band:
+            draw.rectangle([0, 120, 720, 192], fill=self.WALLPAPER_YELLOW)   # pt 240-384: covers the lower part of the ball rect
+        if panel_drawn:
+            left, top, right, bottom = self.rect(self.PANEL, 0.5)
+            draw.rectangle([left, top, right, bottom], fill=self.PANEL_BG)
+            draw.rectangle([left + 70, top + 40, right - 20, top + 120], fill=(31, 41, 55))       # a card
+            draw.rectangle([left + 70, bottom - 90, right - 20, bottom - 40], fill=(37, 99, 235))  # a blue action
+        if ball is not None and ball_drawn:
+            bx, by, bw, bh = ball
+            cx, cy = (bx + bw / 2 + ball_offset[0]) * 0.5, (by + bh / 2 + ball_offset[1]) * 0.5
+            radius = 28 * 0.5
+            draw.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+                         fill=self.blend(self.YELLOW, 0.8, self.WALLPAPER))
+            draw.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill=(30, 58, 138))                  # the icon
+        path = root / name
+        image.save(path)
+        return path
+
+    def test_wallpaper_only_frame_is_judged_not_restored(self):
+        """已知坏样本：面板矩形里只有壁纸、没有面板——窗口列表层和像素层都必须判红。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scale = 0.5
+            before = self.display_shot(root, "before.png", panel_drawn=True)
+            gone = self.display_shot(root, "gone.png", panel_drawn=False)
+            baseline = smoke.color_ratio(before, self.PANEL, scale, smoke.dark_theme_pixel)
+            after = smoke.color_ratio(gone, self.PANEL, scale, smoke.dark_theme_pixel)
+            self.assertGreaterEqual(baseline, smoke.PANEL_DARK_RATIO_FLOOR)
+            self.assertLess(after, 0.02, "the orange wallpaper must not count as dark theme pixels")
+            self.assertEqual(smoke.panel_pixel_problems(baseline, baseline), [])
+            problems = smoke.panel_pixel_problems(baseline, after)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("会话后深色像素占比", problems[0])
+            self.assertEqual(len(smoke.panel_pixel_problems(0.0, 0.0)), 2, "both frames empty is never a pass")
+            # the wallpaper alone must not sneak through the ball predicate either
+            self.assertEqual(smoke.color_ratio(gone, [400.0, 200.0, 80.0, 80.0], scale, smoke.ball_yellow_pixel, step=1), 0.0)
+
+    def test_panel_pixel_gate_rejects_a_missing_calibration_and_a_big_drop(self):
+        floor, fraction, drop = smoke.PANEL_DARK_RATIO_FLOOR, smoke.PANEL_DARK_RATIO_MIN_FRACTION, smoke.PANEL_DARK_RATIO_MAX_DROP
+        # measured on xyz-mac 2026-12-05 (run 1ce7cbab): the real panel reads 0.990
+        self.assertEqual(smoke.panel_pixel_problems(0.990, 0.960), [])
+        self.assertEqual(smoke.panel_pixel_problems(0.990, 0.891), [])
+        self.assertTrue(smoke.panel_pixel_problems(0.990, 0.80), "a frame that lost most of the panel must be red")
+        self.assertTrue(smoke.panel_pixel_problems(0.990, 0.25), "wallpaper dark navy band under the panel rect (0.18-0.25 measured)")
+        # a lower calibration never lowers the bar under the absolute floor
+        self.assertTrue(smoke.panel_pixel_problems(0.31, 0.25))
+        self.assertTrue(smoke.panel_pixel_problems(0.25, 0.25), "a calibration frame without the panel is invalid")
+        self.assertLess(0.26, floor, "the wallpaper's dark band (0.25 over a 520x640 rect that includes it) is below the floor")
+        self.assertGreater(0.990 * fraction, 0.26, "...and the relative bar sits far above it")
+
+    def test_ball_pixel_gate_needs_a_centred_yellow_ball_before_and_after(self):
+        """协调方 2026-12-05 在修复分支的包上实测：80x80 矩形里黄色占比 0.350，质心 = 矩形中心（差 0.1pt）。"""
+        ball = [868.0, 343.0, 80.0, 80.0]
+        centre = (908.0, 383.0)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shown = self.display_shot(root, "ball.png", panel_drawn=False, ball=ball)
+            gone = self.display_shot(root, "ball-gone.png", panel_drawn=False, ball=ball, ball_drawn=False)
+            off_centre = self.display_shot(root, "ball-off.png", panel_drawn=False, ball=ball, ball_offset=(14.0, 0.0))
+            band = self.display_shot(root, "ball-band.png", panel_drawn=False, ball=ball, ball_drawn=False, wallpaper_band=True)
+            ratio, centroid = smoke.yellow_fill(shown, ball, 0.5)
+            self.assertGreaterEqual(ratio, smoke.BALL_YELLOW_RATIO_FLOOR + 0.10)
+            self.assertLessEqual(max(abs(centroid[0] - centre[0]), abs(centroid[1] - centre[1])), 1.0)  # 0.5 px/pt: one pixel
+            self.assertEqual(smoke.yellow_fill(gone, ball, 0.5), (0.0, None))
+            ok = (ratio, centroid)
+            self.assertEqual(smoke.ball_pixel_problems(ball, *ok, *ok), [])
+            # 已知坏样本：窗口位置上只有壁纸（橙红 + 亮黄段），没有球
+            empty = (0.0, None)
+            self.assertEqual(len(smoke.ball_pixel_problems(ball, *ok, *empty)), 2)
+            # 标定帧本身没球：判「标定无效」，不许双双为 0 通过
+            self.assertEqual(len(smoke.ball_pixel_problems(ball, *empty, *empty)), 4)
+            # 壁纸亮黄段盖住半个窗口把占比顶上去也不算：质心必须还在窗口正中。
+            # 整个窗口都泡在均匀的黄色段里时像素层分不出球和壁纸（颜色一样、质心也在正中）——
+            # 这种情况由窗口列表 + frame 两层兜底；CI 里球在面板中心，那里壁纸是橙红
+            band_ratio, band_centroid = smoke.yellow_fill(band, ball, 0.5)
+            self.assertGreater(band_ratio, smoke.BALL_YELLOW_RATIO_FLOOR)
+            self.assertTrue(smoke.ball_pixel_problems(ball, *ok, band_ratio, band_centroid))
+            off_ratio, off_centre = smoke.yellow_fill(off_centre, ball, 0.5)
+            self.assertTrue(smoke.ball_pixel_problems(ball, *ok, off_ratio, off_centre), "a ball drawn off-centre is not the same ball")
+        self.assertFalse(smoke.ball_yellow_pixel(*self.WALLPAPER))
+        self.assertTrue(smoke.ball_yellow_pixel(*self.WALLPAPER_YELLOW), "known: colour alone cannot tell the wallpaper's yellow from the ball")
+        self.assertFalse(smoke.ball_yellow_pixel(255, 255, 255), "white title text is not yellow")
+        self.assertTrue(smoke.ball_yellow_pixel(183, 148, 57), "the header dot at rest, measured 2026-12-05")
+        self.assertLess(smoke.BALL_YELLOW_RATIO_FLOOR, 0.35 / 2 + 0.03)
+        self.assertGreater(smoke.BALL_YELLOW_RATIO_FLOOR, 0.35 / 2 - 0.03)
+
+    def test_shrink_dot_comes_from_ax_help_inside_the_panel_corner(self):
+        panel = self.PANEL
+        # 实测（xyz-mac 2026-12-05，面板 [648,63,520,640]）：红点 ≈ +83、黄点 ≈ +106，y ≈ +24——在 64pt 侧栏右边
+        inside = {"help": "缩小到浮球", "frame": [panel[0] + 100.0, panel[1] + 18.0, 12.0, 12.0]}
+        close = {"help": "关闭", "frame": [panel[0] + 77.0, panel[1] + 18.0, 12.0, 12.0]}
+        self.assertEqual(smoke.shrink_dot_center([close, inside], panel), (panel[0] + 106.0, panel[1] + 24.0))
+        self.assertIsNone(smoke.shrink_dot_center([close], panel), "the red close dot must never be the target")
+        self.assertIsNone(smoke.shrink_dot_center([{"help": "缩小到浮球", "frame": None}], panel))
+        elsewhere = {"help": "缩小到浮球", "frame": [panel[0] + 300.0, panel[1] + 400.0, 12.0, 12.0]}
+        self.assertIsNone(smoke.shrink_dot_center([elsewhere], panel))
+        self.assertIsNone(smoke.shrink_dot_center([], panel))
+
+    def test_yellow_dot_is_found_by_pixels_when_ax_has_no_help_node(self):
+        panel = self.PANEL
+        dot = [panel[0] + 100.0, panel[1] + 18.0, 12.0, 12.0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = Image.new("RGB", (720, 450), self.WALLPAPER)
+            draw = __import__("PIL.ImageDraw", fromlist=["ImageDraw"]).Draw(image)
+            left, top, right, bottom = self.rect(panel, 0.5)
+            draw.rectangle([left, top, right, bottom], fill=self.PANEL_BG)
+            left, top, right, bottom = self.rect(dot, 0.5)
+            draw.ellipse([left, top, right, bottom], fill=self.blend(self.YELLOW, 0.8, self.PANEL_BG))
+            shot = root / "shot.png"
+            image.save(shot)
+            area = smoke.shrink_dot_search_rect(panel)
+            center = smoke.color_cluster_center(shot, area, 0.5, smoke.ball_yellow_pixel, min_pixels=7)
+            self.assertIsNotNone(center)
+            self.assertLessEqual(abs(center[0] - (dot[0] + 6)), 1.0)   # 0.5 px/pt: one pixel of grid error
+            self.assertLessEqual(abs(center[1] - (dot[1] + 6)), 1.0)
+            # no dot drawn: nothing to click, the suite must stop rather than click a guess
+            bare = self.display_shot(root, "bare.png", panel_drawn=True)
+            self.assertIsNone(smoke.color_cluster_center(bare, area, 0.5, smoke.ball_yellow_pixel, min_pixels=7))
+
+    def test_pixel_layer_needs_a_full_display_frame(self):
+        display = (1440.0, 900.0)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "screenshots").mkdir()
+            full = root / "screenshots" / "cua.png"
+            Image.new("RGB", (2880, 1800), (0, 0, 0)).save(full)
+            run = SimpleNamespace(run_dir=root, capture=Mock(return_value="screenshots/screencapture.png"))
+            # cua gives a whole display: used as is, screencapture never asked
+            with patch.object(smoke, "_capture_main_display", return_value=full):
+                self.assertEqual(smoke._capture_display_frame(run, "x", display), full)
+            run.capture.assert_not_called()
+            # cua fails: fall back to the screencapture channel Run.capture uses
+            with patch.object(smoke, "_capture_main_display", side_effect=RuntimeError("cua capture failed")):
+                fallback = root / "screenshots" / "screencapture.png"
+                Image.new("RGB", (1366, 854), (0, 0, 0)).save(fallback)
+                self.assertEqual(smoke._capture_display_frame(run, "x", display), fallback)
+            # cua returns an app-rendered window frame instead of the display: not accepted
+            window = root / "screenshots" / "cua.png"
+            Image.new("RGB", (1040, 1280), (0, 0, 0)).save(window)
+            with patch.object(smoke, "_capture_main_display", return_value=window):
+                self.assertEqual(smoke._capture_display_frame(run, "x", display), fallback)
+            # no full-display frame from either channel: red, never a silent skip
+            run.capture = Mock(return_value="")
+            with patch.object(smoke, "_capture_main_display", side_effect=RuntimeError("cua capture failed")):
+                with self.assertRaisesRegex(RuntimeError, "拿不到全屏帧"):
+                    smoke._capture_display_frame(run, "x", display)
+            run.capture = Mock(return_value="screenshots/cua.png")
+            with patch.object(smoke, "_capture_main_display", side_effect=RuntimeError("cua capture failed")):
+                with self.assertRaisesRegex(RuntimeError, "不是整屏帧"):
+                    smoke._capture_display_frame(run, "x", display)
+
+    def test_harness_declares_the_ball_window_and_the_restore_steps(self):
+        operations = json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
+        selectors = json.loads((ROOT / "selectors.json").read_text(encoding="utf-8"))
+        self.assertEqual(selectors["windows"]["floating_ball"]["size_pt"], "80x80")
+        self.assertIn("floating_ball.shrink_button", selectors["controls"])
+        self.assertIn("缩小到浮球", selectors["controls"]["floating_ball.shrink_button"])
+        flow = operations["operations"]["screenshot-toolbar"]
+        conditions = " ".join(str(op.get("condition", "")) for op in flow if op.get("action") == "assert")
+        for selector in ("window.restore_after_session", "window.frame_unchanged", "window.pixels_restored"):
+            self.assertIn(selector, [op.get("selector") for op in flow if op.get("action") == "assert"])
+        # orderFrontRegardless: the restore is about being on screen at the same frame, not focus
+        self.assertIn("key window / frontmost are not asserted", conditions)
+        self.assertIn("80x80", operations["suite_info"]["screenshot-toolbar"]["summary"] + conditions)
+        shots = operations["suite_info"]["screenshot-toolbar"]["shots"]
+        for key in ("restore-panel-before", "restore-panel-1", "restore-panel-2", "restore-ball-before", "restore-ball-1"):
+            self.assertIn(key, shots)
+        # the suite ends expanded again so the next run starts from the same state
+        self.assertEqual([op["action"] for op in flow[-2:]], ["assert", "archive"])
+        self.assertIn("520x640", flow[-2]["condition"])
+        self.assertEqual(flow[-3]["selector"], "floating_ball.expand")
