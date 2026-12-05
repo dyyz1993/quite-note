@@ -508,7 +508,14 @@ final class FloatingPanelController {
             case .makePanelKey:
                 self.panel.makeKey()
             case .activatePreviousApp:
-                previousApp?.activate(options: .activateIgnoringOtherApps)
+                // macOS 14 起是"协作激活"：先声明让出，对方 activate() 才稳；
+                // 旧系统的 activate(options:) 在新系统上已被忽略
+                if let app = previousApp, #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: app)
+                    app.activate()
+                } else {
+                    previousApp?.activate(options: .activateIgnoringOtherApps)
+                }
             case .deactivate:
                 NSApp.deactivate()
             }
