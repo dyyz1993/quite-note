@@ -54,14 +54,14 @@ jobs:
           echo "APP_ID=$APP_ID"
           echo "=== 版本记录（状态与资料） ==="
           curl -sSg -H "$AUTH" "https://api.appstoreconnect.apple.com/v1/apps/$APP_ID/appStoreVersions?limit=10" | python3 -m json.tool | head -80
-          export AUTH APP_ID
+          export AUTH APP_ID JWT
           cat > /tmp/ascq.py <<'PYEOF'
           import json, os, urllib.error, urllib.request
 
           BASE = "https://api.appstoreconnect.apple.com"
 
           def get(path):
-              req = urllib.request.Request(BASE + path, headers={"Authorization": os.environ["AUTH"]})
+              req = urllib.request.Request(BASE + path, headers={"Authorization": "Bearer " + os.environ["JWT"]})
               try:
                   with urllib.request.urlopen(req, timeout=30) as r:
                       return json.load(r)
