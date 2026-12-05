@@ -390,3 +390,32 @@
   - 这条提醒的来源是 `com.quitenote.runner-proxy-watch`（`/bin/zsh` 起的 LaunchAgent）：macOS 13 把新登记的后台项目报成「“zsh”是可在后台运行的项目」。
   - 手工经 launcher 队列连跑：手工提交脚本不写 `last-run.json`，上一轮的合成输入会让闸门拦 2 分钟（等就行，别伪造标记）；按名字 `import computer_use_smoke` 会拿到 launcher 缓存的旧模块（`sys.modules.pop` + 把自己的目录插到 `sys.path` 最前）；driver 刚启动时面板可能还没进 CGWindowList / AXWindows，要先轮询。
 - Evidence: `probe-report.json`（tooltip 窗口 0.4s 无 / 2.5s 有；七颗按钮 20×20、间距 48）；`red-old`（flash-notes FAIL：`not in AX tree`）；`green3`（7/7，像素采样 6669–7337，八张截图逐张看过）；`axprobe2`（按钮范围 20×20、悬停 41.8×41.8，说明卡三段文字 x=728 起）；`selected`（点一下「截图」后卡片显示「已筛选 · 再点取消」、按钮名变「取消筛选截图」）
+
+## 2026-12-05 · 会话放回冒烟（套件 1.7.0）的绿证四连坑：runner 下载断流、并行任务撞闸门、后台浮球第一下点击被吃、占用闸门自测读了真记录
+
+- Version / Commit / Run: fix/floating-ball-restore-after-screenshot @ 4d8548f → cad4958；UI Smoke run 47498425970（attempt 1–3）、47506727200（cad4958，PASS）；红证 run 47498354367（`ci/red-proof` @ 6fb2771，FAIL 于 panel-1）；测试机 lab run `lab-20261205-174428` / `-174734`（探针 `ball_click_probe.py`）、`lab-20261205-175037`（修后 `screenshot-toolbar` PASS）
+- Symptom:
+  1. attempt 1 死在 Set up job：`Failed to download archive 'https://codeload.github.com/actions/download-artifact/…' after 3 attempts`（每次 `Error while copying content to a stream`）
+  2. attempt 2 被占用闸门拒：`34 秒前还有键鼠输入`——并行的可行性验证任务在闸门判空闲后不到 30 秒提交了 driver
+  3. attempt 3 真跑了：panel-1 / panel-2 / ball-1 三层放回断言全过，挂在收尾 `收尾展开浮球失败: 点浮球中心后主面板没有回来; cgwindows=[… 80x80 …]`
+  4. 同一天 PR #50 的冒烟 job 紧跟在本 PR 的冒烟后面跑，「Test screenshot evidence tooling」判 `test_idle_seconds_flag_is_honoured … AssertionError: 0 != 3`
+- Root cause:
+  1. 测试机 runner 走开发机 Clash（`192.168.0.4:7890`）下载 action；开发机负载上百时（当天 1 分钟负载到过 207）流会断。纯基础设施。
+  2. 「闸门判空闲」只说明此刻没人用；两条任务各自看到空闲就动手，30 秒后就在同一块屏幕上合成输入。
+  3. **后台浮球的第一下点击只激活 App**（macOS 13 实测）：浮球在后台时（App 不在前台、窗口非 key——平时就是这样用它的）cua 瞬移到球心立刻点 → 球 2.5 秒不动；原地再点 → 4~5ms 展开；指针停 0.8 秒（悬停 300ms 自动聚焦之后）再点 → 4ms 展开。平时状态和截图会话刚结束两种状态结果相同，所以和修复无关。这个收尾步骤此前从没在 CI 里被执行到（红证在 panel-1 就失败，绿证前三次都没真跑起来）。
+  4. `check_host_idle.main()` 读机器上真实的 `last-run.json`，而 `test_check_host_idle._main` 只 mock 了前台 / 空闲秒数 / 外来窗口，没 mock `last_run_window`：上一轮冒烟刚结束不到 200 秒时，「200 秒前的输入」落在上一轮的时间窗里，被当成它自己的合成输入忽略 → 期望 3 得到 0。开发机上没有这份记录，本地永远绿。
+- Fix / Prevention:
+  1. 基础设施红：`gh run rerun <id> --failed`（复用 Dev 产物），别动代码。
+  2. 并行任务共用测试机由主任务排程：一个任务在用，另一个只许等 `Runner.Worker` 为空 **且** 主任务发话。
+  3. `_expand_ball` 先 `_move_cursor` 到球心、停 `BALL_EXPAND_HOVER_SECONDS`（0.8）再点；`test_ball_expand_hovers_before_it_clicks` 钉住顺序、落点、间隔（先点后移 / 只停 0.2 秒都会红）。产品侧待办：让后台浮球接受第一下点击（`acceptsFirstMouse`）。
+  4. `_main` 默认把 `last_run_window` 隔离成 None（要测记录的逻辑显式传 `own_run`），新增回归用例「机器上有一份盖住 200 秒前的记录也不许读」（去掉隔离它就以 `0 != 3` 失败）；`main()` 按模块变量查记录路径，测试才能把它指到临时文件。
+  5. 新加的冒烟步骤要先把「能走到它」的包真跑一遍：lab 里用 CI 产物跑单个用例（`submit_smoke.sh <run> <storage> "<app>" <driver> full <用例>`），对坏包看红、对好包看绿。CI 产物在测试机 `~/QuitenoteUITest/artifacts/QuiteNoteDev-<sha8>-universal.zip`——**PR 的包按 PR 的 merge commit 命名**（`refs/pull/N/merge`），不是分支头。
+- Evidence: run 47498425970 各 attempt 的 job 日志；探针两轮 `PROBE` 行（A-instant expanded=False 2510~2524ms → A2/B expanded=True 4~5ms）；`/tmp/quitenote-ui-smoke/ui-20261205-100423-98e7d411/Logs/app-2026-12-05.log`（cad4958 那轮：三次放回同 frame、前台 `activatePreviousApp → com.apple.finder`、0 条 `[Hang]` / `[ERROR]`）；run 47506825070 的工具自测日志
+
+## 2026-12-05 · `test_evidence.py` 直接运行时后 14 个用例静默不跑：`__main__` 块后面又加了测试类
+
+- Version / Commit / Run: main @ 71e5ee0（来自 6fb2771，套件 1.7.0）；本地复跑，不涉及测试机
+- Symptom: `python3 tools/ui-smoke/test_evidence.py` → `Ran 24 tests … OK`；`python3 -m unittest discover -s tools/ui-smoke -p 'test_*.py'` → 38 个
+- Root cause: 6fb2771 把 `ScreenshotRestoreAssertionTests` 加在 `if __name__ == "__main__": unittest.main()` 之后。脚本模式走到那里就收工，后面的类还没定义；CI 用的是 `unittest discover`（导入模块，不执行 `__main__` 块）所以一直是绿的——换一种跑法就空转
+- Fix / Prevention: `__main__` 块挪回文件末尾；钉子 `test_main_block_is_last_so_script_mode_runs_every_test`（块后面再出现 class / def 就红，已实测）。给这个文件加测试类一律加在 `__main__` 块之前
+- Evidence: 改前脚本模式 24 个 / discover 38 个；改后 39 / 39
