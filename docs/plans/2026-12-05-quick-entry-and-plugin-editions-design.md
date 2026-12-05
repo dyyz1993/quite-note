@@ -1,0 +1,161 @@
+# 快捷入口、插件与双版本：设计稿
+
+> 状态：用户 2026-12-05 拍板——先「开门」、两版保持同一个 bundle ID、规则做成机器卡点。
+> 本文是实施依据。第二步（插件）、第三步（插件商店）只到概要，落地前再细化。
+
+## 1. 目标与已定决策
+
+目标：让更多人用上 Quite Note——先把「进来」的路打开，再让别人能扩展它。
+
+1. 只做 Mac。
+2. 两个版本都要：**App Store 版（商店版）** 和 **官网版**，同一套代码、同一个 bundle ID（`com.quitenote.app`）。
+   - 两版不能共存：装了官网版会覆盖商店版。
+   - 两版的数据本来就分开放（商店版在沙盒容器里），换版看到的是空库，靠导入导出搬。
+   - 设置页要显示当前是哪个版本。
+3. 先做「开门」，商店版也能用。
+4. App 保持免费。
+5. 插件后续做：开源接入；JS/TS 或其它语言；需要时才下载 Bun 等运行时；内存极低、按需启用。
+6. 写进文档还会被忘的规矩，一律做成机器卡点（校验脚本 / CI），并且先用坏样本证明它会红。
+
+对外称呼用「App Store 版 / 官网版」。许可证是源码公开、禁转售（Apache-2.0 + Commons Clause），对外不叫「开源版」。
+
+## 2. 现状（2026-12-05 代码实锤）
+
+- 对外入口为零：没有 URL scheme、系统「服务」菜单、快捷指令动作、AppleScript。已有的都是内部入口（菜单栏图标、浮球、全局热键、⌥空格启动器、⇧⌘V 剪贴板面板、蓝牙按钮）。
+- 两版差异 = 一个编译开关：`./build-app.sh --app-store` 加 `-D APP_STORE`。全仓 39 处 `#if APP_STORE`，分布在 11 个文件（启动器 / 在线更新 / 全局 ⌘V 监听）。
+- CI 平时只编译官网版，商店版只在手动提审时编译（`app-store-upload.yml`）。上次商店版编不过，从 11-19 一直坏到 12-01 才发现。
+- 反馈表单已能区分来源（dmg / appstore / dev）。
+- `Info.plist` 由 `build-app.sh` 里的 heredoc 生成，两种构建共用同一份模板。
+- 运行时实测（负载 82 时量的）：系统 JavaScriptCore 跑空脚本峰值 7.5 MB；Bun 1.3.11 空脚本 / 空闲 3 秒峰值 20.7 MB；Bun 发行包 39.8 MB（arm64）/ 43.5 MB（x64）。
+- Apple 审核指南 2.4.5(iv)：商店版 App 不得下载或安装额外代码来增加功能（原文见 developer.apple.com/app-store/review/guidelines/）。
+
+## 3. 路线
+
+0. **护栏**：和第一步同一起落（第 5 节）。
+1. **开门**：统一收件口 + URL scheme + 快捷指令 + 服务菜单 + 设置页「快捷入口」。
+2. **插件 = 一次性脚本**（第 6 节）。
+3. **插件商店 + 按需 Bun**（第 7 节）。
+
+## 4. 第一步：开门
+
+三个原生入口共用一个收件口。它们只是插头不同，后面是同一个插座；以后插件的「存成记录」也复用它。
+
+### 4.1 统一收件口 `QuickEntryService`
+
+- 位置：`Sources/QuiteNote/QuickEntry/`。
+- 职责：接收外部内容 → 走现有的保存流程（`RecordStore.addRecord`，含按 hash 去重）→ 来源标记为「快捷入口：URL scheme / 快捷指令 / 服务菜单」→ 轻提示。
+- 输入是纯值类型 `QuickEntryCommand`，解析逻辑是纯函数，可单测。
+- 两个版本共用；不碰磁盘路径之外的任何东西；文本长度设上限（比如 100k 字符，超出截断并提示）。
+- 不做删除、覆盖、导出类动作：外部入口只能「往里加」，把滥用面压到最小。
+
+### 4.2 URL scheme `quitenote://`
+
+| 路由 | 动作 |
+|---|---|
+| `save?text=…&title=…&url=…` | 存入闪记（纯链接存成链接类型） |
+| `screenshot` | 开始截图（走 `ScreenshotService.shared.startScreenshot()`） |
+| `search?q=…` | 打开主面板并搜索 |
+| `show` | 显示主面板 |
+| `history` | 打开剪贴板历史面板 |
+
+- 支持 `x-success` / `x-cancel` 回跳：存完后打开调用方给的地址，快捷指令能回到原来的 App。回跳地址只允许 `http(s)` 和自定义 scheme，不做别的处理。
+- 注册：`build-app.sh` 的 `Info.plist` 模板里加 `CFBundleURLTypes`（两种构建都带）。App 里用 `.onOpenURL` 接进来，交给 `QuickEntryCommand` 解析。
+- 安全：任何 App、网页都能触发这个 scheme（浏览器会先问用户要不要打开）。只做「往里加」、文本有上限、同一内容按 hash 去重，所以最坏情况是被塞进一条垃圾记录。设置里给一个开关「允许其它 App 通过 URL scheme 写入」，默认开。
+
+### 4.3 快捷指令动作（App Intents）
+
+- 动作：存入闪记（文本 / 图片 / 文件参数）、搜索闪记、开始截图。`AppShortcutsProvider` 提供默认短语。
+- 最低系统 macOS 13，App Intents 可用。
+- **先做可行性验证**：这个 App 是 SwiftPM 编译、脚本打包，不是 Xcode 工程。快捷指令能不能发现动作，取决于包里有没有 App Intents 元数据（`Contents/Resources/Metadata.appintents`）。验证办法：构建后手动跑 `xcrun appintentsmetadataprocessor` 生成元数据并放进包里，在测试机上用「快捷指令」App 搜到 Quite Note 的动作。
+- 验证不过就退一步：快捷指令里用「打开 URL」调 `quitenote://save`，功能一样，只是动作列表里不出现 Quite Note 自己的名字。
+- 元数据生成步骤落在 `build-app.sh` 里（两种构建都带），和 `tools/validate_bundle_info_plist.py` 一起被产物校验覆盖。
+
+### 4.4 系统「服务」菜单
+
+- 任何 App 里选中内容 → 右键 → 服务 → 「存入 Quite Note」。
+- 实现：`Info.plist` 的 `NSServices`（`NSMessage`、`NSPortName`、发送类型：纯文本 / 富文本 / 图片）+ `NSApp.servicesProvider` + 一个接收方法，转交 `QuickEntryService`。
+- 新装或改名后系统的服务列表要刷新一次（`/System/Library/CoreServices/pbs -flush_pbs`，或注销重登）。设置页「快捷入口」里给出说明。
+- 文件路径类型在商店版的沙盒里拿不到，只收文本 / 富文本 / 图片；两版一致。
+
+### 4.5 设置页「快捷入口」
+
+- 新增一个 Tab（放在「反馈」之前，图标用 Lucide）：
+  - 当前版本：App Store 版 / 官网版（官网版再标 是否开发变体）。
+  - 所有入口的清单，每条带一句说明。
+  - 可复制的 URL 例子。
+  - 「允许其它 App 通过 URL scheme 写入」开关。
+  - 服务菜单的刷新说明。
+
+### 4.6 验证
+
+- 单测：`QuickEntryCommand` 的解析（每条路由、缺参、非法输入、超长文本）、回跳地址过滤、收件口到 `addRecord` 的参数映射。
+- 冒烟：`open "quitenote://save?text=QNUI_SMOKE_URL_SCHEME"` 之后，主面板里出现这条记录（三层：AX 文本、窗口在屏、截图）。
+- 服务菜单、快捷指令动作：在测试机上各实跑一次，截图逐张看。
+- 两种构建都能编译、单测都过（CI）。
+- 每个卡点先用坏样本证明会红（第 5 节）。
+
+### 4.7 第一步不做的事
+
+- Windows / Linux。
+- AppleScript 脚本字典：`osascript` 里 `open location "quitenote://…"` 就够用。
+- 自建插件商店服务器。
+- 常驻的插件进程。
+- 商店版里任何绕过 Apple 规则的做法。
+- 一次性重构现有 39 处 `#if APP_STORE`：改到哪迁到哪。
+
+## 5. 护栏：规则 → 机器卡点
+
+校验脚本放 `tools/`，和现有的 `validate_ci_signing.py`、`validate_swiftpm_prewarm.py` 一个路数；在 `.github/workflows/test.yml` 里每次 PR 都跑。仓库目前没有 SwiftLint / swift-format 配置，这一步不引入格式类 lint（现有代码风格不统一，全量上会制造大量无关改动），只做规则卡点。
+
+| # | 规则 | 卡点 | 怎么证明会红 |
+|---|---|---|---|
+| 1 | `#if APP_STORE` 只许出现在白名单文件里（能力表 + 现有 11 个） | `tools/validate_edition_guards.py` 扫 `Sources/`，白名单外的每一处都报文件和行号 | 临时在别的文件加一处 → 脚本失败 |
+| 2 | 两版的差异只在能力表里声明 | `EditionCapabilities` 两套预设的单测，断言整张能力矩阵 | 改一个预设的值 → 测试失败 |
+| 3 | 商店版每个 PR 都要能编译、单测要过 | `test.yml` 加第二个 job「App Store flavor」，只编译和跑单测，不上传 | 临时写一段只在商店版编不过的代码 → job 红 |
+| 4 | 两版共有的入口声明不能被构建模式吃掉 | `tools/validate_bundle_info_plist.py` 对两种构建产物的 `Info.plist` 断言必需键（URL scheme、服务菜单、`LSUIElement`…） | 把 `CFBundleURLTypes` 挪进条件分支 → 校验失败 |
+| 5 | URL 契约不许悄悄变 | 解析纯函数的单测 + 冒烟真发 `open` | 开发期把收件口改成空实现跑一次冒烟，确认会红（不留在仓库里） |
+| 6 | 插件代码不进商店包（第二步起） | 校验脚本对商店版产物查符号；插件目录整目录只在官网版编译 | 临时把插件文件接进商店版 → 脚本失败 |
+| 7 | 插件 manifest、商店索引的字段必须齐全（第二、三步起） | JSON Schema 校验 + `tools/validate_plugin_index.py` 在改索引的 PR 上跑 | 缺字段的条目 → 校验失败 |
+| 8 | 版本号纪律（待办） | 定时工作流比对最新 tag 和 App Store Connect 的版本状态，商店版落后超过 14 天且不在审核中就告警 | 用历史数据回放一次 |
+
+### 能力表 `AppEdition.swift`
+
+- 位置：`Sources/QuiteNote/App/AppEdition.swift`，全仓唯一新增 `#if APP_STORE` 的地方。
+- 内容：`enum AppEdition { case appStore, direct }`，`static let current`；`struct EditionCapabilities`（是否支持外部插件、是否能下载运行时、更新方式、对外显示名），带 `direct` / `appStore` 两套预设，`current` 按 `#if` 选一套。
+- 新代码一律问 `AppEdition.current.capabilities`，不再写 `#if APP_STORE`。
+
+## 6. 第二步：插件 = 一次性脚本（概要）
+
+- 插件 = 一个文件夹：`manifest.json` + 入口文件（`main.js` / `main.py` / `main.sh`…）。
+- 运行时：`javascript` 用系统自带的 JavaScriptCore（零下载）；`python3` / `shell` 用系统自带的；声明 `bun` 才触发下载（第三步）。
+- 进程模型：**不常驻**。每次调用才起一个独立进程，把输入用 JSON 喂给 stdin，插件把结果 JSON 打到 stdout 后退出；设超时，超时直接杀。不用插件时额外内存是 0。
+- 结果约定：输出里带「要 App 做什么」——复制到剪贴板 / 存成记录（复用 `QuickEntryService`）/ 打开链接 / 显示提示。
+- 入口：记录卡片的操作菜单、启动器关键词、截图工具栏、浮球拖放。
+- 权限：manifest 声明（联网 / 读记录 / 写剪贴板 / 执行命令），安装前展示，每个插件手动启用。
+- 只在官网版提供；商店版不出现入口（能力表说了算）。
+
+## 7. 第三步：插件商店 + 按需 Bun（概要）
+
+- 商店 = 仓库里一个索引文件（JSON）。作者提 PR 登记，人工审核；App 的「插件」页列出索引，一键安装 / 更新 / 启停。不自建服务器。
+- manifest 声明 `runtime: bun` 的插件，第一次启用时才下载 Bun：校验发行包哈希，放在 App 自己的目录里。
+- 索引条目必须带：仓库地址、版本、权限清单、入口文件哈希。`tools/validate_plugin_index.py` 在改索引的 PR 上跑。
+- 许可证说明：插件是独立作品，不受 Commons Clause「禁售」影响——写进插件文档（属于推断，建议找律师确认一句）。
+
+## 8. 双版本矩阵
+
+| 能力 | App Store 版 | 官网版 |
+|---|---|---|
+| 保存、搜索、截图、便签 | 有 | 有 |
+| URL scheme、快捷指令、服务菜单 | 有 | 有 |
+| 插件（JS、脚本） | 没有 | 有 |
+| 下载 Bun、npm 插件 | 没有 | 有 |
+| 更新方式 | App Store | Sparkle |
+| 签名 | 商店证书 | Developer ID + 公证 |
+
+## 9. 风险与未决
+
+- **App Intents 元数据**：可行性验证先行，不过就退到「打开 URL」方案。
+- **两版不能共存**：换版看到空库是最大的困惑来源，设置页要讲清楚怎么搬数据。
+- **服务菜单的发现依赖系统刷新**：首次可能要注销重登才出现。
+- **URL scheme 可被任意 App / 网页触发**：靠「只能往里加 + 长度上限 + 去重 + 开关」压风险。
+- **每个功能都要多想一遍商店版**：工作量估计比单版本多一到两成（推断，没实测）。
