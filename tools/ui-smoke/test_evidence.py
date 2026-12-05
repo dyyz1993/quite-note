@@ -502,9 +502,15 @@ class SidebarHoverAssertionTests(unittest.TestCase):
         for key, *_ in smoke.SIDEBAR_HOVER_LABELS:
             self.assertIn(f"sidebar-hover-{key}", shots)
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_main_block_is_last_so_script_mode_runs_every_test(self):
+        # `python3 test_evidence.py` 走文件末尾的 __main__ 块；它后面再定义的测试类不会被跑。
+        # 2026-12-05 实锤：套件 1.7.0 的 10 个用例被加在 __main__ 块后面，直接运行文件时
+        # 「Ran 24 tests … OK」——14 个用例静默不跑（discover 模式不受影响，所以 CI 一直是绿的）
+        lines = (ROOT / "test_evidence.py").read_text(encoding="utf-8").splitlines()
+        main_at = max(i for i, line in enumerate(lines) if line.startswith("if __name__"))
+        self.assertEqual(lines[main_at + 1].strip(), "unittest.main()")
+        stragglers = [line for line in lines[main_at + 2:] if line.startswith(("class ", "def "))]
+        self.assertEqual(stragglers, [], "测试类 / 函数定义在 __main__ 块之后，直接运行文件时不会被执行")
 
 
 class ScreenshotRestoreAssertionTests(unittest.TestCase):
@@ -833,3 +839,7 @@ class QuickEntryAssertionTests(unittest.TestCase):
         shell = (ROOT / "run_ui_smoke.sh").read_text()
         self.assertIn("settings devcore quick-entry screenshot-toolbar", shell)
         self.assertEqual(shell.count("settings devcore quick-entry screenshot-toolbar"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
