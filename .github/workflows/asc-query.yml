@@ -94,9 +94,9 @@ jobs:
               path = related.split("apple.com", 1)[-1]
               if path.startswith("/"):
                   terr = get(path + ("&limit=200&include=territory" if "?" in path else "?limit=200&include=territory"))
-                  included = {t["id"]: t["id"] for t in terr.get("included", [])}
-                  ids = [x["id"] for x in terr.get("included", []) if x.get("type") == "territories"]
-                  print("available territories (%d): %s" % (len(ids), ids or terr))
+                  rows = terr.get("data", [])
+                  on = [((x.get("relationships") or {}).get("territory") or {}).get("data", {}).get("id") for x in rows if (x.get("attributes") or {}).get("available")]
+                  print("configured in %d territories, available in %d: %s" % (len(rows), len(on), on or terr))
           PYEOF
           python3 /tmp/ascq.py
           echo "=== 构建列表 ==="
