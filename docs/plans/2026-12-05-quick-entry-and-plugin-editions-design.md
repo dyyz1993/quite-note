@@ -59,6 +59,21 @@
 | `history` | 打开剪贴板历史面板 |
 
 - 支持 `x-success` / `x-cancel` 回跳：存完后打开调用方给的地址，快捷指令能回到原来的 App。回跳地址只允许 `http(s)` 和自定义 scheme，不做别的处理。
+- **`x-error`（2026-12-06 加）**：解析失败或记录没能保存时，调用方给的 `x-error` 地址会收到 `errorCode=<错误码>&errorMessage=<一句话>`（百分号编码；原查询串和 fragment 保留；调用方自己写的同名参数以我们的为准）。
+  调用方不用再靠超时才知道失败。失败时只回 `x-error`，绝不回 `x-success` / `x-cancel`；回跳地址自己不合法（`invalid_callback`）或地址不是 `quitenote://` 时什么都不打开。
+  错误码（对外契约，定义在 `QuickEntryError.code`）：
+
+  | errorCode | 何时发 |
+  |---|---|
+  | `missing_route` | 只有 `quitenote://`，没有路由 |
+  | `unknown_route` | 路由不在清单里 |
+  | `missing_text` | `save` 没给 `text` / `url` |
+  | `invalid_parameter` | `url` 不是 http(s) 链接 |
+  | `missing_query` | `search` 没带 `q` |
+  | `save_failed` | 解析通过但 `addRecord` 没落库 |
+  | `wrong_scheme` / `malformed_url` / `invalid_callback` | 不会发给 `x-error` |
+
+  被设置开关拒绝的写入仍然只回 `x-cancel`；成功只回 `x-success`。
 - 注册：`build-app.sh` 的 `Info.plist` 模板里加 `CFBundleURLTypes`（两种构建都带）。App 里用 `.onOpenURL` 接进来，交给 `QuickEntryCommand` 解析。
 - 安全：任何 App、网页都能触发这个 scheme（浏览器会先问用户要不要打开）。只做「往里加」、文本有上限、同一内容按 hash 去重，所以最坏情况是被塞进一条垃圾记录。设置里给一个开关「允许其它 App 通过 URL scheme 写入」，默认开。
 
