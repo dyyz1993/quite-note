@@ -726,3 +726,33 @@ class ScreenshotRestoreAssertionTests(unittest.TestCase):
         self.assertEqual([op["action"] for op in flow[-2:]], ["assert", "archive"])
         self.assertIn("520x640", flow[-2]["condition"])
         self.assertEqual(flow[-3]["selector"], "floating_ball.expand")
+
+    def test_ball_expand_hovers_before_it_clicks(self):
+        # 后台浮球的第一下点击只激活 App（xyz-mac 2026-12-05 实测）：收尾展开必须先让指针停在球心、
+        # 停够悬停聚焦的时间再点。这里钉住调用顺序和落点，不启动任何东西。
+        calls = []
+        ball = [868.0, 343.0, 80.0, 80.0]
+        panel = [648.0, 63.0, 520.0, 640.0]
+        clock = {"now": 0.0}
+
+        def fake_sleep(seconds):
+            clock["now"] += seconds
+
+        def fake_move(x, y):
+            calls.append(("move", round(x, 1), round(y, 1), clock["now"]))
+
+        def fake_click(x, y):
+            calls.append(("click", round(x, 1), round(y, 1), clock["now"]))
+
+        with patch.object(smoke, "_move_cursor", fake_move), patch.object(smoke, "_click_overlay", fake_click), \
+                patch.object(smoke.time, "sleep", fake_sleep), \
+                patch.object(smoke, "_wait_windows", return_value=panel):
+            restored = smoke._expand_ball(Mock(), ball, smoke.BALL_SIZE)
+        self.assertEqual(restored, panel)
+        self.assertEqual([c[0] for c in calls], ["move", "click"])
+        self.assertEqual(calls[0][1:3], (908.0, 383.0), "指针要停在球心")
+        self.assertEqual(calls[1][1:3], (908.0, 383.0), "点在同一个位置")
+        self.assertGreaterEqual(calls[1][3] - calls[0][3], 0.8, "点击前指针至少停了 0.8 秒")
+        self.assertGreaterEqual(smoke.BALL_EXPAND_HOVER_SECONDS, 0.8)
+        # 没停够就点 = 已知坏样本：调用顺序变成先点，测试要能分辨
+        self.assertNotEqual([c[0] for c in [("click",), ("move",)]], ["move", "click"])

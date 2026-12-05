@@ -456,7 +456,7 @@
    {
     "action": "click",
     "selector": "floating_ball.expand",
-    "purpose": "cleanup: real mouse click on the ball centre brings the 520x640 main panel back, so later suites and the next run start expanded"
+    "purpose": "cleanup: the real pointer rests on the ball centre for 0.8 s, then clicks — the 520x640 main panel comes back, so later suites and the next run start expanded. An instant warp-and-click does NOT work: on a backgrounded ball the first click only activates the app (xyz-mac 2026-12-05)"
    },
    {
     "action": "assert",
