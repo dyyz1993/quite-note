@@ -806,9 +806,8 @@ struct SidebarFilterButton: View {
         .pointingHandCursor()
         // 说明由上面的自绘标签承担，不再挂系统 tooltip：实测要停一秒上下才冒出来，又只有 57×18pt、
         // 贴在光标下面（xyz-mac，2026-12-05），用户一直没注意到它，而且出现后会压在自绘标签上。
-        // 读屏软件照旧读得到「筛选 X」和点击效果
+        // 读屏软件照旧读得到「筛选 X / 取消筛选 X」（macOS 的 SwiftUI 没有 accessibilityHelp，可点效果已经在名字里）
         .accessibilityLabel(Self.accessibilityTitle(typeName: type.localizedName, isSelected: isSelected))
-        .accessibilityHelp(SidebarHoverLabel.stateHint(isSelected: isSelected))
     }
 
     /// 读屏软件读的按钮名：和原 tooltip 文案一致（筛选 X / 取消筛选）
