@@ -430,7 +430,90 @@
   1. `driver.set_value(ref, "")`（`AXUIElementSetAttributeValue(kAXValueAttribute)`）返回成功，界面没变。为什么没变没查（推测和焦点有关：写入时搜索框是不是第一响应者没量过）。脚本调完就按「调过」写成 cleared——报告里的这个词是「我调了 set_value」，不是「字段真的是空的」。两轮 88 张截图我「逐张看过」，但没注意搜索框里的残词：断言都过，眼睛只看了断言关心的区域。
   2. 提示条那句话是看 2000 px 宽的预览图读出来的（绿底白字缩到十几像素高），没有回到原图（2880×1800）裁切确认。裁切放大后两轮都是「✓ 已自动创建新记录」——`RecordStore` 建记录后发的 success 提示，根本没有「不明触发」这回事。
 - Fix / Prevention:
-  1. 清空改成回读后再报：值不再等于 token 才写 `cleared`，否则写 `left as is (the field still holds the query)`（`clear_search_field`；自测 `test_search_field_clear.py` 4 条，坏样本就是「写入成功但界面没变」；去掉回读会红）。**搜索框本身还是清不掉**——截图里搜索框右侧有系统自带的清除钮，下一步改成按它。
+  1. 清空改成回读后再报：值不再等于 token 才写 `cleared`，否则写 `left as is (the field still holds the query)`（`clear_search_field`；自测 `test_search_field_clear.py`，坏样本就是「写入成功但界面没变」；去掉回读会红）。**搜索框本身还是清不掉**——截图里搜索框右侧有系统自带的清除钮，下一步改成按它。
+  1b. **回读的位置也错过一次（PR #58 头 `174bce89`，run 47548006935）**：写完 0.3 秒就回读，读到的是空的，报告写 `(cleared)`；同一轮几秒后的 `quick-entry-1796498163.png` 里搜索词又在了——AX 写入让搜索框空了一下，SwiftUI 下一轮重绘把它画了回去。所以回读放在设置页开完关完之后（`search_field_clear_outcome`），自测的坏样本二就是「写完为空、随后搜索词回来」。头 `c1f2763` 的冒烟（run 47560237481）报告写 `left as is`，截图对得上。**「读一下」不等于「验证过」：还要想清楚读完之后界面会不会再变。**（账本 ERR-20261206-011）
   2. 报告里的事实性措辞（cleared / removed / closed）必须来自回读。要写进归档行 / 汇报的「截图里看到什么」，凡是小字（提示条、菜单项、状态栏），回到原分辨率裁切放大再确认（`sips -c <高> <宽> --cropOffset <y> <x>`），缩略图只用来看构图。
   3. 从这台开发机下载 Actions 产物要走代理：2026-12-06 00:37 直连 `gh run download`（153 MB）约 1 MB/分钟，加 `HTTPS_PROXY=http://192.168.0.29:7891` 后 27 秒下完。要读 App 日志 / 原图时别硬等直连。
 - Evidence: 两轮的 `quick-entry-saved` 裁切图；`screenshot-toolbar-restore-expanded.png`（搜索框里是 token、右侧有清除钮）；PR #58 的红证输出（`'cleared' != 'left as is (the field still holds the query)'`）；账本 ERR-20261206-002 / LRN-20261206-002
+
+## 2026-12-06 · 我在测试机上手动跑探针的那一小时：三个 CI 冒烟被占用闸门拒掉，还把别人的 Chrome 当成自己起的杀了
+
+- Version / Commit / Run: PR #58 头 `2600e99`（run 47548006935）、PR #60 头 `6ca9209`（run 47548517519）、PR #57 头 `6ade752`（run 47547842061）；三个冒烟 job 都失败在 `Refuse to run while the test Mac is in use`，重排后 heartbeat / testfix 两轮转绿
+- Symptom:
+  1. 01:55、01:58、02:03 落到测试机的三个冒烟 job 全部在占用闸门那一步退出。同一时段我正在测试机上跑「服务菜单」探针（r1–r16）。
+  2. 01:44 我用 `pgrep -x "Google Chrome"` 找到两个进程逐个 SIGTERM，以为那是探针 r1 起的 Chrome。其中一个 PID 比当时的新进程小四万，是别人早就起着的。
+- Root cause:
+  1. **估算了队列时长就当成保证**。我看到冒烟的构建 job 还排在开发机上，判断「落到测试机至少 45 分钟后」，于是一直在测试机上做实验。实际构建比预想快；而 `submit_smoke.sh` 每次提交都会 `caffeinate -u -d`（闸门把算作用户活动），探针的窗口也在屏上——闸门必红。
+  2. **占用闸门只看屏幕和键鼠**（`check_host_idle.py`），看不见无头浏览器、后台自动化和别的 ssh 会话。闸门通过只说明「没人在屏幕上」，不说明机器空着。当时另一个会话正经 ssh 在测试机上跑 `tools/scoop-figure-test.mjs` + 无头 Chrome，`~/browser-machine` 也在按需起带界面 Chrome。
+  3. **按进程名找 PID 再杀，本质还是按名字杀**。探针的 Chrome 阶段收尾要「退掉自己起的 Chrome」，我的做法是按名字搜，没有「启动前记一份、收尾只动差集」。
+  4. 拿 Chrome 当探针宿主：`open -a "Google Chrome"` / `activate` 会打到已经在跑的实例上（r1 在别人实例里开了窗、敲了字；r2 的 ⌘N 被别的 App 吃掉，那句话敲进了文本编辑的新文稿）。
+- Fix / Prevention:
+  1. 三个 run `gh run rerun --failed` 重排；测试机上的收尾（删探针建的 workflow、清手写的 pbs 偏好、关掉误建的文本编辑文稿）等 CI 冒烟清空后再做。
+  2. `~/.agents/projects/quite-note/e2e-sticky/submit_smoke.sh` 的闸门加两道：测试机上还有**别的 ssh 会话**、或有 **Chrome 主进程**在跑，都不提交（确定这次的 driver 不碰 Chrome 时用 `QN_ALLOW_CHROME=1` 自己担保）；`QN_GATE_ONLY=1` 只过闸门。
+  3. 新增 `submit_when_clear.sh`（开发机上跑）：等「UI Smoke」没有排队 / 在跑的 run——构建 job 还在开发机上排着时也算——再经 ssh 提交。
+  4. 探针不再拿 Chrome 当宿主，改用「终端」（`.command` 脚本打印一行字再 sleep → ⌘A → 真鼠标右键，全程不敲键盘）。收尾要结束进程时，只动「启动前后 PID 差集」里的，并核对启动时间晚于自己的启动时刻。
+  5. 动手前先读测试机的记忆 / 文档：Chrome 属于 browser-machine 这件事 12-05 就记下了，我没看。
+- Evidence: 三个 job 的失败步骤日志（`check_host_idle.py --json` 之后紧跟 BLOCKED）；测试机上 Chrome 60125 的父进程是 `~/browser-machine/…/dist/machine/server.js`；账本 ERR-20261206-006 / 007、LRN-20261206-006；`~/.agents/projects/quite-note/e2e-sticky/README.md` 的 `batch2_native_probe.py` 行
+
+## 2026-12-06 · 我把测试机的 pbs 偏好「原样写回」成了字符串：Chrome 崩 7 次、访达 1 次，主干冒烟里 Dev 包一开状态菜单就崩
+
+- Version / Commit / Run: main @ db44b81（run 47565015883 第一次，`ui-20261205-203348-db44b812`；重跑 `ui-20261205-204046-db44b812` PASS）
+- Symptom:
+  1. `clipboard` 过了以后 `launcher` 报 `status menu dropdown did not open`，接着 `settings`（IndexError）、`quick-entry`（`windows=[]`）、`screenshot-toolbar`（主面板不可见）连着红——Dev 包已经不在了。
+  2. App 自己的崩溃捕获：`NSInvalidArgumentException — -[__NSCFString objectForKey:]: unrecognized selector sent to instance`，栈在 `-_NSServiceEntry applyServicesPreferences:` → `getServiceEntries` → `+[NSSpellChecker sharedSpellChecker]` → 状态菜单弹出。
+  3. 同一时段测试机上 Chrome 崩了 7 次（04:26:14–04:33:35，崩溃线程都在 `+[NSSpellChecker sharedSpellChecker]`，是别的会话的自动化在反复拉起）、访达崩了 1 次（04:34:39，主队列上的未捕获 Obj-C 异常，疑似同因）。
+- Root cause:
+  1. 为了拍「还没勾选」的设置页卡片，我把 pbs 偏好 `NSServicesStatus` 里 Dev App 那一条取出来、拍完写回。写回脚本备份时用了 `json.dump(value, default=str)`——字典不能 JSON 序列化，被转成了一段描述文本；还原时这段**文本**被当成值写了回去。
+  2. AppKit 填「服务」菜单时对每一条调 `objectForKey:`，遇到字符串就抛异常；pbs 是全系统 App 共用的，所以崩的不只是被测包。
+  3. 还原后的核对只比了键名（`sorted(after.keys())`），我据此报了「已原样还原」。
+- Fix / Prevention:
+  1. 用 CFPreferences + `NSNumber` 按原始类型（布尔 / 整数）写回，`defaults export pbs -` + plistlib 逐项核对类型，`pbs -flush`；`gh run rerun --failed` 只重跑冒烟 job，重跑 PASS。
+  2. 第一次修又踩了一层：`defaults write … -dict-add "$KEY" "{ k = 1; }"` 这种旧式 plist 文本把 `1` 写成**字符串**，形状对了类型还是错的——布尔 / 整数别靠文本。
+  3. 系统共用的偏好不为取证临时改，先找只读的办法（读偏好、`pbs -dump_plist`、看菜单项）。真要改：备份用 `defaults export <domain> -` 存 plist 文件，还原后逐项比**类型和值**；放行前让一个真实 App 把相关菜单打开一次。
+  4. 冒烟里 App 一开状态菜单就崩、栈里有 `NSServiceEntry` / `objectForKey:`，先查 `defaults export pbs -` 的形状，别当成产品缺陷去追。
+- Evidence: 这一轮运行目录里的 `Logs/crash-1796502868.log`；`~/Library/Logs/DiagnosticReports/.Google Chrome-2026-12-06-04{2614,2711,2928,3021,3054,3128,3335}.ips`、`Finder-2026-12-06-043444.ips`、`QuiteNoteDev-2026-12-06-043429.ips`；账本 ERR-20261206-015
+
+## 2026-12-06 · 冒烟的中间快照抬头就是 PASS（9 / 11 被我当成了结论）
+
+- Version / Commit / Run: main @ db44b81 重跑（run 47565015883，`ui-20261205-204046-db44b812`）
+- Symptom: 04:42 我在 runner 工作目录读到 `report.md` 抬头 `Result: **PASS**`、表里 9 个用例，就报了「重跑 PASS」。那时 `screenshot-toolbar` 还在跑，最终报告 04:43 才齐（11 个用例，结论碰巧也是 PASS）。
+- Root cause: `Run.write()` 每个用例跑完都重写 `report.md` / `report.json`，抬头按「目前已经跑过的」算——跑到一半永远是 PASS。`run_ui_smoke.sh` 开头写的 `Result: **RUNNING**` 被第一次重写盖掉了。我的记忆里还写着「run 一开始 1~2 分钟后就能读 report.md」。
+- Fix / Prevention:
+  1. `Run` 记下这一轮计划的用例数：没跑满之前抬头写 `Result: **IN PROGRESS**（已跑 N / 计划 M 个用例…）`，`report.json` 的 `status` 同样是 `IN PROGRESS`；driver 收尾把计划清掉，之后写出的才是结论（PR #60，`test_report_progress.py` 6 条；红证：只加参数不加逻辑时中间快照的抬头是 PASS）。
+  2. 在测试机上直接读 runner 工作目录时：抬头不是结论就等 job 结束；或者数行数够不够计划用例数。
+- Evidence: 04:42 读到的报告 9 行 / 2779 字节、04:43 的 11 行 / 3974 字节；`docs/ui-test-knowledge.md` 的「复查」一节补了这句
+
+## 2026-12-06 · 单独跑 `quick-entry` 时 `quitenote://` 送不到；「滚进内容区」只看标题，拍到的是半张卡
+
+- Version / Commit / Run: PR #60 分支头 `46fdbc9` → `374dec4`，测试机 lab r5 / r6 / r7（`launch + quick-entry`，仓库 driver）
+- Symptom:
+  1. r5：`quitenote://save: QNUI_SMOKE_URL_SCHEME not in the main panel AX tree within 6 s`，App 日志里没有收件行；失败帧里状态菜单开着。
+  2. r6：用例绿了，`quick-entry-services-card` 那一帧只拍到「服务菜单要勾选一次」的标题和两行说明——状态标签、「打开系统设置」按钮、步骤都还在 footer 底下。而这一帧要留的证据就是那个状态。
+- Root cause:
+  1. `launch` 把状态菜单留着（报告里一直写着 "menu stays open; later suites tolerate it"）；`smoke_quick_entry` 开头只收启动器 / 剪贴板速查面板，不收状态菜单。菜单开着的时候交给 App 的地址没有送达（机制没有单独验证，现象是对照出来的：不收菜单红、收了绿）。全量顺序里 flash-notes 先点过空桌面，所以 CI 上一直是绿的，只有单独跑才撞得上。
+  2. 第一版 `scroll_entry_into_view` 的停条件是「标题的 frame 落在内容区里」。卡片的内容都在标题下面，标题刚进来时卡片下半截还在 footer 底下。
+- Fix / Prevention:
+  1. `_close_status_menu(driver, reason)`：菜单开着就点一下空桌面（和悬停说明同一个点）并等它收掉；`quick-entry` 第一步调它，报告里如实写 `closed the status menu an earlier case left open`。`test_close_status_menu.py` 4 条。
+  2. `scroll_entry_into_view` 多一个 `bottom()`（同一条内容里最下面要看见的元素）：标题和它都在内容区里才算到；页面滚不动（连续两轮位置不变）就停，按当时的位置判；一直取不到 `bottom` 就只按标题判断。`quick-entry` 传的是状态标签（没有标签时是同一行的按钮），滚完再核一次它的下沿。`test_scroll_into_view.py` 5 → 10 条；红证：旧逻辑在同一页面上 0 次滚动就返回，状态行下沿 772（内容区到 633）。
+  3. r7 的帧是整张卡片：报告 `title y=413pt, status row bottom y=539pt`。**「元素进了内容区」要说清楚是元素的哪一部分**——要让人看见的东西是哪一行，就拿那一行做判据。
+  4. lab 的占用闸门比项目的 CI 闸门严（多查别的 ssh 会话和 Chrome 进程）。用户的口径是「只有无头自动化在跑 = 测试机是空的」；确认邻居都是 `--headless`、屏幕上没有它们的窗口、这一次的 driver 不碰 Chrome 之后，用 `QN_ALLOW_SSH=1 QN_ALLOW_CHROME=1` 自己担保放行，别死等（这次为它等了 20 多分钟）。
+- Evidence: lab r5 `quick-entry-1796503701.png`（菜单开着）、r6 `quick-entry-services-card-1796505362.png`（半张卡）、r7 `quick-entry-services-card-1796506210.png`（整张卡）
+PY
+python3 - <<'PY'
+from pathlib import Path
+p = Path("docs/ui-test-run-index.md")
+s = p.read_text(encoding="utf-8")
+anchor = "- 每张截图带说明、「本轮重点 / 基础回归」分段的画廊：<https://dyyz1993.github.io/quite-note/ui-evidence/>。"
+assert s.count(anchor) == 1
+new = ("- **套件 1.10.0（PR #60，2026-12-06 起）**：\n"
+       "  - `shortcuts-actions` 加查 `pbs -read_bundle`——系统认不认「存入 Quite Note」这个服务的声明。只证明声明被系统读到，**不证明服务菜单里真的出现**（那要先在系统设置里勾一次，是单独的探针阶段，不进默认冒烟）。\n"
+       "  - `quick-entry` 把「服务菜单要勾选一次」整张卡滚进内容区再拍一张（`quick-entry-services-card`）：标题和它下面的状态行都要落在内容区里，页面滚不动就按实际位置判；卡片里的状态（已启用 / 还没勾选 / 只勾了一处）取决于测试机的系统设置，只记进报告不断言。开头先把前面用例留下的状态菜单收掉（单独跑这个用例时 `quitenote://` 送不到）。\n"
+       "  - 报告在计划用例数跑满之前抬头只写 `IN PROGRESS`（已跑 N / 计划 M），driver 收尾才出结论。\n"
+       + anchor)
+p.write_text(s.replace(anchor, new), encoding="utf-8")
+print("scope bullets added")
+PY
+git status --short
+__zcode_status=$?
+if [ "$__zcode_status" -eq 0 ]; then pwd -P > '/var/folders/j9/bv0n54t96556fycmy511r2rc0000gn/T/zcode-fd5bc829-5ada-4b97-8c62-7573d87c45d0-cwd'; fi
+exit "$__zcode_status"
