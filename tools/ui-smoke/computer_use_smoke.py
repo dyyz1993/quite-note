@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -1373,6 +1374,110 @@ def _cursor_position():
     except Exception:
         return None
 
+# ---------------------------------------------------------------------------
+# shortcuts-actions（套件 1.9.0）：原生「快捷指令」动作，系统认不认。
+#
+# 不操作界面，用系统自己的信号（2026-12-05 在 xyz-mac macOS 13.7.8 上实测定下来的）：
+# linkd 只在 LaunchServices 报「装了 / 换了包」时才去读包里的 App Intents 元数据，读到就记
+# `Found static metadata file` + `Registering … in the metadata store`。没有元数据的包这两行都不会出现。
+#
+# 为什么要换一个 bundle id 再登记：linkd 是按 **bundle id** 找包的，机器上只要登记过同 id 的另一个带元数据的副本
+# （旧 CI 产物、~/Applications 里的旧 Dev 包），对不带元数据的包登记它也会去读那个副本、照样记这两行——
+# 2026-12-05 实测红证时就是这样假绿的。所以把被测包拷一份到缓存目录，改成专用的一次性 bundle id、临时签名，
+# 对这份拷贝 `lsregister -f`：这是一个全新的 id，linkd 只可能读到这份拷贝自己的元数据。用完注销、删掉。
+# 对已经登记过的包 `open -a` 不会再触发 linkd（实测 64 秒 0 行），所以必须是 `lsregister -f`。
+# 「快捷指令」App 的结果区是 Catalyst，辅助功能读不到大部分内容，驱动它不如这条稳；真路径（「快捷指令」里搜到
+# 三个动作）是一次性探针（~/.agents/projects/quite-note/e2e-sticky/batch2_native_probe.py），不进套件。
+# ---------------------------------------------------------------------------
+SHORTCUTS_ACTIONS_TIMEOUT_SECONDS = 60.0
+SHORTCUTS_ACTIONS_LINKD_MARKERS = ("Found static metadata file", "Registering")   # 两条都要有
+LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+SHORTCUTS_ACTIONS_PROBE_ID = "com.quitenote.app.dev.appintents-probe"     # 只给这个用例用，固定值：不在 linkd 里越积越多
+
+
+def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
+    """linkd 从 since_wall 起的日志（去掉 LS 的查节点噪音）。返回 (有效行, 命令 + 原始尾部)。"""
+    command = ["/usr/bin/log", "show", "--start", since_wall, "--info", "--style", "compact",
+               "--predicate", 'process == "linkd"']
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        raw = re.sub(r"\x1b\[[0-9;]*m", "", done.stdout)
+        detail = f"$ {' '.join(command)} → exit {done.returncode}\n{raw[-6000:]}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"$ {' '.join(command)} → failed: {exc!r}"
+    lines = [line for line in raw.splitlines()
+             if line.strip() and not line.startswith("Timestamp") and "_LSBundleCopyOrCheckNode" not in line]
+    return lines, detail
+
+
+def shortcuts_actions_linkd_missing(lines: list[str]) -> list[str]:
+    """linkd 日志里缺哪些登记标记（空 = 齐了）。纯函数，test_evidence 拿真日志和已知坏样本盯它。"""
+    return [marker for marker in SHORTCUTS_ACTIONS_LINKD_MARKERS if not any(marker in line for line in lines)]
+
+
+def shortcuts_actions_probe_copy(app_path: Path) -> tuple[Path, list[str]]:
+    """被测包的一份拷贝，bundle id 换成专用的那个、临时签名。返回 (拷贝路径, 跑过的命令)。元数据原样带着。"""
+    import plistlib
+    import shutil
+    probe_dir = Path.home() / "Library" / "Caches" / "quitenote-appintents-probe"
+    if probe_dir.exists():
+        shutil.rmtree(probe_dir)
+    probe_dir.mkdir(parents=True)
+    copy = probe_dir / app_path.name
+    commands = []
+    done = subprocess.run(["/usr/bin/ditto", str(app_path), str(copy)], capture_output=True, text=True, timeout=120)
+    commands.append(f"$ ditto {app_path} {copy} → exit {done.returncode} {done.stderr.strip()[:200]}")
+    info_path = copy / "Contents" / "Info.plist"
+    with open(info_path, "rb") as handle:
+        info = plistlib.load(handle)
+    info["CFBundleIdentifier"] = SHORTCUTS_ACTIONS_PROBE_ID
+    with open(info_path, "wb") as handle:
+        plistlib.dump(info, handle)
+    done = subprocess.run(["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(copy)],
+                          capture_output=True, text=True, timeout=120)
+    commands.append(f"$ codesign --force --deep --sign - {copy} → exit {done.returncode} {done.stderr.strip()[:200]}")
+    if done.returncode != 0:
+        raise RuntimeError(f"cannot ad-hoc sign the probe copy: {commands[-1]}")
+    return copy, commands
+
+
+def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
+    if app_path_global is None:
+        raise BlockedError("shortcuts-actions needs --app-path (the Dev bundle under test)")
+    app_path = Path(app_path_global)
+    copy, setup = shortcuts_actions_probe_copy(app_path)
+    try:
+        # 让 LaunchServices 报一次「装了这个包」，再看 linkd 有没有读包里的元数据（异步，轮询）
+        since_wall = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        registered = subprocess.run([LSREGISTER, "-f", str(copy)], capture_output=True, text=True, timeout=60)
+        deadline = time.monotonic() + SHORTCUTS_ACTIONS_TIMEOUT_SECONDS
+        lines: list[str] = []
+        while True:
+            time.sleep(4)
+            lines, linkd_detail = shortcuts_actions_linkd_lines(since_wall)
+            if not shortcuts_actions_linkd_missing(lines) or time.monotonic() > deadline:
+                break
+    finally:
+        unregistered = subprocess.run([LSREGISTER, "-u", str(copy)], capture_output=True, text=True, timeout=60)
+        import shutil
+        shutil.rmtree(copy.parent, ignore_errors=True)
+    (run.run_dir / "shortcuts-actions-linkd.txt").write_text(
+        "\n".join(setup) + f"\n$ {LSREGISTER} -f {copy} → exit {registered.returncode} {registered.stderr.strip()[:300]}"
+        f"\n$ {LSREGISTER} -u {copy} → exit {unregistered.returncode}\n{linkd_detail}", encoding="utf-8")
+    missing = shortcuts_actions_linkd_missing(lines)
+    if missing:
+        raise RuntimeError(
+            f"Shortcuts actions: after `lsregister -f` of a copy of {app_path} (bundle id {SHORTCUTS_ACTIONS_PROBE_ID}) linkd "
+            f"never logged {missing} within {SHORTCUTS_ACTIONS_TIMEOUT_SECONDS:.0f} s (exit {registered.returncode}) — the system "
+            f"did not ingest the App Intents metadata in this bundle; setup={setup}; linkd lines={len(lines)}; "
+            f"raw: {linkd_detail[-2500:]}")
+    found = [line for line in lines if "Found static metadata file" in line]
+    registering = [line for line in lines if "Registering" in line and "metadata store" in line]
+    return (f"lsregister -f (probe copy, {SHORTCUTS_ACTIONS_PROBE_ID}) → linkd: {len(found)} × 'Found static metadata file', "
+            f"{len(registering)} × 'Registering … in the metadata store' ({len(lines)} linkd line(s) since {since_wall}); "
+            f"raw in shortcuts-actions-linkd.txt")
+
+
 
 def _move_cursor(lx: float, ly: float) -> None:
     """Move the real pointer to (lx, ly) in points without clicking, then read
@@ -2535,6 +2640,7 @@ def main() -> int:
             "settings": lambda: smoke_settings(run, driver),
             "devcore": lambda: smoke_devcore(run, driver),
             "quick-entry": lambda: smoke_quick_entry(run, driver),
+            "shortcuts-actions": lambda: smoke_shortcuts_actions(run, driver),
             "screenshot-toolbar": lambda: smoke_screenshot_toolbar(run, driver),
             "cleanup": lambda: smoke_cleanup(run, driver),
         }

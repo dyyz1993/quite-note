@@ -1,5 +1,5 @@
 {
- "suite_version": "1.8.0",
+ "suite_version": "1.9.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -345,6 +345,26 @@
     "timeout_ms": 4000
    }
   ],
+  "shortcuts-actions": [
+   {
+    "action": "shell",
+    "selector": "shortcuts_actions.lsregister",
+    "value": "ditto <Dev bundle under test> ~/Library/Caches/quitenote-appintents-probe/; set CFBundleIdentifier = com.quitenote.app.dev.appintents-probe; codesign --force --deep --sign -; lsregister -f <probe copy>; (afterwards lsregister -u, delete)",
+    "purpose": "make LaunchServices report the bundle as (re)installed under an id no other copy on the machine has, so linkd can only read this copy's own App Intents metadata; the launcher starts the binary directly and linkd looks bundles up by bundle id"
+   },
+   {
+    "action": "assert",
+    "selector": "shortcuts_actions.linkd_log",
+    "condition": "linkd log since the lsregister call has both Found static metadata file and Registering … in the metadata store (polled, 60 s)",
+    "timeout_ms": 64000
+   },
+   {
+    "action": "write_raw",
+    "selector": "shortcuts_actions.raw_files",
+    "value": "shortcuts-actions-linkd.txt",
+    "purpose": "the raw log show output the assertion rests on; a failure message quotes it too"
+   }
+  ],
   "cleanup": [
    {
     "action": "terminate_only",
@@ -673,6 +693,18 @@
     "settings": "设置 → 快捷入口（当前版本、入口清单、可复制的地址、写入开关）",
     "after": "关闭设置后的主面板"
    }
+  },
+  "shortcuts-actions": {
+   "title": "快捷入口（快捷指令动作）",
+   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）。失败信息带系统原始输出",
+   "area": [
+    "Sources/QuiteNote/QuickEntry/Intents/",
+    "build-app.sh",
+    "tools/build_app_intents_metadata.sh",
+    "tools/validate_bundle_info_plist.py"
+   ],
+   "basic": true,
+   "shots": {}
   },
   "screenshot-toolbar": {
    "title": "截图标注工具栏",
