@@ -30,6 +30,16 @@ def good_info(bundle_id="com.quitenote.app"):
             "CFBundleURLSchemes": ["quitenote"],
         }],
         "SUFeedURL": "https://example.com/appcast.xml",
+        "NSServices": [good_service()],
+    }
+
+
+def good_service():
+    return {
+        "NSMessage": "saveSelectionToQuiteNote",
+        "NSPortName": "AppDelegate",
+        "NSSendTypes": ["NSStringPboardType", "public.utf8-plain-text"],
+        "NSMenuItem": {"default": v.SERVICE_TITLE},
     }
 
 
@@ -190,12 +200,54 @@ class BundleInfoTest(unittest.TestCase):
         self.assertIn("Sparkle", errors[0])
 
     def test_all_errors_are_reported_together(self):
-        # 两版共有 + 按版本 + 包内元数据各报一条：bundle id、LSUIElement、URL scheme、元数据
+        # 两版共有 + 按版本 + 包内元数据各报一条：bundle id、LSUIElement、URL scheme、NSServices、元数据
         info = {"CFBundleIdentifier": "x", "LSUIElement": False}
         app = self.make_app(info, sparkle=False)
         self.drop_actions(app)
         errors = v.validate(app, "direct")
-        self.assertEqual(len(errors), 5, errors)
+        self.assertEqual(len(errors), 6, errors)
+
+    # ---------- 服务菜单（已知坏样本） ----------
+    def test_missing_services_fails(self):
+        for services in (None, [], "not-a-list", [{"NSMenuItem": {"default": "别的名字"}}]):
+            with self.subTest(services=services):
+                info = good_info()
+                if services is None:
+                    del info["NSServices"]      # 整个键没有（被从 Info.plist 模板里拿掉）
+                else:
+                    info["NSServices"] = services
+                errors = v.validate(self.make_app(info, name=f"s{abs(hash(str(services))) % 1000}.app"), "direct")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("NSServices", errors[0])
+
+    def test_service_without_message_port_or_with_file_types_fails(self):
+        bad = [
+            ({**good_service(), "NSMessage": ""}, "NSMessage"),                              # 接收方法是空的
+            (("NSPortName",), "NSPortName"),                                                 # 整个键没有
+            (("NSSendTypes",), "NSSendTypes"),                                               # 不声明收什么
+            ({**good_service(), "NSSendTypes": ["public.plain-text", "public.file-url"]}, "NSSendTypes"),   # 收文件路径
+        ]
+        for index, (service, expect) in enumerate(bad):
+            with self.subTest(service=service):
+                info = good_info()
+                if isinstance(service, dict):
+                    entry = service
+                else:
+                    entry = good_service()
+                    for key in service:
+                        del entry[key]
+                info["NSServices"] = [entry]
+                app = self.make_app(info, name=f"svc{index}.app")
+                errors = v.validate(app, "direct")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("NSServices", errors[0])
+                self.assertIn(expect, errors[0])
+
+    def test_service_send_types_order_and_both_names_are_fine(self):
+        for send_types in (["public.utf8-plain-text"], ["NSStringPboardType"], sorted(v.SERVICE_SEND_TYPES)[::-1]):
+            info = good_info()
+            info["NSServices"] = [{**good_service(), "NSSendTypes": send_types}]
+            self.assertEqual(v.validate(self.make_app(info, name=f"ok{abs(hash(str(send_types))) % 1000}.app"), "direct"), [])
 
     # ---------- 快捷指令元数据（已知坏样本） ----------
     def test_missing_app_intents_metadata_fails_for_both_editions(self):

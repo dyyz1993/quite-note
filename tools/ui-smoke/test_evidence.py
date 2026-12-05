@@ -846,8 +846,12 @@ class QuickEntryAssertionTests(unittest.TestCase):
 
 
 class ShortcutsActionsAssertionTests(unittest.TestCase):
-    """快捷指令动作（套件 1.9.0）：linkd 日志判据的纯函数部分，拿测试机上的真日志和已知坏样本盯着。
-    真日志是 2026-12-05 在 xyz-mac（macOS 13.7.8）上对含本批功能的 Dev 通用包实测的。"""
+    """快捷指令动作（套件 1.9.0）+ 系统「服务」菜单的声明（套件 1.10.0 加的这一半）：两条系统信号判据的纯函数部分，
+    拿测试机上的真日志 / 真输出和已知坏样本盯着。真日志是 2026-12-05 在 xyz-mac（macOS 13.7.8）上对含本批功能的
+    Dev 通用包实测的。
+
+    边界：服务菜单这一半只断言 `pbs -read_bundle` 认这份 NSServices 声明，**不断言**任何 App 的「服务」子菜单里
+    真的出现、点了真的存进去（真路径在原型 5c17772 里就没验证通过，见那次提交说明）。"""
 
     REAL_LINKD = [
         "2026-12-05 20:04:39.225 Df linkd[35383:467255b] [com.apple.appintents:Registry] Received incoming XPC event "
@@ -869,6 +873,24 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         "2026-12-05 19:21:31.699 I  linkd[35383:4661230] [com.apple.appintents:Registry] [XPCEventService] Event serviced",
         "2026-12-05 19:21:32.501 I  linkd[35383:4661230] [com.apple.appintents:Registry] [XPCEventService] Deferring to service handler",
     ]
+    # 真输出：2026-12-05 在 xyz-mac 上对含服务菜单的 Dev 包 `pbs -read_bundle` 的结果（中文被印成 \U 转义）
+    REAL_PBS = (
+        "2026-12-05 19:59:14.916 pbs[77580:73863288] Service entries: (\n"
+        "        {\n"
+        "        NSBundleIdentifier = \"com.quitenote.app.dev\";\n"
+        "        NSBundlePath = \"/tmp/qn-batch2/Quite Note Dev.app\";\n"
+        "        NSMenuItem =         {\n"
+        "            default = \"\\U5b58\\U5165 Quite Note\";\n"
+        "        };\n"
+        "        NSMessage = saveSelectionToQuiteNote;\n"
+        "        NSPortName = AppDelegate;\n"
+        "        NSSendTypes =         (\n"
+        "            NSStringPboardType,\n"
+        "            \"public.utf8-plain-text\"\n"
+        "        );\n"
+        "    }\n"
+        ")\n"
+    )
 
     def test_linkd_markers_pass_on_the_real_log(self):
         self.assertEqual(smoke.shortcuts_actions_linkd_missing(self.REAL_LINKD), [])
@@ -985,22 +1007,57 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
                 self.assertEqual(plistlib.load(handle)["CFBundleIdentifier"], "com.quitenote.app.dev")
             self.assertTrue(any("codesign" in c and "exit 0" in c for c in commands), commands)
 
+    def test_pbs_read_bundle_output_is_recognized(self):
+        self.assertTrue(smoke.shortcuts_actions_pbs_lists_service(self.REAL_PBS))
+        plain = self.REAL_PBS.replace("\\U5b58\\U5165", "存入")
+        self.assertTrue(smoke.shortcuts_actions_pbs_lists_service(plain), "pbs 有时原样印中文")
+        # 已知坏样本：机器上那个没有 NSServices 的旧 Dev 包，-read_bundle 的输出就是空的
+        self.assertFalse(smoke.shortcuts_actions_pbs_lists_service(
+            "2026-12-05 19:44:49.993 pbs[74463:73837026] Service entries: (\n)\n"))
+        self.assertFalse(smoke.shortcuts_actions_pbs_lists_service(""), "命令没输出不能算通过")
+        other = self.REAL_PBS.replace("saveSelectionToQuiteNote", "someOtherMessage")
+        self.assertFalse(smoke.shortcuts_actions_pbs_lists_service(other), "别的服务不算")
+        renamed = self.REAL_PBS.replace("U5b58\\U5165 Quite Note", "U5176 U4ed6")
+        self.assertFalse(smoke.shortcuts_actions_pbs_lists_service(renamed), "菜单名改了要红（Info.plist 模板和这里绑死）")
+
+    def test_asserted_service_names_match_the_app_sources(self):
+        # 断言用的方法名 / 菜单名和 App 源码、Info.plist 模板绑死；改了要在这里红
+        repo = ROOT.parent.parent
+        app_delegate = (repo / "Sources/QuiteNote/App/MainApp.swift").read_text(encoding="utf-8")
+        self.assertIn("@objc func saveSelectionToQuiteNote(", app_delegate)
+        self.assertIn("NSApp.servicesProvider = self", app_delegate)
+        build = (repo / "build-app.sh").read_text(encoding="utf-8")
+        self.assertIn(f"<key>NSMessage</key>\n            <string>{smoke.SERVICES_MENU_MESSAGE}</string>", build)
+        self.assertIn(f"<string>{smoke.SERVICES_MENU_TITLE}</string>", build)
+        # 接收方法登记在 applicationDidFinishLaunching 里：挪出去（比如挪到更晚）要在这里红
+        launch = app_delegate.index("func applicationDidFinishLaunching")
+        self.assertLess(launch, app_delegate.index("NSApp.servicesProvider = self"), "servicesProvider 要在启动时就设好")
+
     def test_harness_declares_the_shortcuts_actions_flow(self):
         operations = json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
         selectors = json.loads((ROOT / "selectors.json").read_text(encoding="utf-8"))
         flow = operations["operations"]["shortcuts-actions"]
         # 不操作界面：没有点击、按键、拖动，只有系统命令 + 断言
-        self.assertEqual([op.get("action") for op in flow].count("assert"), 1)
+        self.assertEqual([op.get("action") for op in flow].count("assert"), 2)     # linkd 两条标记 + pbs -read_bundle
         for action in ("ax_press", "click", "open_url", "set_value", "drag"):
             self.assertNotIn(action, [op.get("action") for op in flow])
         used = [op.get("selector") for op in flow]
-        for selector in ("shortcuts_actions.lsregister", "shortcuts_actions.linkd_log", "shortcuts_actions.raw_files"):
+        for selector in ("shortcuts_actions.lsregister", "shortcuts_actions.linkd_log", "shortcuts_actions.pbs",
+                         "shortcuts_actions.pbs_read_bundle", "shortcuts_actions.raw_files"):
             self.assertIn(selector, selectors["controls"])
             self.assertIn(selector, used)
         self.assertNotIn("shortcuts-actions", operations["operations"]["quick-entry"], "快捷指令动作是独立用例，不并进 quick-entry")
         info = operations["suite_info"]["shortcuts-actions"]
         self.assertIn("Sources/QuiteNote/QuickEntry/Intents/", info["area"])
-        self.assertIn("build-app.sh", info["area"], "打包步骤改了（元数据生成），增量回归要带上这个用例")
+        self.assertIn("build-app.sh", info["area"], "打包步骤改了（元数据生成 / NSServices），增量回归要带上这个用例")
+        self.assertIn("Sources/QuiteNote/App/MainApp.swift", info["area"], "服务菜单的接收方法在 AppDelegate 里")
+        self.assertIn("shortcuts-actions-pbs.txt", selectors["controls"]["shortcuts_actions.raw_files"])
+        # driver 里真的跑了 pbs 并断言它（不是只登记在 operations 里）
+        import inspect
+        source = inspect.getsource(smoke.smoke_shortcuts_actions)
+        self.assertIn("shortcuts_actions_pbs_output(app_path)", source, "读被测包本身，不读探针拷贝")
+        self.assertIn("if not shortcuts_actions_pbs_lists_service(read_output):", source)
+        self.assertIn('"shortcuts-actions-pbs.txt"', source)
         # driver 的套件表和 shell 的执行顺序都登记了这个用例
         import inspect
         self.assertIn('"shortcuts-actions": lambda: smoke_shortcuts_actions(run, driver)', inspect.getsource(smoke.main))
@@ -1008,9 +1065,9 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         self.assertIn("quick-entry shortcuts-actions screenshot-toolbar", shell)
         self.assertEqual(shell.count("quick-entry shortcuts-actions screenshot-toolbar"), 2)
         # 套件版本三处同步
-        self.assertEqual(shell.count('SUITE_VERSION="1.9.0"'), 1)
-        self.assertEqual(operations["suite_version"], "1.9.0")
-        self.assertEqual(selectors["suite_version"], "1.9.0")
+        self.assertEqual(shell.count('SUITE_VERSION="1.10.0"'), 1)
+        self.assertEqual(operations["suite_version"], "1.10.0")
+        self.assertEqual(selectors["suite_version"], "1.10.0")
         knowledge = (ROOT.parent.parent / "docs/ui-test-knowledge.md").read_text(encoding="utf-8")
         self.assertIn("shortcuts-actions", knowledge)
 

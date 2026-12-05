@@ -133,6 +133,8 @@
 "quickentry.footer.write.off" = "外部写入：已禁止";
 "quickentry.refused.hint" = "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启";
 "quickentry.truncated.hint" = "内容超过 %ld 字符上限，只存了前 %ld 字";
+"quickentry.services.refresh.title" = "服务菜单没出现时";
+"quickentry.services.refresh.note" = "新装 Quite Note 或服务改名后，系统的服务列表要刷新一次才会出现「存入 Quite Note」：在「终端」里执行 %@，或者注销后重新登录。之后在 任何 App → 服务菜单 → 服务设置… 里确认它已勾选。";
 "quickentry.intent.saved" = "已存入 Quite Note";
 "quickentry.intent.searched" = "正在 Quite Note 里搜索「%@」";
 "quickentry.intent.screenshot" = "已开始截图，请选择区域";
@@ -164,3 +166,6 @@
 "quickentry.intent.shorttitle.save" = "存入闪记";
 "quickentry.intent.shorttitle.search" = "搜索闪记";
 "quickentry.intent.shorttitle.screenshot" = "开始截图";
+
+/* 系统「服务」菜单项的名字（Info.plist NSServices → NSMenuItem default 以它为键） */
+"存入 Quite Note" = "存入 Quite Note";

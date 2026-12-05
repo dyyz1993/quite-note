@@ -1,5 +1,5 @@
 {
- "suite_version": "1.9.0",
+ "suite_version": "1.10.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -359,9 +359,21 @@
     "timeout_ms": 64000
    },
    {
+    "action": "shell",
+    "selector": "shortcuts_actions.pbs",
+    "value": "/System/Library/CoreServices/pbs -read_bundle <Dev bundle under test>; -update; -flush; -dump",
+    "purpose": "the system services manager reads the bundle's own NSServices (asserted); -update + -flush + -dump is recorded only (the dump is de-duplicated by bundle id). Runs after the linkd half. Proves the system accepts the declaration only, not that the Services submenu shows the item or that choosing it saves"
+   },
+   {
+    "action": "assert",
+    "selector": "shortcuts_actions.pbs_read_bundle",
+    "condition": "pbs -read_bundle output lists NSMessage saveSelectionToQuiteNote with menu title 存入 Quite Note",
+    "timeout_ms": 10000
+   },
+   {
     "action": "write_raw",
     "selector": "shortcuts_actions.raw_files",
-    "value": "shortcuts-actions-linkd.txt",
+    "value": "shortcuts-actions-pbs.txt, shortcuts-actions-linkd.txt",
     "purpose": "the raw log show output the assertion rests on; a failure message quotes it too"
    }
   ],
@@ -695,10 +707,11 @@
    }
   },
   "shortcuts-actions": {
-   "title": "快捷入口（快捷指令动作）",
-   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）。失败信息带系统原始输出",
+   "title": "快捷入口（快捷指令动作 + 服务菜单声明）",
+   "summary": "不操作界面，看系统认不认「快捷指令」动作：lsregister -f 之后 linkd 的日志里有「Found static metadata file」和「Registering … in the metadata store」（「快捷指令」靠它发现动作）；系统服务管理器 pbs -read_bundle 被测包时列出「存入 Quite Note」（只证明系统认这份声明，不证明菜单里真出现、点了真存入）。失败信息带系统原始输出",
    "area": [
     "Sources/QuiteNote/QuickEntry/Intents/",
+    "Sources/QuiteNote/App/MainApp.swift",
     "build-app.sh",
     "tools/build_app_intents_metadata.sh",
     "tools/validate_bundle_info_plist.py"

@@ -1,9 +1,9 @@
 import Foundation
 
-/// 快捷指令动作 → 收件口的进程内转发点。
+/// 快捷指令动作 / 服务菜单 → 收件口的进程内转发点。
 ///
 /// `AppDelegate` 在启动完成时 `install` 一个闭包（里面就是 `QuickEntryService`，和 URL scheme 同一个实例）；
-/// `AppIntent.perform()` 从这里过。不另建第二套保存逻辑。
+/// `AppIntent.perform()` 和服务菜单的接收方法都从这里过。不另建第二套保存逻辑。
 ///
 /// 为什么要「等」：系统为了跑一个动作 / 送一次服务，会先把 App 拉起来，`perform()` 可能先于
 /// `applicationDidFinishLaunching` 到达——那时 store 和主面板都还没建，命令只能等一会儿再交。

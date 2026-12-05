@@ -1,6 +1,6 @@
 import Foundation
 
-/// 执行快捷入口命令。各入口（URL scheme / 快捷指令）只是插头不同，后面都是这里。
+/// 执行快捷入口命令。三个入口（URL scheme / 快捷指令 / 服务菜单）只是插头不同，后面都是这里。
 ///
 /// 输入是纯值类型 `QuickEntryCommand`（解析在那边），这里只负责「照着命令去调现有能力」：
 /// 存记录走 `RecordStore.addRecord`（hash 去重是现成的），截图 / 面板走现有的入口。
@@ -8,7 +8,7 @@ import Foundation
 /// 不碰窗口、不碰剪贴板、不碰 NSWorkspace。
 ///
 /// 只有「往里加」：没有删除 / 覆盖 / 导出。`save` 受设置开关 `allowExternalURLEntry` 管
-/// （默认开）；`screenshot` / `search` / `show` / `history` 不写数据，不受开关管。
+/// （默认开；服务菜单是用户亲手选的菜单项，不受它管）；`screenshot` / `search` / `show` / `history` 不写数据，不受开关管。
 final class QuickEntryService {
 
     /// 执行命令要碰的外部能力（全部可替换，便于单测）
@@ -74,6 +74,13 @@ final class QuickEntryService {
         return perform(command, source: source)
     }
 
+    /// 服务菜单交来的选中文字（`AppDelegate.saveSelectionToQuiteNote` 经 `QuickEntryRelay` 交过来的是命令本身，
+    /// 和快捷指令动作一样直接走 `perform`；这里留着给单测当入口）
+    @discardableResult
+    func handleServices(text: String) -> Outcome {
+        perform(QuickEntryCommand.servicesSave(text: text), source: .services)
+    }
+
     /// 解析结果 → 执行（解析失败只记日志；要给用户看到错误的是 `perform` 之前的事，由入口自己判断）
     @discardableResult
     func perform(_ result: Result<QuickEntryCommand, QuickEntryError>, source: QuickEntryCommand.Source) -> Outcome {
@@ -85,7 +92,7 @@ final class QuickEntryService {
         }
     }
 
-    /// 执行一条命令：各入口的公共路段
+    /// 执行一条命令：三个入口的公共路段
     @discardableResult
     func perform(_ command: QuickEntryCommand, source: QuickEntryCommand.Source) -> Outcome {
         switch command {
@@ -115,7 +122,8 @@ final class QuickEntryService {
     }
 
     private func performSave(_ save: QuickEntryCommand.Save, source: QuickEntryCommand.Source) -> Outcome {
-        guard environment.writesEnabled() else {
+        // 服务菜单是用户亲手选的菜单项，不受「允许其它 App 写入」开关管
+        guard source == .services || environment.writesEnabled() else {
             environment.log("warning", "\(source.logName) 写入被拒：设置里的「允许其它 App 通过 URL scheme 写入」关着")
             environment.hint(L("quickentry.refused.hint", fallback: "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启"))
             // 被用户拒绝 → 回 x-cancel，调用方（快捷指令）能回到原处

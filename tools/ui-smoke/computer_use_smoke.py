@@ -1375,7 +1375,7 @@ def _cursor_position():
         return None
 
 # ---------------------------------------------------------------------------
-# shortcuts-actions（套件 1.9.0）：原生「快捷指令」动作，系统认不认。
+# shortcuts-actions（套件 1.9.0 / 1.10.0 加了服务菜单这一半）：原生「快捷指令」动作 + 系统「服务」菜单的声明，系统认不认。
 #
 # 不操作界面，用系统自己的信号（2026-12-05 在 xyz-mac macOS 13.7.8 上实测定下来的）：
 # linkd 只在 LaunchServices 报「装了 / 换了包」时才去读包里的 App Intents 元数据，读到就记
@@ -1393,6 +1393,15 @@ SHORTCUTS_ACTIONS_TIMEOUT_SECONDS = 60.0
 SHORTCUTS_ACTIONS_LINKD_MARKERS = ("Found static metadata file", "Registering")   # 两条都要有
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 SHORTCUTS_ACTIONS_PROBE_ID = "com.quitenote.app.dev.appintents-probe"     # 只给这个用例用，固定值：不在 linkd 里越积越多
+
+# 服务菜单这一半（2026-12-05 从原型 5c17772 移植）：`pbs -read_bundle <包>`——系统服务管理器自己读这个包的 NSServices。
+# 只证明「系统认这份声明」，**不证明**任何 App 的「服务」子菜单里真的出现、点了真的存进去（真路径在原型里就没验证通过，
+# 见那次提交说明）。不依赖包放在哪、LaunchServices 认不认，所以读被测包本身，不用探针拷贝。
+# `pbs -dump` 是按 bundle id 去重的缓存，机器上还有同 id 的旧 Dev 包时列出来的可能是别的副本，所以只记不断言。
+# 只用 `pbs -flush` 不够：刚解出来的新包 flush 完 67 秒都不在 dump 里，`-update` 之后才有。
+SERVICES_MENU_TITLE = "存入 Quite Note"                       # Info.plist NSServices → NSMenuItem default（zh-Hans）
+SERVICES_MENU_MESSAGE = "saveSelectionToQuiteNote"           # NSServices → NSMessage（AppDelegate 里的接收方法）
+PBS = "/System/Library/CoreServices/pbs"
 
 
 def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
@@ -1413,6 +1422,26 @@ def shortcuts_actions_linkd_lines(since_wall: str) -> tuple[list[str], str]:
 def shortcuts_actions_linkd_missing(lines: list[str]) -> list[str]:
     """linkd 日志里缺哪些登记标记（空 = 齐了）。纯函数，test_evidence 拿真日志和已知坏样本盯它。"""
     return [marker for marker in SHORTCUTS_ACTIONS_LINKD_MARKERS if not any(marker in line for line in lines)]
+
+
+def shortcuts_actions_pbs_output(app_path: Path) -> tuple[str, str, str]:
+    """(read_bundle 的输出, dump 的输出, 跑过的命令)。-update 让 pbs 重扫已装应用，-dump 才有新解出来的包。"""
+    read = subprocess.run([PBS, "-read_bundle", str(app_path)], capture_output=True, text=True, timeout=120)
+    subprocess.run([PBS, "-update"], capture_output=True, text=True, timeout=120)
+    time.sleep(3)
+    subprocess.run([PBS, "-flush"], capture_output=True, text=True, timeout=60)
+    time.sleep(2)
+    dump = subprocess.run([PBS, "-dump"], capture_output=True, text=True, timeout=120)
+    commands = (f"$ {PBS} -read_bundle {app_path} → exit {read.returncode}; "
+                f"$ {PBS} -update; -flush; $ {PBS} -dump → exit {dump.returncode}")
+    return read.stdout + read.stderr, dump.stdout + dump.stderr, commands
+
+
+def shortcuts_actions_pbs_lists_service(read_output: str) -> bool:
+    """`pbs -read_bundle` 的输出里有没有这条服务。pbs 可能把中文印成反斜杠 U 转义，也可能原样印（都实测到过）。
+    纯函数，test_evidence 拿真输出和已知坏样本盯它。"""
+    text = read_output.replace("\\U5b58\\U5165", "存入")
+    return SERVICES_MENU_MESSAGE in text and SERVICES_MENU_TITLE in text
 
 
 def shortcuts_actions_probe_dir() -> Path:
@@ -1503,11 +1532,25 @@ def smoke_shortcuts_actions(run: Run, driver: AXDriver) -> str:
             f"never logged {missing} within {SHORTCUTS_ACTIONS_TIMEOUT_SECONDS:.0f} s (exit {registered.returncode}) — the system "
             f"did not ingest the App Intents metadata in this bundle; setup={setup}; linkd lines={len(lines)}; "
             f"raw: {linkd_detail[-2500:]}")
+    # 服务菜单：系统服务管理器读**被测包本身**的 NSServices，要列出「存入 Quite Note」。
+    # 在快捷指令那半之后（那半失败就先报那半的；顺序别挪到前面——上面的 finally 要先清掉探针拷贝）
+    read_output, dump_output, pbs_commands = shortcuts_actions_pbs_output(app_path)
+    (run.run_dir / "shortcuts-actions-pbs.txt").write_text(
+        f"{pbs_commands}\n--- read_bundle\n{read_output}\n--- dump\n{dump_output}", encoding="utf-8")
+    if not shortcuts_actions_pbs_lists_service(read_output):
+        raise RuntimeError(
+            f"Services menu: `pbs -read_bundle` does not list {SERVICES_MENU_TITLE!r} ({SERVICES_MENU_MESSAGE}) for "
+            f"{app_path}; {pbs_commands}; raw: {read_output[-2000:]}")
+    dump_count = dump_output.count(SERVICES_MENU_MESSAGE)
+
     found = [line for line in lines if "Found static metadata file" in line]
     registering = [line for line in lines if "Registering" in line and "metadata store" in line]
     return (f"lsregister -f (probe copy, {SHORTCUTS_ACTIONS_PROBE_ID}) → linkd: {len(found)} × 'Found static metadata file', "
             f"{len(registering)} × 'Registering … in the metadata store' ({len(lines)} linkd line(s) since {since_wall}); "
-            f"raw in shortcuts-actions-linkd.txt")
+            f"raw in shortcuts-actions-linkd.txt; "
+            f"pbs -read_bundle lists {SERVICES_MENU_TITLE!r} ({SERVICES_MENU_MESSAGE}); "
+            f"pbs -dump after -update has {dump_count} entry for it (recorded, not asserted: the dump is de-duplicated by "
+            f"bundle id and an older Dev copy may be listed instead)")
 
 
 

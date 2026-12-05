@@ -12,6 +12,7 @@
   两版都必须：
     - CFBundleURLTypes 里有一个条目的 CFBundleURLSchemes 含 `quitenote`（快捷入口，两版共有）
     - LSUIElement 为真（菜单栏应用）
+    - NSServices 里有「存入 Quite Note」（NSMessage / NSPortName / NSMenuItem default / 只收纯文本的 NSSendTypes）
     - Contents/Resources/Metadata.appintents/extract.actionsdata 在、是合法 JSON，且 actions 与 autoShortcuts
       都非空——SwiftPM 不会自动产出它，build-app.sh 靠 tools/build_app_intents_metadata.sh 生成；
       「空壳元数据」是已知坏样本：文件在但动作列表是空的，快捷指令里照样查不到
@@ -36,6 +37,8 @@ import xml.parsers.expat
 from pathlib import Path
 
 URL_SCHEME = "quitenote"
+SERVICE_TITLE = "存入 Quite Note"           # Info.plist NSServices → NSMenuItem default（zh-Hans）
+SERVICE_SEND_TYPES = {"NSStringPboardType", "public.utf8-plain-text"}   # 只收纯文本
 APP_INTENTS_DIR = "Contents/Resources/Metadata.appintents"
 APP_INTENTS_ACTIONS = APP_INTENTS_DIR + "/extract.actionsdata"
 # 必须在元数据里的动作（Sources/QuiteNote/QuickEntry/Intents/QuickEntryIntents.swift）
@@ -141,6 +144,30 @@ def has_url_scheme(info, scheme=URL_SCHEME):
     return False
 
 
+def service_errors(info):
+    """系统「服务」菜单的登记：Info.plist NSServices。"""
+    errors = []
+    services = info.get("NSServices")
+    if not isinstance(services, list) or not services:
+        return ["NSServices 不存在或是空的——系统「服务」菜单里不会有「存入 Quite Note」"]
+    match = None
+    for entry in services:
+        menu = entry.get("NSMenuItem") if isinstance(entry, dict) else None
+        if isinstance(menu, dict) and SERVICE_TITLE in (menu.get("default"),):
+            match = entry
+            break
+    if match is None:
+        return [f"NSServices 里没有菜单名为「{SERVICE_TITLE}」的服务（只有 {[e.get('NSMenuItem') for e in services if isinstance(e, dict)]}）"]
+    for key in ("NSMessage", "NSPortName"):
+        if not isinstance(match.get(key), str) or not match[key]:
+            errors.append(f"NSServices「{SERVICE_TITLE}」缺 {key}（系统找不到接收方法 / 端口）")
+    send_types = set(match.get("NSSendTypes") or [])
+    if not send_types or not send_types <= SERVICE_SEND_TYPES:
+        errors.append(f"NSServices「{SERVICE_TITLE}」的 NSSendTypes 是 {sorted(send_types)}：只收纯文本 {sorted(SERVICE_SEND_TYPES)}"
+                      "（文件路径类型在商店版沙盒里拿不到，两版一致）")
+    return errors
+
+
 def app_intents_errors(app: Path):
     """「快捷指令」动作的元数据：目录在、文件在、能解析、动作和默认短语都非空。"""
     path = app / APP_INTENTS_ACTIONS
@@ -178,6 +205,7 @@ def app_intents_errors(app: Path):
 def common_errors(info, allowed_bundle_id=None):
     """两版都必须满足的断言。返回错误列表（空 = 通过）。"""
     errors = []
+    errors += service_errors(info)
     if not has_url_scheme(info):
         errors.append(f"CFBundleURLTypes 里没有 scheme `{URL_SCHEME}`——两版共有的快捷入口被构建吃掉了")
     if not _is_true(info.get("LSUIElement")):
