@@ -445,7 +445,17 @@ final class FloatingPanelController {
     func restoreAfterScreenshot() {
         guard screenshotVisibility.sessionDidEnd(userHidden: userHidden) else { return }
         panel.orderFrontRegardless()
-        DiagnosticCenter.info("Panel", "截图会话结束，悬浮窗已放回：mode=\(focusProvider.mode) frame=\(panel.frame)")
+        DiagnosticCenter.info("Panel", "截图会话结束，悬浮窗已放回：mode=\(focusProvider.mode) frame=\(panel.frame) active=\(NSApp.isActive) key=\(Self.keyWindowName())")
+        // 放回 1 秒后的前台状态：用户报"截图完打字没反应"时，看这一行就知道前台是不是还留在本 App
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] _ in
+            guard self?.isSuspendedForScreenshot == false else { return }
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+            DiagnosticCenter.info("Panel", "截图会话结束 1 秒后：active=\(NSApp.isActive) key=\(Self.keyWindowName()) front=\(front)")
+        }
+    }
+
+    private static func keyWindowName() -> String {
+        NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil"
     }
 
     private func hideInternal(withAnimation: Bool) {
