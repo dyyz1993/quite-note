@@ -93,6 +93,14 @@ final class FloatingPanelController {
     private var windowLocked: Bool = false // 窗口锁定状态（展开模式下决定 isMovable）
     private var isProgrammaticallyMovingBall: Bool = false // 区分我们的 setFrame 与系统侧移动，用于外部移动日志
     private var isAnimatingWindowFrame: Bool = false // 窗口 frame 动画进行中（展开形变），期间 windowDidMove/Resize 不逐帧写 UserDefaults
+    /// 截图会话期间主面板整体让位：窗口收起、不抢焦点、不做悬停回退，会话结束原样放回
+    private var screenshotVisibility = ScreenshotPanelVisibility()
+    private var isSuspendedForScreenshot: Bool { screenshotVisibility.suspendedForScreenshot }
+    /// 最近一个在前台的别的应用：截图会话结束后把前台还给它。从状态栏菜单发起截图时，
+    /// 收起那一刻前台常常还是本 App（菜单刚收起、系统还没把前台还回去），只看当时的
+    /// frontmost 会以为没有"上一个应用"，所以平时就跟着系统的应用激活通知记
+    private var lastForeignActiveApp: NSRunningApplication?
+    private var foreignActivationObserver: NSObjectProtocol?
 
     var isVisible: Bool { panel.isVisible }
     
@@ -117,6 +125,10 @@ final class FloatingPanelController {
         hoverFocusTimer = nil
         revertTimer?.invalidate()
         revertTimer = nil
+        if let observer = foreignActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            foreignActivationObserver = nil
+        }
 
         // 移除通知观察者
         NotificationCenter.default.removeObserver(self)
@@ -249,6 +261,28 @@ final class FloatingPanelController {
 
         // 屏幕参数变化（接线/分辨率/Dock 大小变动）时刷新缓存
         NotificationCenter.default.addObserver(self, selector: #selector(onScreenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+
+        // 记住最近一个在前台的别的应用（截图结束后把前台还给它）。启动时先按当前前台种一个值：
+        // 用户当时正在用的应用早于本 App 启动，收不到它的激活通知
+        noteForeignFrontmostApp()
+        foreignActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.rememberForeignApp(app)
+        }
+    }
+
+    /// 前台是别的应用时记下来（是本 App 时不动——保留上一个）
+    private func noteForeignFrontmostApp() {
+        if let front = NSWorkspace.shared.frontmostApplication {
+            rememberForeignApp(front)
+        }
+    }
+
+    private func rememberForeignApp(_ app: NSRunningApplication) {
+        guard app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+        lastForeignActiveApp = app
     }
 
     @objc private func onRestoreFromBall() {
@@ -317,40 +351,6 @@ final class FloatingPanelController {
         panel.level = .mainMenu + 2  // 高于便签窗口的 .mainMenu + 1
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
-    }
-
-    /// 显示悬浮窗，带缩放+淡入动效
-    func show() {
-        print("[DEBUG] show() called")
-        userHidden = false
-
-        // 1. 确保位置正确
-        forceCenterWindow()
-
-        // 2. 重置透明度，防止动画状态残留
-        panel.alphaValue = 1
-        focusProvider.morph = .identity // 防御：中断的形变不得把面板卡在缩小/透明态
-        // 确保层级高于便签窗口
-        panel.level = .mainMenu + 2  // 高于便签窗口的 .mainMenu + 1
-
-        // 3. 激活应用和窗口
-        // 对于 Accessory app，顺序很重要：先激活 App，再 OrderFront
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.orderFrontRegardless()
-
-        // 4. 执行动画
-        if animationsEnabled {
-            panel.alphaValue = 0
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = ThemeDuration._300.rawValue
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().alphaValue = 1
-            }
-        }
-
-        focusProvider.isKeyWindow = panel.isKeyWindow
-        print("[DEBUG] show() 完成，isVisible: \(panel.isVisible), isKey: \(panel.isKeyWindow)")
     }
 
     /// 启动期强制确保悬浮窗可见并可在当前空间显示
@@ -460,11 +460,72 @@ final class FloatingPanelController {
         hideInternal(withAnimation: animationsEnabled)
     }
 
-    /// 立即隐藏悬浮窗，无动画（用于截图等场景）
-    func hideImmediately() {
-        print("[FloatingPanel] hideImmediately() called - stack trace:")
-        Thread.callStackSymbols.forEach { print("  \($0)") }
+    /// 截图会话开始：把窗口收起来，免得被截进画面。
+    ///
+    /// 这是系统代为收起，不是用户主动隐藏——不碰 userHidden；会话结束后由
+    /// restoreAfterScreenshot() 原样放回。此前这条"放回"的线在 2026-01-03 的截图重构
+    /// （9b891d1）里断了：每次截图完浮球都不回来，只能靠 ⌥⌘R 再叫出来。
+    func hideForScreenshot() {
+        noteForeignFrontmostApp()
+        guard screenshotVisibility.sessionWillStart(panelVisible: panel.isVisible, panelKey: panel.isKeyWindow) else { return }
+        print("[FloatingPanel] hideForScreenshot() - mode: \(focusProvider.mode), frame: \(panel.frame), key: \(panel.isKeyWindow)")
         hideInternal(withAnimation: false)
+    }
+
+    /// 截图会话结束：原样放回——位置、模式都不变，不居中、不抢焦点（截图完用户通常
+    /// 接着在原来的应用里干活）。截图前就不可见、或会话期间用户自己把窗口收起来了，都不放回。
+    func restoreAfterScreenshot() {
+        guard screenshotVisibility.sessionDidEnd(userHidden: userHidden) else { return }
+        panel.orderFrontRegardless()
+        DiagnosticCenter.info("Panel", "截图会话结束，悬浮窗已放回：mode=\(focusProvider.mode) frame=\(panel.frame) active=\(NSApp.isActive) key=\(Self.keyWindowName())")
+        handFocusBackAfterScreenshot()
+        // 放回 1 秒后的前台状态：用户报"截图完打字没反应"时，看这一行就知道前台是不是还留在本 App
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard self?.isSuspendedForScreenshot == false else { return }
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+            DiagnosticCenter.info("Panel", "截图会话结束 1 秒后：active=\(NSApp.isActive) key=\(Self.keyWindowName()) front=\(front)")
+        }
+    }
+
+    /// 截图会话期间本 App 一直是前台（截图面板要收键盘）。会话结束、浮球放回之后，前台要是
+    /// 还留在本 App，键盘输入会落进一个没有 key 窗口的应用——"截图完打字没反应"。
+    /// 所以要么把前台还给截图前的应用，要么（截图前用户正在主面板里输入）让主面板重新成为 key。
+    ///
+    /// 延后一拍再处理：交给后续面板的出口（OCR / 反馈）在 close() 返回后才取 key，
+    /// 那时本 App 已有 key 窗口，焦点归它们；录屏的边框和控制条不取 key，照常还回去。
+    /// 决策在 ScreenshotPanelVisibility.focusHandoff（纯函数，可单测）。
+    private func handFocusBackAfterScreenshot() {
+        let previousApp = lastForeignActiveApp
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isSuspendedForScreenshot else { return }
+            let handoff = self.screenshotVisibility.focusHandoff(
+                ourWindowIsKey: NSApp.keyWindow != nil,
+                appIsActive: NSApp.isActive,
+                hasPreviousApp: previousApp?.isTerminated == false,
+                panelIsBall: self.focusProvider.mode == .floatingBall)
+            switch handoff {
+            case .none:
+                return
+            case .makePanelKey:
+                self.panel.makeKey()
+            case .activatePreviousApp:
+                // macOS 14 起是"协作激活"：先声明让出，对方 activate() 才稳；
+                // 旧系统的 activate(options:) 在新系统上已被忽略
+                if let app = previousApp, #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: app)
+                    app.activate()
+                } else {
+                    previousApp?.activate(options: .activateIgnoringOtherApps)
+                }
+            case .deactivate:
+                NSApp.deactivate()
+            }
+            DiagnosticCenter.info("Panel", "截图会话结束，前台处理 \(handoff) → \(previousApp?.bundleIdentifier ?? "nil")")
+        }
+    }
+
+    private static func keyWindowName() -> String {
+        NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil"
     }
 
     private func hideInternal(withAnimation: Bool) {
@@ -557,6 +618,9 @@ final class FloatingPanelController {
     func requestRegularFocus(reason: String) {
         // 如果用户主动隐藏了窗口，则不进行任何前置操作
         if userHidden { return }
+        // 截图会话期间主面板是收起的：这时抢焦点 / makeKeyAndOrderFront 会把它重新铺到
+        // 截图遮罩下面，还会夺走截图面板的 key
+        if isSuspendedForScreenshot { return }
 
         // Alfred 式快捷面板（启动器/剪贴板历史）打开期间不抢 key window——
         // 悬停计时器晚于面板打开触发时会把 key 夺走，导致面板内 ESC/键盘失灵
@@ -606,6 +670,9 @@ final class FloatingPanelController {
     func scheduleRevertToAccessory() {
         // 如果用户主动隐藏了窗口，则直接返回，不进行回退策略（避免前置）
         if userHidden { return }
+        // 截图会话期间不做回退：回退里的 orderFrontRegardless 会把收起的主面板重新铺出来，
+        // 还原焦点会从截图会话手里把前台抢走
+        if isSuspendedForScreenshot { return }
 
         hoverActive = false
         // 取消可能的聚焦定时器

@@ -42,6 +42,10 @@ class V2ScreenshotController {
     /// "遮罩上屏"监听：面板第一次被窗口服务器合成到屏幕（occlusionState 变 visible）时落日志
     private static var visibilityObservers: [NSObjectProtocol] = []
 
+    /// 截图会话结束（ESC / 复制 / 保存 / OCR / 录屏 / 反馈，任何出口）时回调一次。
+    /// 截图开始前主面板会被收起来免得被截进画面，靠它原样放回去。
+    static var onSessionEnded: (() -> Void)?
+
     /// 距会话开始多少毫秒；没有进行中的会话返回 -1
     static func msSinceSessionStart(now: DispatchTime = DispatchTime.now()) -> Int {
         guard let startedAt = sessionStartedAt else { return -1 }
@@ -69,10 +73,9 @@ class V2ScreenshotController {
         let sessionStart = DispatchTime.now()
         let screens = NSScreen.screens
         guard !screens.isEmpty else {
-            // 没有屏幕就立不了面板；不解除互斥锁的话之后的截图请求会被永远忽略
-            cleanup()
-            isShowing = false
-            currentSessionID = nil
+            // 没有屏幕就立不了面板；不解除互斥锁的话之后的截图请求会被永远忽略。
+            // 调用方已经为这次截图收起了主面板，会话没立起来也要把它放回去
+            finishSession()
             return
         }
         v2Logger.info("Controller - Starting new screenshot session: \(sessionID)")
@@ -365,12 +368,20 @@ class V2ScreenshotController {
 
     static func close() {
         DiagnosticCenter.info("Screenshot", "截图会话结束（元素 \(V2PrimaryScreenStateManager.shared.elements.count) 个）")
+        finishSession()
+    }
+
+    /// 会话收尾：清面板、解互斥锁、通知"把截图前收起来的主面板 / 浮球放回"。
+    /// close() 和"没有屏幕、会话没立起来"共用它——会话的所有出口都必须经过这里，
+    /// 漏掉 onSessionEnded 就是"截图完浮球消失"（9b891d1 断过 11 个月）。不写日志，可单测
+    static func finishSession() {
         // 先执行清理
         cleanup()
         // 最后重置状态锁
         isShowing = false
         // ✨ 清除会话ID
         currentSessionID = nil
+        onSessionEnded?()
     }
 
     private static func setupKeyboardMonitor() {

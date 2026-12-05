@@ -128,10 +128,21 @@ final class ScreenshotService {
 
         // ⚠️ 传递隐藏/显示主窗口的回调
         onWillStartScreenshot?()
+        wireSessionEndHook()
 
         // 直接调用 V2ScreenshotController
         // 截图完成后会通过 NotificationCenter 发送 "SaveScreenshot" 通知
         V2ScreenshotController.show()
+    }
+
+    /// 把"截图会话结束"接到 onDidFinishScreenshot 上。
+    /// 单独成一个方法是为了能单测接线：2026-01-03 重构（9b891d1）后这条线断了 11 个月，
+    /// 没人发现——每次截图完浮球都不回来。
+    @MainActor
+    func wireSessionEndHook() {
+        V2ScreenshotController.onSessionEnded = { [weak self] in
+            self?.onDidFinishScreenshot?()
+        }
     }
 
     // MARK: - 录屏收尾提示（M1：文件 + 剪贴板路径 + 轻提示；预览/闪记入档在后续里程碑）
