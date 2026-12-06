@@ -93,6 +93,9 @@ final class PreferencesManager: ObservableObject {
     var screenshotShortcut: String { d.string(forKey: "screenshotShortcut") ?? "s" }
     var screenshotShortcutFlags: Int { d.object(forKey: "screenshotShortcutFlags") == nil ? Int(NSEvent.ModifierFlags([.command, .shift]).rawValue) : d.integer(forKey: "screenshotShortcutFlags") }
     var screenshotSaveToClipboard: Bool { d.object(forKey: "screenshotSaveToClipboard") == nil ? true : d.bool(forKey: "screenshotSaveToClipboard") }
+    /// 截图会话开始时收起悬浮窗（主面板 / 浮球）。默认收起（免得被截进画面）；
+    /// 用户有时候就是要截 App 自己（写文档 / 展示 / 报障配图），可以在设置里关掉
+    var screenshotHideOverlayWindows: Bool { d.object(forKey: "screenshotHideOverlayWindows") == nil ? true : d.bool(forKey: "screenshotHideOverlayWindows") }
 
     var openAIBaseURL: String { d.string(forKey: "openAIBaseURL") ?? "https://api.openai.com/v1" }
     var openAIModel: String { d.string(forKey: "openAIModel") ?? "gpt-4o-mini" }
@@ -207,6 +210,7 @@ final class PreferencesManager: ObservableObject {
         d.set(v, forKey: "screenshotShortcutFlags") 
     }
     func setScreenshotSaveToClipboard(_ v: Bool) { d.set(v, forKey: "screenshotSaveToClipboard") }
+    func setScreenshotHideOverlayWindows(_ v: Bool) { d.set(v, forKey: "screenshotHideOverlayWindows") }
 
     // 截图、录屏和快剪成片共用的导出目录。空字符串表示首次导出时必须让用户选择目录。
     var screenshotSaveDirectory: String { d.string(forKey: "screenshotSaveDirectory") ?? "" }
@@ -503,6 +507,7 @@ final class PreferencesManager: ObservableObject {
         "dedupEnabled", "maxScreenshots", "debounceSeconds", "windowLock",
         "animationsEnabled", "rememberWindowPosition", "attachmentsPath",
         "soundEnabled", "soundCopyEnabled",
+        "screenshotHideOverlayWindows",
         "attachmentsDirectoryBookmark", "screenshotSaveDirectoryBookmark",
         "screenshotSaveDirectory", "openAIBaseURL", "openAIModel", "aiConnectionKind",
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",
