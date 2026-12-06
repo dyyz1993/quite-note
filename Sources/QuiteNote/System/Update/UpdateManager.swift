@@ -22,9 +22,9 @@ final class UpdateManager: NSObject, ObservableObject {
         let updater = SPUUpdater(hostBundle: Bundle.main, applicationBundle: Bundle.main, userDriver: driver, delegate: self)
         do {
             try updater.start()
-            NSLog("[Sparkle] updater started, feed=%@, autoCheck=%d", updater.feedURL?.absoluteString ?? "nil", updater.automaticallyChecksForUpdates ? 1 : 0)
+            DiagnosticCenter.info("Update", "Sparkle 启动：feed=\(updater.feedURL?.absoluteString ?? "nil")，自动检查=\(updater.automaticallyChecksForUpdates ? 1 : 0)，周期=\(updater.updateCheckInterval)s")
         } catch {
-            NSLog("[Sparkle] updater start FAILED: %@", String(describing: error))
+            DiagnosticCenter.error("Update", "Sparkle 启动失败: \(error.localizedDescription)")
         }
         return updater
     }()
@@ -44,10 +44,19 @@ final class UpdateManager: NSObject, ObservableObject {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
     }
 
+    /// 后台周期检查失败后的自动重试。手动检查失败不进重试循环（用户在场，可以直接再点）。
+    /// 节奏：失败后 10 分钟重试，最多连试 5 次（覆盖约 50 分钟的短故障，比如代理重启 /
+    /// CDN 抖动）；成功或确认无新版即清零。App 退出 Timer 自然消失。
+    private var retryTimer: Timer?
+    private var retryCount = 0
+    private var manualCheckInProgress = false
+    private let retryDelaySeconds: TimeInterval = 600
+    private let maxRetries = 5
+
     /// 启动静默检查（App 启动完成后调用一次；Sparkle 自身按 SUAutomaticallyUpdate/周期调度）
     func startBackgroundChecks() {
         #if !APP_STORE
-        NSLog("[Sparkle] startBackgroundChecks called")
+        DiagnosticCenter.info("Update", "后台检查已启动（周期 \(updater.updateCheckInterval)s）")
         _ = updater
         #endif
     }
@@ -62,9 +71,37 @@ final class UpdateManager: NSObject, ObservableObject {
         alert.addButton(withTitle: "确定")
         alert.runModal()
         #else
+        manualCheckInProgress = true
+        cancelRetry()
+        DiagnosticCenter.info("Update", "手动检查更新（当前版本 \(currentVersion)）")
         checkInProgress = true
         updater.checkForUpdates()
         #endif
+    }
+
+    /// 12-03 / 12-04 连续漏更的修复：周期检查撞上失败窗口时，不再静默等下一个周期。
+    private func cancelRetry() {
+        retryTimer?.invalidate()
+        retryTimer = nil
+        retryCount = 0
+    }
+
+    private func scheduleRetryIfNeeded(after reason: String) {
+        guard !manualCheckInProgress else { return }   // 手动检查失败：用户在场，直接再点
+        guard retryCount < maxRetries else {
+            DiagnosticCenter.warning("Update", "自动重试已连续失败 \(maxRetries) 次，放弃本轮；等下一个检查周期")
+            return
+        }
+        retryCount += 1
+        DiagnosticCenter.warning("Update", "检查失败（\(reason)），\(Int(retryDelaySeconds / 60)) 分钟后自动重试（第 \(retryCount)/\(maxRetries) 次）")
+        retryTimer?.invalidate()
+        retryTimer = Timer.scheduledTimer(withTimeInterval: retryDelaySeconds, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                DiagnosticCenter.info("Update", "自动重试第 \(self.retryCount) 次")
+                self.updater.checkForUpdates()
+            }
+        }
     }
 
     fileprivate func updaterDidFindUpdate(_ version: String?) {
@@ -80,21 +117,30 @@ final class UpdateManager: NSObject, ObservableObject {
 
 extension UpdateManager: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        NSLog("[Sparkle] 发现新版本 %@", item.displayVersionString)
+        DiagnosticCenter.info("Update", "发现新版本 \(item.displayVersionString)")
+        cancelRetry()
+        manualCheckInProgress = false
         updaterDidFindUpdate(item.displayVersionString.isEmpty ? item.versionString : item.displayVersionString)
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
-        NSLog("[Sparkle] 无新版本")
+        DiagnosticCenter.info("Update", "已是最新（\(currentVersion)）")
+        cancelRetry()
+        manualCheckInProgress = false
         updaterDidFindUpdate(nil)
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-        NSLog("[Sparkle] 检查中止: %@", error.localizedDescription)
+        DiagnosticCenter.warning("Update", "检查中止: \(error.localizedDescription)")
+        // 手动标记在这里清：手动失败不触发重试（用户在场），但不能一直挂着——
+        // 否则之后的周期检查失败会被误判成手动而静默不重试
+        manualCheckInProgress = false
+        scheduleRetryIfNeeded(after: error.localizedDescription)
         updaterDidFinishCheck()
     }
 
     func updater(_ updater: SPUUpdater, failedToAppcastWithError error: Error) {
-        NSLog("[Sparkle] appcast 拉取失败: %@", error.localizedDescription)
+        DiagnosticCenter.warning("Update", "appcast 拉取失败: \(error.localizedDescription)")
+        scheduleRetryIfNeeded(after: "appcast: \(error.localizedDescription)")
     }
 }

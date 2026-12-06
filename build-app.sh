@@ -463,6 +463,8 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>lSd4xWWLtuykwCbPH/kYqFZqog7LgcJbJTyPJUyggb0=</string>
     <key>SUFeedURL</key>
     <string>https://dyyz1993.github.io/quite-note/appcast.xml</string>
+    <key>SUScheduledCheckInterval</key>
+    <integer>7200</integer>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSApplicationCategoryType</key>
