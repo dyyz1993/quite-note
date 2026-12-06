@@ -169,7 +169,9 @@ jobs:
           cd "$GH_PAGES_DIR"
 
           # 4. 合并 appcast（tools/make_appcast.py：替换同版本 item 或建骨架）
-          python3 "$GITHUB_WORKSPACE/tools/make_appcast.py" "$VERSION" "$DMG_URL" "$DMG_SIZE" "$SIG" "$PUB_DATE"
+          #    第 6 参 = CHANGELOG 对应段落（上面 gh-release 已提取成 release-notes.txt）：
+          #    嵌进 item 的 <description>，更新弹窗直接显示纯文本，不用开 GitHub 页
+          python3 "$GITHUB_WORKSPACE/tools/make_appcast.py" "$VERSION" "$DMG_URL" "$DMG_SIZE" "$SIG" "$PUB_DATE" "$GITHUB_WORKSPACE/release-notes.txt"
 
           # 5. 提交推送（gh-pages 用 [skip ci] 防循环触发）
           git config user.name "github-actions[bot]"
