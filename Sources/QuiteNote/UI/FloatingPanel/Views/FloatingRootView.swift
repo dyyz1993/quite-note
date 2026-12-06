@@ -79,7 +79,7 @@ struct FloatingRootView: View {
     var onClose: (() -> Void)? = nil
     var onMinimize: (() -> Void)? = nil
     @State private var showSettings = false
-    @State private var settingsTab: String = "ai"
+    @State private var settingsTab: String = "history"
     @ObservedObject private var updateVM = UpdateManager.shared
     @State private var expandedId: UUID? = nil
     @State private var searchTerm: String = ""
@@ -155,7 +155,7 @@ struct FloatingRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.showSettings.name)) { notification in
             // 响应显示设置界面的通知（可携带 userInfo["tab"] 直达指定标签页）
             showSettings = true
-            settingsTab = (notification.userInfo?["tab"] as? String) ?? "ai"
+            settingsTab = (notification.userInfo?["tab"] as? String) ?? "history"
         }
         .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.expandRecord.name)) { notification in
             // 响应展开特定记录的通知
@@ -306,7 +306,7 @@ struct FloatingRootView: View {
                 }
 
                 HoverButton(icon: .settings, size: 16, isActive: showSettings) {
-                    settingsTab = "ai"
+                    settingsTab = "history"
                     withAnimation(.easeInOut(duration: ThemeDuration._300.rawValue)) { showSettings.toggle() }
                 }
                 .padding(.trailing, ThemeSpacing.px4.rawValue)

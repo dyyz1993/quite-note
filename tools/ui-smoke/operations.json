@@ -199,7 +199,7 @@
    {
     "action": "assert",
     "selector": "settings.initial_tab_marker",
-    "condition": "AI tab content marker (AI 自动提炼…) present before switching"
+    "condition": "history tab content marker (自动去重) present before switching — 记录 is the default tab since AI moved behind 快捷入口"
    },
    {
     "action": "ax_press",

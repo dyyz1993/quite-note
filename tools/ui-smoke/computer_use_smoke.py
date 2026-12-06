@@ -425,7 +425,7 @@ SETTINGS_OPEN_MARKER = "偏好设置"            # settings overlay header (AXVa
 SETTINGS_TAB_DESCS = ("AI", "记录", "剪贴板")  # TabButtonLucide buttons expose AXDescription
 SETTINGS_CLOSE_DESC = "chevron left"          # header back button (Lucide icon description)
 SETTINGS_GEAR_DESC = "settings"               # panel header gear toggling showSettings
-AI_TAB_MARKER_PREFIX = "AI 自动提炼"           # initial tab content (AI settings intro card)
+HISTORY_TAB_MARKER = "自动去重"              # 记录 Tab 内容（默认打开的 Tab；AI 已挪到「快捷入口」之后）
 CLIPBOARD_TAB_MARKER = "启用剪贴板历史"        # clipboard tab content, absent on every other tab
 SETTINGS_SETTLE_SECONDS = 0.5                 # overlay slide-in/out is a 300ms transition
 
@@ -978,10 +978,20 @@ def smoke_settings(run: Run, driver: AXDriver) -> str:
             f"panel={panel}, tabs="
             f"{[find_entry(entries, role='AXButton', desc=d) is not None for d in SETTINGS_TAB_DESCS]}, "
             f"tree={summarize_entries(entries)}")
-    if find_entry(entries, role="AXStaticText", value_prefix=AI_TAB_MARKER_PREFIX) is None:
+    # 内容区比 Tab 栏晚一拍渲染（2026-12-06 PR #70 实锤：一次性检查时只有头部 + Tab 按钮），
+    # 标记要轮询等
+    deadline = time.monotonic() + 5
+    history_marker = None
+    while time.monotonic() < deadline:
+        history_marker = find_entry(collect_window_entries(driver), role="AXStaticText",
+                                    value_equals=HISTORY_TAB_MARKER)
+        if history_marker is not None:
+            break
+        time.sleep(0.2)
+    if history_marker is None:
         raise RuntimeError(
-            f"settings opened but initial AI tab content missing ({AI_TAB_MARKER_PREFIX}…); "
-            f"tree={summarize_entries(entries)}")
+            f"settings opened but initial history tab content missing ({HISTORY_TAB_MARKER}…); "
+            f"tree={summarize_entries(collect_window_entries(driver))}")
 
     # 2. Switch to the clipboard tab and assert the content really changed.
     tab = require_entry(entries, "clipboard settings tab button", role="AXButton", desc="剪贴板")
@@ -991,15 +1001,15 @@ def smoke_settings(run: Run, driver: AXDriver) -> str:
     while time.monotonic() < deadline:
         switched_entries = collect_window_entries(driver)
         marker = find_entry(switched_entries, role="AXStaticText", value_equals=CLIPBOARD_TAB_MARKER)
-        ai_gone = find_entry(switched_entries, role="AXStaticText", value_prefix=AI_TAB_MARKER_PREFIX) is None
-        if marker is not None and ai_gone:
+        history_gone = find_entry(switched_entries, role="AXStaticText", value_equals=HISTORY_TAB_MARKER) is None
+        if marker is not None and history_gone:
             switched = True
             break
         time.sleep(0.2)
     if not switched:
         raise RuntimeError(
             f"switching to clipboard tab did not change settings content "
-            f"(marker={CLIPBOARD_TAB_MARKER} absent or AI content still present)")
+            f"(marker={CLIPBOARD_TAB_MARKER} absent or history content still present)")
     # Evidence frame with the overlay open at rest: Run.record only shoots after
     # this function returns (mid slide-out), so without this the baseline never
     # shows the settings panel settled on the switched tab.

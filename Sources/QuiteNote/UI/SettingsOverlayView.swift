@@ -20,7 +20,7 @@ struct SettingsOverlayView: View {
         store: RecordStore,
         bluetooth: BluetoothManager,
         showSettings: Binding<Bool>,
-        initialTab: String = "ai",
+        initialTab: String = "history",
         allowsDismissal: Bool = true
     ) {
         self.store = store
@@ -79,7 +79,6 @@ struct SettingsOverlayView: View {
     private var tabsView: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                TabButtonLucide(key: "ai", label: "AI", icon: .sparkles, current: $tab)
                 TabButtonLucide(key: "history", label: "记录", icon: .database, current: $tab)
                 TabButtonLucide(key: "clipboard", label: "剪贴板", icon: .clipboardList, current: $tab)
                 TabButtonLucide(key: "launcher", label: "启动器", icon: .appWindowMac, current: $tab)
@@ -91,6 +90,7 @@ struct SettingsOverlayView: View {
                 TabButtonLucide(key: "memory", label: "监控", icon: .cpu, current: $tab)
                 TabButtonLucide(key: "symbols", label: "符号", icon: .square, current: $tab)
                 TabButtonLucide(key: "entry", label: L("quickentry.tab", fallback: "快捷入口"), icon: .inbox, current: $tab)
+                TabButtonLucide(key: "ai", label: "AI", icon: .sparkles, current: $tab)
                 TabButtonLucide(key: "feedback", label: "反馈", icon: .bug, current: $tab)
             }
             .padding(.horizontal, 24)

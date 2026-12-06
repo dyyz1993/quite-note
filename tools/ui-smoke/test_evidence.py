@@ -203,9 +203,9 @@ SETTINGS_OPEN_TREE = [
     entry("AXButton", desc="记录", frame=[793.5, 188.5, 66.0, 28.0]),
     entry("AXButton", desc="剪贴板", frame=[864.5, 188.5, 78.0, 28.0]),
     entry("AXStaticText", value="偏好设置", frame=[909.2, 77.5, 65.5, 19.0]),
-    entry("AXStaticText", value="AI 自动提炼, 当前使用：Magpie · 未选择模型"),
-    entry("AXStaticText", value="连接方式"),
-    entry("AXButton", desc="Magpie, 自动连接本机网关"),
+    entry("AXStaticText", value="自动去重"),
+    entry("AXStaticText", value="10分钟内重复内容仅更新时间戳"),
+    entry("AXStaticText", value="记录统计"),
     entry("AXStaticText", value="WEEK"),
 ]
 SETTINGS_CLIPBOARD_TREE = [
@@ -269,11 +269,11 @@ class VisibleAssertionTests(unittest.TestCase):
         # English desc "clipboard" must not match the Chinese tab label
         self.assertIsNotNone(smoke.find_entry(SETTINGS_OPEN_TREE, role="AXButton", desc="剪贴板"))
         self.assertIsNone(smoke.find_entry(NOTES_VIEW_TREE, role="AXButton", desc="剪贴板"))
-        # initial-tab marker is a prefix match (model suffix varies)
+        # initial tab is 记录 now (AI moved behind 快捷入口)
         self.assertIsNotNone(smoke.find_entry(SETTINGS_OPEN_TREE, role="AXStaticText",
-                                              value_prefix=smoke.AI_TAB_MARKER_PREFIX))
+                                              value_equals=smoke.HISTORY_TAB_MARKER))
         self.assertIsNone(smoke.find_entry(SETTINGS_CLIPBOARD_TREE, role="AXStaticText",
-                                           value_prefix=smoke.AI_TAB_MARKER_PREFIX))
+                                           value_equals=smoke.HISTORY_TAB_MARKER))
         # switched-tab marker exists only on the clipboard tab
         self.assertIsNotNone(smoke.find_entry(SETTINGS_CLIPBOARD_TREE, role="AXStaticText",
                                               value_equals=smoke.CLIPBOARD_TAB_MARKER))
