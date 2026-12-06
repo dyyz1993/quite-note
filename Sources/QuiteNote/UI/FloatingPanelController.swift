@@ -466,8 +466,9 @@ final class FloatingPanelController {
     /// restoreAfterScreenshot() 原样放回。此前这条"放回"的线在 2026-01-03 的截图重构
     /// （9b891d1）里断了：每次截图完浮球都不回来，只能靠 ⌥⌘R 再叫出来。
     func hideForScreenshot() {
-        // 设置里关掉「截图时隐藏悬浮窗」就不收起：用户有时候就是要截浮球 / 面板
-        // （写文档、展示、报障配图）。不进 suspended 状态，restoreAfterScreenshot 自然是空操作。
+        // 默认不收起（用户 2026-12-06 拍板「默认展示出来」——有时候就是要截浮球 / 面板）；
+        // 在设置里打开「截图时隐藏悬浮窗」才收起。不进 suspended 状态时
+        // restoreAfterScreenshot 自然是空操作。
         guard PreferencesManager.shared.screenshotHideOverlayWindows else { return }
         noteForeignFrontmostApp()
         guard screenshotVisibility.sessionWillStart(panelVisible: panel.isVisible, panelKey: panel.isKeyWindow) else { return }

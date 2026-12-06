@@ -240,7 +240,7 @@ struct ScreenshotSettingsTab: View {
                     Text("截图时隐藏悬浮窗与面板")
                         .font(.themeBody)
                         .foregroundColor(.themeTextSecondary)
-                    Text("关闭后，开始截图时浮球和主面板会留在屏幕上，会被一起截进画面（需要截 App 自己时用）")
+                    Text("开启后，开始截图时浮球和主面板会先收起，避免被截进画面；默认关闭（需要截 App 自己时保持关闭）")
                         .font(.themeCaption)
                         .foregroundColor(.themeTextTertiary)
                         .fixedSize(horizontal: false, vertical: true)
