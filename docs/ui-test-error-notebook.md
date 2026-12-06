@@ -517,3 +517,13 @@ git status --short
 __zcode_status=$?
 if [ "$__zcode_status" -eq 0 ]; then pwd -P > '/var/folders/j9/bv0n54t96556fycmy511r2rc0000gn/T/zcode-fd5bc829-5ada-4b97-8c62-7573d87c45d0-cwd'; fi
 exit "$__zcode_status"
+## 2026-12-06 · 系统权限弹窗挡住 CI 冒烟 4 个多小时：闸门拦得对，授权框不能替用户点
+
+- Version / Commit / Run: main @ 943ce3f（run 47573838032；attempt 1 被拦，重排后 attempt 2 PASS）
+- Symptom: 05:35 起测试机屏幕上挂着 universalAccessAuthWarn（「node 想要录制此电脑的屏幕和音频」，是别的会话的 node 进程申请屏幕录制触发的系统框，按钮「打开系统设置」「拒绝」）。落到测试机的冒烟 job 全部被占用闸门拦下（「屏幕上有别的应用的窗口」），`gh run rerun --failed` 也白排——弹窗一直在屏上。
+- Root cause: 这台机器多方共用，任何进程第一次要屏幕录制都会弹这个框并挂在屏上；闸门只认「屏幕上有没有别的窗口」，分不清是授权框还是别人在用。
+- Fix / Prevention:
+  1. **授权框不替用户点**：给不给某个 node 进程录屏权是用户的决定，点「拒绝」会写进 TCC（要 `tccutil reset` 才能撤）。我在 09:23 前只做了只读查看（读窗口按钮和文字确认是什么框），然后等用户经屏幕共享（`vnc://192.168.0.9`）自己点了「拒绝」。
+  2. 用户点掉后重跑也不是立即过：关弹窗那一下算键鼠输入，闸门有 120 秒冷却；接着屏幕上又留着微信窗口，继续拦。最终 09:48:55 三项全过（空闲 >120s、屏幕无别的窗口、runner 空闲）才重排成功。
+  3. 排队等测试机的 watcher 用 `check_host_idle.py --json` 只读轮询即可，不用改闸门；被拦的 run 用 `gh run rerun <id> --failed`（复用 Dev 产物，只重跑冒烟 job）。
+- Evidence: run 47573838032 attempt 1 的 job 日志（`foreign_windows: {universalAccessAuthWarn: 1}`，exit 3）；attempt 2 报告 `ui-20261206-014945-943ce3fa` PASS；弹窗文字经 AX 只读读取
