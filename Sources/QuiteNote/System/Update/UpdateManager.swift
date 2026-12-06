@@ -95,13 +95,16 @@ final class UpdateManager: NSObject, ObservableObject {
         retryCount += 1
         DiagnosticCenter.warning("Update", "检查失败（\(reason)），\(Int(retryDelaySeconds / 60)) 分钟后自动重试（第 \(retryCount)/\(maxRetries) 次）")
         retryTimer?.invalidate()
-        retryTimer = Timer.scheduledTimer(withTimeInterval: retryDelaySeconds, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                DiagnosticCenter.info("Update", "自动重试第 \(self.retryCount) 次")
-                self.updater.checkForUpdates()
-            }
-        }
+        // target/selector 而不是闭包：@MainActor 类里的 Timer 闭包会把 self 推成
+        // NSObject（actor 隔离检查），target/selector 走主 runloop 天然在主线程
+        retryTimer = Timer.scheduledTimer(timeInterval: retryDelaySeconds, target: self,
+                                          selector: #selector(retryTick), userInfo: nil, repeats: false)
+    }
+
+    /// Timer 的重试触发点（主 runloop 回调）
+    @objc private func retryTick() {
+        DiagnosticCenter.info("Update", "自动重试第 \(retryCount) 次")
+        updater.checkForUpdates()
     }
 
     fileprivate func updaterDidFindUpdate(_ version: String?) {
