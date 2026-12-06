@@ -101,11 +101,13 @@ final class UpdateManager: NSObject, ObservableObject {
                                           selector: #selector(retryTick), userInfo: nil, repeats: false)
     }
 
-    /// Timer 的重试触发点（主 runloop 回调）
+    #if !APP_STORE
+    /// Timer 的重试触发点（主 runloop 回调）。App Store 版没有 Sparkle，不会进重试路径
     @objc private func retryTick() {
         DiagnosticCenter.info("Update", "自动重试第 \(retryCount) 次")
         updater.checkForUpdates()
     }
+    #endif
 
     fileprivate func updaterDidFindUpdate(_ version: String?) {
         availableVersion = version
