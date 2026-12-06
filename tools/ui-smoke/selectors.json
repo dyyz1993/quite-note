@@ -53,7 +53,7 @@
   "settings.header_text": "AXStaticText AXValue 偏好设置 (panel header swaps to the same title while open)",
   "settings.tab_bar": "AXButton AXDescription in {AI,记录,剪贴板,启动器,便利贴,悬浮窗,截图,录屏,文件,监控,符号,反馈}",
   "settings.close": "AXButton AXDescription 'chevron left' in the settings header (AXPress closes; panel-header gear desc 'settings' is the fallback toggle)",
-  "settings.initial_tab_marker": "AXStaticText AXValue starting with AI 自动提炼 (AI tab)",
+  "settings.initial_tab_marker": "AXStaticText AXValue exactly 自动去重 (history tab, the default since AI moved behind 快捷入口)",
   "settings.switched_tab_marker": "AXStaticText AXValue 启用剪贴板历史 (clipboard tab only)",
   "quick_entry.open_url": "/usr/bin/open -a <Dev bundle under test> <url>: LaunchServices routes the URL to the running Dev app, which is what another app, a script or a browser does. -a pins the bundle: an older Dev copy with the same bundle id may sit on the machine",
   "quick_entry.record_text": "any AX text node of the main panel (480-560x600-680) whose title/value contains QNUI_SMOKE_URL_SCHEME, text fields excluded (after quitenote://search the search box holds the same token)",
