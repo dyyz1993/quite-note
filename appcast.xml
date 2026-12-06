@@ -156,5 +156,33 @@
         <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.11.0</sparkle:releaseNotesLink>
         <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.11.0/QuiteNote-1.11.0.dmg" length="12508444" type="application/x-bzip2" sparkle:edSignature="FPgXDeWSFca9I64aUh4bwZyLQDJY1Y6UGwkrI/f4+1M/Y6UpouNXG/OhAoldv/3BnbaYg+Gkf3RhtI25HjXcCQ=="/>
     </item>
+    <item>
+        <title>Version 1.12.0</title>
+        <description><![CDATA[
+### 新增
+
+- **截图时不再自动收起浮球和主面板**：此前截图开始时它们一定收起（免得被截进画面），
+  但有时候就是要截 App 自己——写文档、做展示、报障配图。现在默认**不收起**，浮球和
+  面板会留在屏幕上、会被一起截进画面；想避免截进去的，在「设置 → 截图」打开
+  「截图时隐藏悬浮窗与面板」即可恢复旧行为
+- **更新检查失败自动重试**：此前周期检查撞上失败窗口（比如代理重启）就静默等下一个
+  周期。现在检查失败 10 分钟后自动重试、最多连试 5 次，跨过短故障不再漏更
+- **默认 2 小时检查一次更新**（此前 24 小时）；在偏好里改过检查间隔的用户不受影响
+- **更新事件进诊断日志**：启动、发现新版、已是最新、失败、重试全部记录（分类 Update），
+  「没看到更新提示」从此有据可查
+
+### 变更
+
+- **设置页 Tab 重排**：AI 配置从第一位挪到「快捷入口」之后，打开设置默认显示「记录」
+  Tab——AI 是可选的配置型功能，不该占第一屏
+]]></description>
+        <pubDate>Sun, 06 Dec 2026 10:12:01 +0000</pubDate>
+        <pubDate>Sun, 06 Dec 2026 10:12:01 +0000</pubDate>
+        <sparkle:version>1.12.0</sparkle:version>
+        <sparkle:shortVersionString>1.12.0</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+        <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.12.0</sparkle:releaseNotesLink>
+        <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.12.0/QuiteNote-1.12.0.dmg" length="12520094" type="application/x-bzip2" sparkle:edSignature="8eXdONHe9D+qJRqwiJHxFTnRs6OUHnlk8dJg99auCWPNz2B+sIblSKo8Xlrw5YEYjkmNueiV+kC+LmfBt9P7BA=="/>
+    </item>
 </channel>
 </rss>
