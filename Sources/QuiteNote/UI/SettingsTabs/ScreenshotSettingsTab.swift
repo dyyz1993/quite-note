@@ -235,6 +235,25 @@ struct ScreenshotSettingsTab: View {
                 ))
             }
 
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("截图时隐藏悬浮窗与面板")
+                        .font(.themeBody)
+                        .foregroundColor(.themeTextSecondary)
+                    Text("开启后，开始截图时浮球和主面板会先收起，避免被截进画面；默认关闭（需要截 App 自己时保持关闭）")
+                        .font(.themeCaption)
+                        .foregroundColor(.themeTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                CustomToggle(isOn: Binding(
+                    get: { prefs.screenshotHideOverlayWindows },
+                    set: { prefs.setScreenshotHideOverlayWindows($0) }
+                ))
+            }
+
+            Divider().background(Color.themeBorderSubtle)
+
             Divider().background(Color.themeBorderSubtle)
 
             HStack {
