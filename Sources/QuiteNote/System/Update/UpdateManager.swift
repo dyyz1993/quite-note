@@ -87,6 +87,7 @@ final class UpdateManager: NSObject, ObservableObject {
     }
 
     private func scheduleRetryIfNeeded(after reason: String) {
+        #if !APP_STORE
         guard !manualCheckInProgress else { return }   // 手动检查失败：用户在场，直接再点
         guard retryCount < maxRetries else {
             DiagnosticCenter.warning("Update", "自动重试已连续失败 \(maxRetries) 次，放弃本轮；等下一个检查周期")
@@ -99,10 +100,12 @@ final class UpdateManager: NSObject, ObservableObject {
         // NSObject（actor 隔离检查），target/selector 走主 runloop 天然在主线程
         retryTimer = Timer.scheduledTimer(timeInterval: retryDelaySeconds, target: self,
                                           selector: #selector(retryTick), userInfo: nil, repeats: false)
+        #endif
+        // App Store 版没有 Sparkle（updater 都不存在），重试机制整体不编译
     }
 
     #if !APP_STORE
-    /// Timer 的重试触发点（主 runloop 回调）。App Store 版没有 Sparkle，不会进重试路径
+    /// Timer 的重试触发点（主 runloop 回调）
     @objc private func retryTick() {
         DiagnosticCenter.info("Update", "自动重试第 \(retryCount) 次")
         updater.checkForUpdates()
