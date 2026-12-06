@@ -978,10 +978,20 @@ def smoke_settings(run: Run, driver: AXDriver) -> str:
             f"panel={panel}, tabs="
             f"{[find_entry(entries, role='AXButton', desc=d) is not None for d in SETTINGS_TAB_DESCS]}, "
             f"tree={summarize_entries(entries)}")
-    if find_entry(entries, role="AXStaticText", value_equals=HISTORY_TAB_MARKER) is None:
+    # 内容区比 Tab 栏晚一拍渲染（2026-12-06 PR #70 实锤：一次性检查时只有头部 + Tab 按钮），
+    # 标记要轮询等
+    deadline = time.monotonic() + 5
+    history_marker = None
+    while time.monotonic() < deadline:
+        history_marker = find_entry(collect_window_entries(driver), role="AXStaticText",
+                                    value_equals=HISTORY_TAB_MARKER)
+        if history_marker is not None:
+            break
+        time.sleep(0.2)
+    if history_marker is None:
         raise RuntimeError(
             f"settings opened but initial history tab content missing ({HISTORY_TAB_MARKER}…); "
-            f"tree={summarize_entries(entries)}")
+            f"tree={summarize_entries(collect_window_entries(driver))}")
 
     # 2. Switch to the clipboard tab and assert the content really changed.
     tab = require_entry(entries, "clipboard settings tab button", role="AXButton", desc="剪贴板")
