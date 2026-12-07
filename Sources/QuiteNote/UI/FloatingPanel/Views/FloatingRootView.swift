@@ -81,6 +81,9 @@ struct FloatingRootView: View {
     @State private var showSettings = false
     @State private var settingsTab: String = "history"
     @ObservedObject private var updateVM = UpdateManager.shared
+    /// 顶栏更新按钮的悬停卡（新版本 + 变更说明）
+    @State private var updateHover = false
+    @State private var updateHoverHideTask: DispatchWorkItem?
     @State private var expandedId: UUID? = nil
     @State private var searchTerm: String = ""
     @State private var searchResults: [Record] = [] // 缓存搜索结果
@@ -187,6 +190,19 @@ struct FloatingRootView: View {
     // MARK: - 子视图组件
 
     /// 基础内容视图，包含主要的布局结构
+    /// 悬停卡的显隐调度：离开按钮后延迟一小段再隐藏，指针移进卡片会续住
+    private func scheduleUpdateHover(_ hovering: Bool) {
+        updateHoverHideTask?.cancel()
+        guard hovering else {
+            let task = DispatchWorkItem { [weak self] in self?.updateHover = false }
+            updateHoverHideTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: task)
+            return
+        }
+        updateHoverHideTask?.cancel()
+        updateHover = true
+    }
+
     private var baseContentView: some View {
         ZStack(alignment: .topTrailing) {
             HStack(spacing: 0) {
@@ -301,7 +317,9 @@ struct FloatingRootView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(updateVM.downloadPhase.isActive)
-                    .help(UpdateProgressMath.statusText(for: updateVM.downloadPhase, version: updateVM.availableVersion))
+                    .onHover { hovering in
+                        scheduleUpdateHover(hovering)
+                    }
                     .transition(.scale.combined(with: .opacity))
                 }
 
@@ -314,6 +332,22 @@ struct FloatingRootView: View {
             .frame(height: ThemeSpacing.h12.rawValue) // 使用主题文件中的高度定义
             .background(Color.themeBackground.opacity(0.5)) // bg-gray-900/50
             .overlay(Rectangle().frame(width: nil, height: ThemeSpacing.border1, alignment: .bottom).foregroundColor(Color.themeBorder).allowsHitTesting(false), alignment: .bottom)
+
+            .overlay(alignment: .topTrailing) {
+                if updateHover && updateVM.updateAvailable && updateVM.downloadPhase == .idle {
+                    UpdateHoverCard(
+                        currentVersion: updateVM.currentVersion,
+                        availableVersion: updateVM.availableVersion ?? "",
+                        notes: updateVM.availableReleaseNotes
+                    )
+                    .padding(.trailing, 12)
+                    .offset(y: 44)
+                    .transition(.opacity)
+                    .onHover { hovering in
+                        scheduleUpdateHover(hovering)
+                    }
+                }
+            }
 
             // 拖拽手柄 - 只在顶部 24px 区域有效
             Color.clear

@@ -18,6 +18,8 @@ final class UpdateManager: NSObject, ObservableObject {
         // 弹窗仍然是 Sparkle 的标准界面；外面这层转发壳只把下载进度抄送一份给顶栏按钮
         let driver = UpdateProgressUserDriver(hostBundle: Bundle.main, delegate: nil) { [weak self] phase in
             self?.downloadPhase = phase
+        } onFoundPassively: { [weak self] item in
+            self?.handlePassivelyFoundUpdate(item)
         }
         let updater = SPUUpdater(hostBundle: Bundle.main, applicationBundle: Bundle.main, userDriver: driver, delegate: self)
         do {
@@ -34,6 +36,8 @@ final class UpdateManager: NSObject, ObservableObject {
     @Published private(set) var updateAvailable = false
     /// 待安装的新版本号（如 "1.5.0"，无则 nil）
     @Published private(set) var availableVersion: String?
+    /// 新版的变更说明（来自 appcast 条目内嵌的 changelog 文本，供顶栏悬停卡显示）
+    @Published private(set) var availableReleaseNotes: String?
     /// 手动检查进行中（按钮转圈）
     @Published private(set) var checkInProgress = false
     /// 更新包下载 / 安装进行到哪一步（顶栏按钮的圆环进度）
@@ -118,6 +122,11 @@ final class UpdateManager: NSObject, ObservableObject {
         checkInProgress = false
     }
 
+    /// 后台发现新版且不弹窗时，把 changelog 文本留下（顶栏悬停卡用）
+    fileprivate func handlePassivelyFoundUpdate(_ item: SUAppcastItem) {
+        availableReleaseNotes = item.itemDescription
+    }
+
     fileprivate func updaterDidFinishCheck() {
         checkInProgress = false
     }
@@ -126,6 +135,7 @@ final class UpdateManager: NSObject, ObservableObject {
 extension UpdateManager: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         DiagnosticCenter.info("Update", "发现新版本 \(item.displayVersionString)")
+        availableReleaseNotes = item.itemDescription
         cancelRetry()
         manualCheckInProgress = false
         updaterDidFindUpdate(item.displayVersionString.isEmpty ? item.versionString : item.displayVersionString)
