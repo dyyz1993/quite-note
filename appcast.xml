@@ -184,5 +184,23 @@
         <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.12.0</sparkle:releaseNotesLink>
         <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.12.0/QuiteNote-1.12.0.dmg" length="12520094" type="application/x-bzip2" sparkle:edSignature="8eXdONHe9D+qJRqwiJHxFTnRs6OUHnlk8dJg99auCWPNz2B+sIblSKo8Xlrw5YEYjkmNueiV+kC+LmfBt9P7BA=="/>
     </item>
+    <item>
+        <title>Version 1.12.1</title>
+        <description><![CDATA[
+### 修复
+
+- **更新检查不再每 10 分钟弹窗**：1.12.0 的「检查失败自动重试」有回归——后台检查确认「已是最新」也被
+  当成失败，于是每 10 分钟重试一轮；重试又走的是用户主动检查的入口，应用开着就会反复弹
+  「正在检查更新」和「已是最新版本」两个窗口。现在只有真失败（断网、更新清单拉不下来）才补查，
+  补查在后台静默进行、不出任何界面，连续失败到上限就停
+]]></description>
+        <pubDate>Mon, 07 Dec 2026 08:17:28 +0000</pubDate>
+        <pubDate>Mon, 07 Dec 2026 08:17:28 +0000</pubDate>
+        <sparkle:version>1.12.1</sparkle:version>
+        <sparkle:shortVersionString>1.12.1</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+        <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.12.1</sparkle:releaseNotesLink>
+        <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.12.1/QuiteNote-1.12.1.dmg" length="12522324" type="application/x-bzip2" sparkle:edSignature="+j9owlYBk+ZHZmOQ3ZsRFBHcLFzAaJn18yULqe/eLohFa+EjxxOQNQ+D4o8VQJdzEXTueNStdn+9FdEQAa2UBA=="/>
+    </item>
 </channel>
 </rss>
