@@ -44,14 +44,16 @@ final class UpdateManager: NSObject, ObservableObject {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
     }
 
-    /// 后台周期检查失败后的自动重试。手动检查失败不进重试循环（用户在场，可以直接再点）。
-    /// 节奏：失败后 10 分钟重试，最多连试 5 次（覆盖约 50 分钟的短故障，比如代理重启 /
-    /// CDN 抖动）；成功或确认无新版即清零。App 退出 Timer 自然消失。
-    private var retryTimer: Timer?
-    private var retryCount = 0
-    private var manualCheckInProgress = false
+    /// 后台周期检查失败后的补查。手动检查失败不补查（用户在场，可以直接再点）。
+    /// 节奏：失败后 10 分钟在后台补查一次，最多连试 5 次（覆盖约 50 分钟的短故障，比如代理重启 /
+    /// CDN 抖动）；成功、确认无新版即清零。App 退出 Timer 自然消失。
+    /// 哪些错误算失败、补不补查，见 UpdateRetryPolicy。
+    private var retrySchedule = UpdateRetrySchedule()
     private let retryDelaySeconds: TimeInterval = 600
-    private let maxRetries = 5
+    private var manualCheckInProgress = false
+    #if !APP_STORE
+    private var retryTimer: Timer?
+    #endif
 
     /// 启动静默检查（App 启动完成后调用一次；Sparkle 自身按 SUAutomaticallyUpdate/周期调度）
     func startBackgroundChecks() {
@@ -81,34 +83,52 @@ final class UpdateManager: NSObject, ObservableObject {
 
     /// 12-03 / 12-04 连续漏更的修复：周期检查撞上失败窗口时，不再静默等下一个周期。
     private func cancelRetry() {
-        retryTimer?.invalidate()
-        retryTimer = nil
-        retryCount = 0
+        retrySchedule.reset()
+        cancelRetryTimer()
     }
 
-    private func scheduleRetryIfNeeded(after reason: String) {
-        #if !APP_STORE
-        guard !manualCheckInProgress else { return }   // 手动检查失败：用户在场，直接再点
-        guard retryCount < maxRetries else {
-            DiagnosticCenter.warning("Update", "自动重试已连续失败 \(maxRetries) 次，放弃本轮；等下一个检查周期")
-            return
+    /// 每轮检查会话结束时来报一次，由它决定补不补查。
+    /// Sparkle 在「没有新版本」时也走 didAbortWithError（带 SUNoUpdateError）——
+    /// 1.12.0 把它当失败去重试，见 UpdateRetryPolicy
+    private func finishSession(with error: (domain: String, code: Int)?, manual: Bool) {
+        manualCheckInProgress = false
+        switch retrySchedule.sessionEnded(with: error, startedManually: manual) {
+        case .noRetry:
+            cancelRetry()
+        case .retry(let attempt):
+            DiagnosticCenter.warning("Update", "后台检查失败，\(Int(retryDelaySeconds / 60)) 分钟后在后台补查（第 \(attempt)/\(retrySchedule.maxAttempts) 次）")
+            scheduleRetryTimer()
+        case .gaveUp:
+            cancelRetry()
+            DiagnosticCenter.warning("Update", "后台补查已连续失败 \(retrySchedule.maxAttempts) 次，放弃这一轮；等下一个检查周期")
         }
-        retryCount += 1
-        DiagnosticCenter.warning("Update", "检查失败（\(reason)），\(Int(retryDelaySeconds / 60)) 分钟后自动重试（第 \(retryCount)/\(maxRetries) 次）")
+    }
+
+    private func cancelRetryTimer() {
+        #if !APP_STORE
+        retryTimer?.invalidate()
+        retryTimer = nil
+        #endif
+    }
+
+    private func scheduleRetryTimer() {
+        #if !APP_STORE
         retryTimer?.invalidate()
         // target/selector 而不是闭包：@MainActor 类里的 Timer 闭包会把 self 推成
         // NSObject（actor 隔离检查），target/selector 走主 runloop 天然在主线程
         retryTimer = Timer.scheduledTimer(timeInterval: retryDelaySeconds, target: self,
                                           selector: #selector(retryTick), userInfo: nil, repeats: false)
         #endif
-        // App Store 版没有 Sparkle（updater 都不存在），重试机制整体不编译
     }
 
     #if !APP_STORE
-    /// Timer 的重试触发点（主 runloop 回调）
+    /// Timer 的补查触发点（主 runloop 回调）。必须走后台入口：checkForUpdates() 是
+    /// 用户主动检查的入口，会弹「正在检查更新」和结果窗口——1.12.0 每 10 分钟弹一次就是这么来的
     @objc private func retryTick() {
-        DiagnosticCenter.info("Update", "自动重试第 \(retryCount) 次")
-        updater.checkForUpdates()
+        retryTimer = nil
+        guard updater.automaticallyChecksForUpdates else { return }   // 用户中途关了自动检查
+        DiagnosticCenter.info("Update", "后台补查第 \(retrySchedule.attempts) 次")
+        updater.checkForUpdatesInBackground()
     }
     #endif
 
@@ -126,29 +146,24 @@ final class UpdateManager: NSObject, ObservableObject {
 extension UpdateManager: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         DiagnosticCenter.info("Update", "发现新版本 \(item.displayVersionString)")
-        cancelRetry()
-        manualCheckInProgress = false
+        finishSession(with: nil, manual: manualCheckInProgress)
         updaterDidFindUpdate(item.displayVersionString.isEmpty ? item.versionString : item.displayVersionString)
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
         DiagnosticCenter.info("Update", "已是最新（\(currentVersion)）")
-        cancelRetry()
-        manualCheckInProgress = false
+        finishSession(with: nil, manual: manualCheckInProgress)
         updaterDidFindUpdate(nil)
     }
 
+    /// 每轮检查会话结束时都走这里，包括「没有新版本」（带 SUNoUpdateError）——
+    /// 后者不是失败，不能拿去补查（1.12.0 的每 10 分钟弹窗就是这么来的）
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
-        DiagnosticCenter.warning("Update", "检查中止: \(error.localizedDescription)")
-        // 手动标记在这里清：手动失败不触发重试（用户在场），但不能一直挂着——
-        // 否则之后的周期检查失败会被误判成手动而静默不重试
-        manualCheckInProgress = false
-        scheduleRetryIfNeeded(after: error.localizedDescription)
+        let ns = error as NSError
+        if !UpdateRetryPolicy.isNoUpdate(domain: ns.domain, code: ns.code) {
+            DiagnosticCenter.warning("Update", "检查中止: \(error.localizedDescription)")
+        }
+        finishSession(with: (ns.domain, ns.code), manual: manualCheckInProgress)
         updaterDidFinishCheck()
-    }
-
-    func updater(_ updater: SPUUpdater, failedToAppcastWithError error: Error) {
-        DiagnosticCenter.warning("Update", "appcast 拉取失败: \(error.localizedDescription)")
-        scheduleRetryIfNeeded(after: "appcast: \(error.localizedDescription)")
     }
 }
