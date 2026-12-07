@@ -49,6 +49,9 @@ final class DiagnosticCenter {
 
     private(set) var isStarted = false
 
+    /// 轻量资源采样（CPU%/内存/系统内存每 5 分钟一条 + 每日汇总），随 start() 启停
+    private var resourceSampler: ResourceSampler?
+
     // MARK: - 崩溃捕获所需的静态路径（信号处理器闭包不能捕获上下文）
 
     private static var crashDirectoryPath: String = ""
@@ -90,6 +93,8 @@ final class DiagnosticCenter {
         markSessionRunning()
         installCrashHandlers()
         startWatchdog()
+        resourceSampler = ResourceSampler(logDirectory: logDirectory)
+        resourceSampler?.start()
 
         NotificationCenter.default.addObserver(
             self,
