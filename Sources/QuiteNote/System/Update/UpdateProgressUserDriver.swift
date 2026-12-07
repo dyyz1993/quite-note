@@ -83,15 +83,22 @@ enum UpdateProgressMath {
 final class UpdateProgressUserDriver: NSObject, SPUUserDriver {
     private let forwarding: any SPUUserDriver
     private let onPhaseChange: (UpdateDownloadPhase) -> Void
+    private let onFoundPassively: ((SUAppcastItem) -> Void)?
+    private var userInitiated = false
     private var expectedLength: Int64 = 0
     private var receivedLength: Int64 = 0
 
     /// - Parameters:
     ///   - forwarding: 真正干活的界面（生产 = `SPUStandardUserDriver`，单测 = 记录调用的替身）
     ///   - onPhaseChange: 阶段变化时调用（主线程）
-    init(forwarding: any SPUUserDriver, onPhaseChange: @escaping (UpdateDownloadPhase) -> Void) {
+    ///   - onFoundPassively: 后台定时检查发现新版时的被动回调（不弹窗）。传了就不再
+    ///     转发标准弹窗；nil 维持旧行为（弹窗）。手动检查永远走标准弹窗。
+    init(forwarding: any SPUUserDriver,
+         onPhaseChange: @escaping (UpdateDownloadPhase) -> Void,
+         onFoundPassively: ((SUAppcastItem) -> Void)? = nil) {
         self.forwarding = forwarding
         self.onPhaseChange = onPhaseChange
+        self.onFoundPassively = onFoundPassively
         super.init()
     }
 
@@ -180,12 +187,23 @@ final class UpdateProgressUserDriver: NSObject, SPUUserDriver {
     }
 
     func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        userInitiated = true
         forwarding.showUserInitiatedUpdateCheck(cancellation: cancellation)
     }
 
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        forwarding.showUpdateFound(with: appcastItem, state: state, reply: reply)
+        defer { userInitiated = false }
+        if userInitiated {
+            // 手动检查（菜单 / 设置页 / 点顶栏按钮）：用户在主动问，标准弹窗摆出来
+            forwarding.showUpdateFound(with: appcastItem, state: state, reply: reply)
+            return
+        }
+        // 后台定时检查发现新版：不弹窗打扰。顶栏按钮亮起（App 层已收到 found 回调），
+        // 悬停按钮看版本与说明，点击按钮进入手动检查 → 标准窗口安装。
+        // dismiss = 本次收起、之后按检查周期再提醒；不标记 skip。
+        onFoundPassively?(appcastItem)
+        reply(.dismiss)
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
