@@ -2710,7 +2710,7 @@ def _key_event(code: int, flags: int = 0, chars: str | None = None) -> None:
     """合成一次按键。chars 给定时用 CGEventKeyboardSetUnicodeString 把 Unicode 串挂到
     key-down 事件上：文本视图按 insertText 收，不经输入法直接落字（中文不进组词态）。
     冒烟 driver 由 gui_smoke_launcher 在 launcher 的 GUI 会话里起，键盘事件能到 App
-    ——2026-12-09 探针在测试机实测（旧结论「键盘到不了应用」只对缺 TCC 的裸 runner 会话成立）。"""
+    ——2026-12-09 探针在测试机实测（此前「键盘到不了应用」是 cliclick kp:esc 这一类到不了）。"""
     from Quartz import (CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString, CGEventPost,
                         CGEventSetFlags, CGEventSourceCreate, kCGEventSourceStateHIDSystemState)
     source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState)
@@ -3008,11 +3008,11 @@ def smoke_screenshot_text(run: Run, driver: AXDriver) -> str:
         _key_event(SCREENSHOT_TEXT_KEY_ESC)   # 再结束一次编辑，回到纯选区
         time.sleep(0.5)
 
-        # 收尾：默认宽度的工具栏 → 点绿色「复制」钮结束会话
-        p_final = _snap_overlay(run, "text_cursor_default", prefix="screenshot-text")
-        _highlight_final, record_final = _locate(p_final, "文字用例收尾", expect_widened=False)
+        # 收尾：双击重新编辑会把工具切回文字工具，结束编辑不切回，所以此刻主栏仍是变宽态。
+        # 左缘锚定不动，直接用前面量到的变宽态录制钮定位绿色「复制」钮（录制钮左侧 45pt）结束会话
+        p_final = _snap_overlay(run, "text_after_reedit", prefix="screenshot-text")
         frames.append(Path(p_final).name)
-        _click_overlay(record_final[0] - 45, record_final[1])
+        _click_overlay(record_widened[0] - 45, record_widened[1])
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and _overlay_window_count(pid) != 0:
             time.sleep(0.05)

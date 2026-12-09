@@ -1090,7 +1090,7 @@ class ScreenshotTextHarnessTests(unittest.TestCase):
     断言帧按 screenshot-text-frame- 前缀归档（画廊按「用例名-frame-」认领归属）。"""
 
     TEXT_TAGS = ("text_default", "text_tool_selected", "text_typed",
-                 "text_select_all", "text_committed", "text_cursor_default")
+                 "text_select_all", "text_committed", "text_after_reedit")
 
     @staticmethod
     def _operations():

@@ -723,14 +723,15 @@
     "timeout_ms": 3000
    },
    {
-    "action": "assert",
-    "selector": "screenshot.toolbar_selected_group_button",
-    "condition": "default-width toolbar again on screenshot-text-frame-text_cursor_default"
+    "action": "capture",
+    "selector": "screenshot_text.assertion_frames",
+    "value": "text_after_reedit",
+    "purpose": "the toolbar is still the widened one: double-click editing switches back to the text tool and finishing editing does not switch away; the left edge stays anchored, so the earlier widened record button still locates the copy button"
    },
    {
     "action": "click",
     "selector": "screenshot.toolbar_copy_button",
-    "value": "record.x - 45",
+    "value": "widened record.x - 45",
     "purpose": "end the session by mouse, same as screenshot-toolbar"
    },
    {
@@ -741,7 +742,7 @@
    {
     "action": "archive",
     "selector": "screenshot_text.assertion_frames",
-    "value": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_cursor_default are saved to screenshots/screenshot-text-frame-<tag>-<ts>.png; report Evidence lists the file names"
+    "value": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_after_reedit are saved to screenshots/screenshot-text-frame-<tag>-<ts>.png; report Evidence lists the file names"
    }
   ]
  },
@@ -898,7 +899,7 @@
     "text_typed": "打完 你好X世界（←← 后打 X 落在插入点）的编辑框",
     "text_select_all": "⌘A 全选后的编辑框（AXSelectedTextRange = (0,5)）",
     "text_committed": "Esc 结束编辑后：文字留在画布上、编辑框消失、会话还在",
-    "text_cursor_default": "双击重新编辑再 Esc 后：切回光标工具的默认宽度工具栏（收尾定位用）"
+    "text_after_reedit": "双击重新编辑再 Esc 后：工具停在文字工具（双击会切过去、结束编辑不切回），主栏仍是变宽态——收尾直接按变宽态点「复制」"
    }
   },
   "cleanup": {

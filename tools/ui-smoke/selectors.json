@@ -157,7 +157,7 @@
   "assertion_frames": {
    "type": "archived_captures",
    "path": "screenshots/screenshot-text-frame-<tag>-<ts>.png",
-   "tags": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_cursor_default",
+   "tags": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_after_reedit",
    "note": "same capture channel as screenshot.assertion_frames (app UIEvidenceCaptureService first, cua / screencapture fallback); the gallery attributes frames to this case by the screenshot-text-frame- prefix"
   }
  }
