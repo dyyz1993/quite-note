@@ -45,6 +45,8 @@ class ShortLabelTests(unittest.TestCase):
         self.assertEqual(gallery.short_label("clipboard-before-1796263532.png"), "clipboard · before")
         self.assertEqual(gallery.short_label("screenshot-toolbar-frame-stage2_widened-1796263559.png"),
                          "screenshot-toolbar · stage2_widened")
+        self.assertEqual(gallery.short_label("screenshot-text-frame-text_typed-1796263559.png"),
+                         "screenshot-text · typed")
         # 没有时间戳的文件名原样返回
         self.assertEqual(gallery.short_label("cleanup.png"), "cleanup")
         self.assertEqual(gallery.short_label("flash-notes-sidebar-hover-screenshot-1796283559.png"),

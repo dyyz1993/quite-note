@@ -79,6 +79,7 @@ def short_label(filename):
     stem = TIMESTAMP_SUFFIX.sub("", stem)
     stem = stem.replace("-before", " · before")
     stem = stem.replace("-frame-stage", " · stage")
+    stem = stem.replace("-frame-text_", " · ")   # screenshot-text-frame-text_typed → screenshot-text · typed
     stem = stem.replace("-open", " · open")
     stem = stem.replace("-sidebar-hover-rest", " · 悬停说明 基准帧")
     stem = stem.replace("-sidebar-hover-", " · 悬停说明 ")

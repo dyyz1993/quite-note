@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-SUITE_VERSION="1.10.0"
+SUITE_VERSION="1.11.0"
 DEFAULT_BASELINE="v1.3.0"
 MODE="full"
 REF=""
@@ -163,7 +163,7 @@ write_run_end() { python3 -c 'import json,sys,time; p=sys.argv[1]; d=json.load(o
 trap write_run_end EXIT   # 第 600 行附近的 cleanup 会接管 trap，那里把 write_run_end 一起带上
 
 # 全量用例及执行顺序（computer_use_smoke.py 的 suite_map 按这个顺序执行）
-ALL_SUITES=(launch flash-notes clipboard launcher settings devcore quick-entry shortcuts-actions screenshot-toolbar cleanup)
+ALL_SUITES=(launch flash-notes clipboard launcher settings devcore quick-entry shortcuts-actions screenshot-toolbar screenshot-text cleanup)
 
 select_suites() {
   local since="$1" mode="$2"
@@ -202,7 +202,7 @@ PY
 
 SUITES_JSON="$(select_suites "$SINCE" "$MODE")"
 read -r -a SUITES <<<"$(python3 -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])))' "$SUITES_JSON")"
-[[ ${#SUITES[@]} -gt 0 ]] || SUITES=(launch flash-notes clipboard launcher settings devcore quick-entry shortcuts-actions screenshot-toolbar cleanup)
+[[ ${#SUITES[@]} -gt 0 ]] || SUITES=(launch flash-notes clipboard launcher settings devcore quick-entry shortcuts-actions screenshot-toolbar screenshot-text cleanup)
 
 MACOS_VERSION="$(sw_vers -productVersion)"
 XCODE_VERSION="not-required"
