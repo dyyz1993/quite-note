@@ -410,8 +410,11 @@ class V2ScreenshotController {
             case .passThrough:
                 return event   // ⌘V / ⌘A / ⌘Z / 普通字母等：归文本框（或原本就无行为）
             case .finishTextEditing:
-                manager.finishTextEditing()
-                return nil
+                // 组词态的 Esc 归输入法：事件原样放行（Carbon 那条路没有事件可放，才需要转交）
+                if manager.handleTextEditingEscapeFromKeyMonitor() {
+                    return nil
+                }
+                return event
             case .globalExit:
                 handleGlobalExitCommand()
                 return nil

@@ -239,6 +239,32 @@ final class ScreenshotTextEditingTests: XCTestCase {
         XCTAssertFalse(installed)
     }
 
+    /// 组词态：monitor 那条路不结束编辑（事件放行给输入法）；Carbon 那条路转交之后编辑还在。
+    /// 2026-12-09 测试机实测：系统拼音下组词时按 Esc，编辑框直接没了——转交链上输入法冒回来的
+    /// cancelOperation 被当成了"结束编辑"
+    func testEscapeDuringCompositionKeepsEditing() {
+        let element = makeTextElement(text: "")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        var finished = false
+        let editor = AnnotationTextEditorView.makeTextView(initialText: "", fontSize: 20,
+                                                           color: .red, containerWidth: 200)
+        manager.registerTextEditor(editor, finish: { finished = true })
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText(), "测试前提：文本视图处于组词态")
+
+        XCTAssertFalse(manager.handleTextEditingEscapeFromKeyMonitor(), "组词态的 Esc 要放行给输入法，不能吃掉")
+        manager.handleTextEditingEscape()          // Carbon 那条路：没有输入上下文时转交等于什么都不做
+        XCTAssertFalse(finished, "组词态的 Esc 不能结束编辑")
+        XCTAssertTrue(manager.isEditingText)
+
+        editor.unmarkText()
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertTrue(manager.handleTextEditingEscapeFromKeyMonitor(), "不组词了，Esc 才是结束编辑")
+        XCTAssertTrue(finished)
+    }
+
     // MARK: - 键位路由（keyAction 纯函数）
 
     /// Esc：编辑文字时 = 结束编辑；不在编辑时 = 全局退出阶梯

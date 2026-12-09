@@ -216,10 +216,10 @@ struct AnnotationTextEditorView: NSViewRepresentable {
                 finish()
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                // Esc：组词态转发链上冒回来 = 输入法没吃掉，标记后按结束编辑处理；
-                // 不是转发链（正常路径的 Esc 极少落到这里，大多被 Carbon 热键 / monitor 拦在前面）= 结束编辑
+                // 组词态转发的 Esc：输入法取消组词时有的会顺手往响应链上冒一个 cancelOperation
+                // （系统拼音就这样，2026-12-09 实测）——这一下只是取消组词，吞掉，不结束编辑。
+                // 其余情况 Esc 落到这里（没被 Carbon 热键 / monitor 拦在前面）= 结束编辑
                 if let view = textView as? AnnotationTextView, view.isForwardingEscape {
-                    view.markEscapeReachedByResponder()
                     return true
                 }
                 finish()
@@ -254,10 +254,8 @@ final class AnnotationTextView: NSTextView {
     /// 当前字号（resize 按它量行高；工具栏改字号时由 updateNSView 更新）
     var textFontSize: CGFloat = 20
 
-    /// Esc 正在转发给输入法（此间冒到 responder 的 cancelOperation 只做标记）
+    /// Esc 正在转发给输入法（此间冒到 responder 的 cancelOperation 只吞掉，见 Coordinator 的 doCommandBy）
     private(set) var isForwardingEscape = false
-    /// 转发的 Esc 是否冒到了 responder 链（true = 输入法没消费）
-    private(set) var escapeReachedResponder = false
 
     /// 内容尺寸（不含内边距）：落稿时随文本一起交给容器写回模型
     var contentSizeValue: CGSize {
@@ -284,32 +282,39 @@ final class AnnotationTextView: NSTextView {
         onFinish?(string, contentSizeValue)
     }
 
-    /// doCommandBy 标记"转发的 Esc 冒到了 responder"（输入法没消费）
-    func markEscapeReachedByResponder() {
-        escapeReachedResponder = true
+    /// 每次文本变化后重量：直接挂在 didChangeText 上，不依赖委托回调（键盘输入、粘贴、输入法上屏都走这里）
+    override func didChangeText() {
+        super.didChangeText()
+        resize()
     }
 
-    /// 把 Esc 原样交给输入法处理（组词态专用）：
-    /// 输入法消费了且没冒到 responder = 只是取消组词，编辑态不动；
-    /// 没消费（非组词态误入）或冒到了 responder = 按结束编辑处理
+    /// 输入法组词（setMarkedText / unmarkText）不走 didChangeText；
+    /// 框要跟着组词里的拼音一起长，不然拼音被框裁掉看不见
+    /// （2026-12-09 测试机实测：组词态编辑框宽度停在空框的 16pt）。
+    /// 别去重写 insertText 来做这件事：NSTextView 同时实现了 NSTextInput 和 NSTextInputClient 的同名方法，super 调用有歧义
+    override func setMarkedText(_ string: Any?, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        resize()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        resize()
+    }
+
+    /// 把 Esc 原样交给输入法处理（组词态专用，Carbon 热键那条路才会走到这里）。
+    /// **这一下永远只是"取消组词"，不结束编辑**：组词中途按 Esc 的人是要重来这几个字，
+    /// 不是要关掉文字框。输入法若没处理，组词内容原样留着，用户可以继续打或点外面
     func forwardEscapeToInputContext() {
         guard let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window?.windowNumber ?? 0, context: nil,
             characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-            isARepeat: false, keyCode: 53) else {
-            finishEditing()   // 构造不出事件：按结束编辑兜底
-            return
-        }
+            isARepeat: false, keyCode: 53) else { return }
         isForwardingEscape = true
-        escapeReachedResponder = false
-        let consumed = inputContext?.handleEvent(event) ?? false
-        isForwardingEscape = false
-        if consumed && !escapeReachedResponder {
-            return   // 只是取消组词
-        }
-        finishEditing()
+        defer { isForwardingEscape = false }
+        _ = inputContext?.handleEvent(event)
     }
 }
 

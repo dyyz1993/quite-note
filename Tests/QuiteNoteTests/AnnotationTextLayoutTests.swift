@@ -150,6 +150,32 @@ final class AnnotationTextLayoutTests: XCTestCase {
                        accuracy: 0.01)
     }
 
+    // MARK: - 输入法组词
+
+    /// 组词里的文字也算内容，框要跟着长：组词（setMarkedText）不走 didChangeText，
+    /// 2026-12-09 测试机实测编辑框宽度停在空框的 16pt，拼音被框裁掉
+    func testMarkedTextGrowsTheEditorBox() {
+        let editor = AnnotationTextEditorView.makeTextView(initialText: "", fontSize: fontSize,
+                                                           color: .red, containerWidth: 300)
+        XCTAssertEqual(editor.frame.width, 2 * AnnotationTextLayout.horizontalPadding, accuracy: 0.5, "空框只有内边距宽")
+
+        editor.setMarkedText("ni hao", selectedRange: NSRange(location: 6, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        let expected = AnnotationTextLayout.boxSize(text: "ni hao", fontSize: fontSize, containerWidth: 300).width
+        XCTAssertEqual(editor.frame.width, expected, accuracy: 0.5, "组词后框宽跟着拼音长")
+
+        editor.unmarkText()
+        XCTAssertEqual(editor.frame.width, expected, accuracy: 0.5, "上屏 / 取消组词后框仍然包得住文字")
+
+        // 输入法上屏（输入上下文调 insertText）：同样要重量（didChangeText）
+        (editor as NSTextInputClient).insertText("你好", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.string, "ni hao你好")
+        XCTAssertEqual(editor.frame.width,
+                       AnnotationTextLayout.boxSize(text: "ni hao你好", fontSize: fontSize, containerWidth: 300).width,
+                       accuracy: 0.5, "上屏之后框跟着长")
+    }
+
     // MARK: - 所见即所得钉子
 
     /// 编辑器（NSTextView, TextKit 1）与 AnnotationTextLayout 的排版必须逐字形相等——

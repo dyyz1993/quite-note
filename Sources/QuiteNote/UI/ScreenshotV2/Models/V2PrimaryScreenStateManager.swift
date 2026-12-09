@@ -154,13 +154,23 @@ class V2PrimaryScreenStateManager: ObservableObject {
         syncTextEditingHotkey()
     }
 
-    /// 编辑期间的 Esc：组词态归输入法（取消组词，不结束编辑）；否则结束编辑并保留文字
+    /// Carbon 热键拿到 Esc（事件不会再进应用）：组词态转交输入法（只取消组词，不结束编辑）；
+    /// 否则结束编辑并保留文字
     func handleTextEditingEscape() {
         if activeTextEditor?.hasMarkedText() == true {
             activeTextEditor?.forwardEscapeToInputContext()
             return
         }
         finishTextEditing()
+    }
+
+    /// local monitor 拿到 Esc（事件还会继续走输入法和响应链）：组词态原样放行、交给输入法；
+    /// 否则结束编辑。返回 true = 已经处理、事件吃掉；false = 把事件放回去
+    @discardableResult
+    func handleTextEditingEscapeFromKeyMonitor() -> Bool {
+        guard activeTextEditor?.hasMarkedText() != true else { return false }
+        finishTextEditing()
+        return true
     }
 
     /// 开始编辑一条文字：先结束正在编辑的那条（没有就什么都不做）→ 元素还不在列表里就加进去（新建的空框）
