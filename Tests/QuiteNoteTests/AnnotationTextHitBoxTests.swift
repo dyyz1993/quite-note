@@ -44,19 +44,21 @@ final class AnnotationTextHitBoxTests: XCTestCase {
         XCTAssertEqual(rect.height, expected.height, accuracy: 0.01)
     }
 
-    /// 显式换行：高度 = 2 × 行高 + 1 × 行距 + 2 × 垂直内边距（行高按本机字形度量自适应）；
-    /// 宽度取最宽行
+    /// 显式换行：命中框 = 这段文字真实排版的框尺寸；两行比一行高；宽度取最宽行
     func testMultilineUsesRealLineHeights() {
-        let rect = V2ScreenshotView.textBoundingRect(for: makeTextElement("你\n你好你好"))
-        let singleLineHeight = AnnotationTextLayout.contentSize(text: "你", fontSize: 20, containerWidth: 10_000).height
-        let lineSpacing = 20 * 0.3
-        // TextKit 里 lineSpacing 只出现在行与行之间（不叠在最后一行上）
-        XCTAssertEqual(rect.height, 2 * singleLineHeight + lineSpacing + 12, accuracy: 1.0,
-                       "两行高度 = 2 × 行高 + 1 × 行距 + 2 × 垂直内边距")
-        let widest = AnnotationTextLayout.contentSize(
+        let text = "你\n你好你好"
+        let element = makeTextElement(text)
+        let rect = V2ScreenshotView.textBoundingRect(for: element)
+        let expected = AnnotationTextLayout.boxSize(
+            text: text, fontSize: 20,
+            containerWidth: AnnotationTextLayout.unwrappedContainerWidth(text: text, fontSize: 20))
+        XCTAssertEqual(rect.width, expected.width, accuracy: 0.01)
+        XCTAssertEqual(rect.height, expected.height, accuracy: 0.01)
+        let singleLine = AnnotationTextLayout.boxSize(
             text: "你好你好", fontSize: 20,
-            containerWidth: AnnotationTextLayout.unwrappedContainerWidth(text: "你好你好", fontSize: 20)).width
-        XCTAssertEqual(rect.width, widest + 16, accuracy: 0.5, "宽度取最宽行")
+            containerWidth: AnnotationTextLayout.unwrappedContainerWidth(text: "你好你好", fontSize: 20))
+        XCTAssertGreaterThan(rect.height, singleLine.height, "两行比一行高")
+        XCTAssertEqual(rect.width, singleLine.width, accuracy: 0.5, "宽度取最宽行")
     }
 
     /// 有排版快照的元素：直接用快照，不再现量

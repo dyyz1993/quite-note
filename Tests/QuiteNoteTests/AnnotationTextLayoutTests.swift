@@ -10,18 +10,24 @@ final class AnnotationTextLayoutTests: XCTestCase {
 
     // MARK: - 折行
 
-    /// 窄容器：20 个全角字折成两行。期望行数与行高都按本机实测字形度量自适应推算
-    /// （系统回退字体的全角字宽随版本在 0.96~1.0em 之间浮动，不能写死"每行 10 字"）
+    /// 窄容器：20 个全角字折成两行——高度和「显式换成两行」的同一份文字一样，且比一行多
+    /// （不断言具体像素：行高随回退字体走，中文一行 20pt、英文一行 23pt，2026-12-09 实测）
     func testNarrowContainerWrapsToTwoLines() {
-        let text = String(repeating: "你", count: 20)
+        let line = String(repeating: "你", count: 10)
+        let explicitTwoLines = AnnotationTextLayout.contentSize(text: line + "\n" + line, fontSize: fontSize, containerWidth: 10_000)
         let single = AnnotationTextLayout.contentSize(text: "你", fontSize: fontSize, containerWidth: 10_000)
-        let wrapped = AnnotationTextLayout.contentSize(text: text, fontSize: fontSize, containerWidth: 210)
-        let perLine = max(1, Int((210 / max(single.width, 1)).rounded(.down)))
-        let lines = Int((CGFloat(text.count) / CGFloat(perLine)).rounded(.up))
-        let lineSpacing = fontSize * 0.3
-        let expectedHeight = CGFloat(lines) * single.height + CGFloat(lines - 1) * lineSpacing
-        XCTAssertEqual(wrapped.height, expectedHeight, accuracy: 1.0, "应折成 \(lines) 行（行与行之间加行距）")
+        let wrapped = AnnotationTextLayout.contentSize(text: line + line, fontSize: fontSize, containerWidth: 210)
+        XCTAssertEqual(wrapped.height, explicitTwoLines.height, accuracy: 0.5, "折成两行后的高度应等于显式换行的两行")
+        XCTAssertGreaterThan(wrapped.height, single.height + fontSize * 0.3, "不止一行")
         XCTAssertLessThanOrEqual(wrapped.width, 210 + 0.5, "折行后内容宽不得超过容器宽")
+    }
+
+    /// 单个中文行的内容高就是字面的行高（PingFang 一行 20pt），不被兜底值垫高——
+    /// 虚高的框会让编辑框上下留白不对称（2026-12-09 单测在 CI 上红过一次才发现）
+    func testSingleChineseLineIsNotPaddedToFallbackHeight() {
+        let single = AnnotationTextLayout.contentSize(text: "你好世界", fontSize: fontSize, containerWidth: 10_000)
+        XCTAssertEqual(single.height, 20, accuracy: 1.0, "字号 20 的中文一行约 20pt")
+        XCTAssertLessThan(single.height, AnnotationTextLayout.lineHeight(fontSize: fontSize), "中文行比标注字体的默认行高还矮，不该被垫到 23+6")
     }
 
     /// 宽容器：一行放得下，高度就是单行高
@@ -86,7 +92,7 @@ final class AnnotationTextLayoutTests: XCTestCase {
         XCTAssertEqual(placed.origin.x, 756, accuracy: 0.01, "rightLimit(892) - minWidth(120) - 2×8")
         XCTAssertEqual(placed.containerWidth, 120, accuracy: 0.01)
         // 框右缘（含内边距）正好贴住 rightLimit
-        XCTAssertEqual(placed.origin.x + placed.containerWidth + AnnotationTextLayout.horizontalPadding,
+        XCTAssertEqual(placed.origin.x + placed.containerWidth + 2 * AnnotationTextLayout.horizontalPadding,
                        selection.maxX - AnnotationTextLayout.horizontalPadding, accuracy: 0.01)
         assertPlacementStaysInsideSelection(placed, selection: selection)
     }

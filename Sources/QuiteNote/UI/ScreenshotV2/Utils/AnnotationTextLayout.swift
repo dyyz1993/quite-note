@@ -38,10 +38,12 @@ enum AnnotationTextLayout {
         ]
     }
 
-    /// 单行行高。NSFont 没有 lineHeight，TextKit 的行高以
-    /// NSLayoutManager.defaultLineHeight 为准（= ascender - descender + leading）
+    /// 标注字体的默认行高（ascender − descender + leading，字号 20 时是 23）。
+    /// 只给「空框保底一行高」和「落点计算里一行至少多高」用——实际行高随文字的回退字体走：
+    /// 中文落在 PingFang，一行只有 20pt（字号 20 时），英文一行 23pt；行距只加在行与行之间。
+    /// 所以非空文本的内容尺寸一律按真实排版量，不要拿这个值去兜底（否则单个中文行的框会比字高出 9pt）
     static func lineHeight(fontSize: CGFloat) -> CGFloat {
-        NSLayoutManager().defaultLineHeight(for: font(size: fontSize)) + fontSize * 0.3
+        NSLayoutManager().defaultLineHeight(for: font(size: fontSize))
     }
 
     // MARK: - TextKit 排版
@@ -61,15 +63,14 @@ enum AnnotationTextLayout {
         return (storage, layoutManager, container)
     }
 
-    /// 内容尺寸（不含内边距）。空文本（或排版结果不足一行）保住一行高度：
+    /// 内容尺寸（不含内边距），按真实排版量。空文本保住一行高度：
     /// 编辑框不能塌成细条（旧版空框只有一条 2pt 细线就是这个原因）
     static func contentSize(text: String, fontSize: CGFloat, containerWidth: CGFloat) -> CGSize {
         let kit = makeTextKit(text: text, fontSize: fontSize, color: .black, containerWidth: containerWidth)
         kit.layoutManager.ensureLayout(for: kit.container)
         var size = kit.layoutManager.usedRect(for: kit.container).size
-        let minHeight = lineHeight(fontSize: fontSize)
-        if size.height < minHeight {
-            size.height = minHeight
+        if text.isEmpty {
+            size.height = max(size.height, lineHeight(fontSize: fontSize))
         }
         return size
     }
