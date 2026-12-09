@@ -678,7 +678,7 @@
     "action": "key",
     "selector": "screenshot_text.selection_range",
     "keys": "ArrowLeft (keycode 123) x2, then type X (Unicode-string event)",
-    "expect": "AXSelectedTextRange == (3,0) after the arrows and AXValue == 你好X世界 after the X — the caret is real and typing lands at the insertion point, not at the end (the pre-#181 editor had no insertion point)"
+    "expect": "AXSelectedTextRange == (2,0) after the arrows (the caret moved back from the end), AXValue == 你好X世界 and AXSelectedTextRange == (3,0) after the X — the caret is real and typing lands at the insertion point, not at the end"
    },
    {
     "action": "archive",

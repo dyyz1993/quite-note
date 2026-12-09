@@ -2882,7 +2882,8 @@ def smoke_screenshot_text(run: Run, driver: AXDriver) -> str:
     （选中高亮 + 76pt，主栏变宽 234 核对到位）→ 选区里点一下 → 出现 AXTextArea 且 AXFocused。
     断言（AX 值为主，工具栏仍靠像素锚定）：
     - 打字进编辑框：按键事件挂 Unicode 串直接落字，不经输入法（CGEventKeyboardSetUnicodeString）
-    - 光标是真的：←← 后 AXSelectedTextRange=(3,0)，再打 X 落在插入点 → 你好X世界
+    - 光标是真的：←← 后 AXSelectedTextRange=(2,0)（插入点从末尾回到第 2 个字后），再打 X 落在插入点 →
+      你好X世界 且插入点变成 (3,0)
     - ⌘A 全选 = (0,5)；⌘C 复制的是文字（public.utf8-plain-text）且截图会话不结束
     - Esc 只结束编辑：编辑框消失、会话还在、AX 树里没有旧实现的「再按一次退出」提示
     - 切回光标工具，双击那条文字（cliclick dc）→ 编辑框重新出现，里面是落稿的文字
@@ -2959,11 +2960,13 @@ def smoke_screenshot_text(run: Run, driver: AXDriver) -> str:
             _key_event(SCREENSHOT_TEXT_KEY_LEFT)
             time.sleep(0.12)
         caret = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)[0]["selected"]
-        assert caret == (3, 0), f"←← 之后插入点不在第 3 个字后：AXSelectedTextRange={caret}（应为 (3, 0)）"
+        assert caret == (2, 0), f"←← 之后插入点没有从末尾回到第 2 个字后：AXSelectedTextRange={caret}（应为 (2, 0)）"
         _key_event(SCREENSHOT_TEXT_KEY_A, chars="X")
         time.sleep(0.25)
         typed = _editor_value()
         assert typed == "你好X世界", f"打字没落在插入点：AXValue={typed!r}（应为 '你好X世界'，落在末尾 = 光标是假的）"
+        caret_after = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)[0]["selected"]
+        assert caret_after == (3, 0), f"打完 X 插入点应跟着前移：AXSelectedTextRange={caret_after}（应为 (3, 0)）"
         p_typed = _snap_overlay(run, "text_typed", prefix="screenshot-text")
         frames.append(Path(p_typed).name)
 

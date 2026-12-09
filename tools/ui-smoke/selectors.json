@@ -126,7 +126,7 @@
   "selection_range": {
    "type": "ax_selected_text_range",
    "unit": "UTF-16 (location, length)",
-   "note": "read back after the two ArrowLefts (must be (3,0)) and after ⌘A (must be (0,5))"
+   "note": "read back after the two ArrowLefts (must be (2,0): the caret moved back from the end), after the X (must be (3,0)) and after ⌘A (must be (0,5))"
   },
   "copy_clipboard": {
    "type": "pasteboard",
