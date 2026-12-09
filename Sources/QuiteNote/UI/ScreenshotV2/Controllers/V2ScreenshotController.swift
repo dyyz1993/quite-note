@@ -362,7 +362,8 @@ class V2ScreenshotController {
             sessionActivity = nil
         }
 
-        // ⚠️ 关闭调试模式时也重置全局状态
+        // ⚠️ 关闭调试模式时也重置全局状态。
+        // reset() 会顺带清编辑器引用并卸 Esc 热键（6001），会话结束必走到这里，热键一定被卸
         V2PrimaryScreenStateManager.shared.reset()
     }
 
@@ -394,31 +395,44 @@ class V2ScreenshotController {
             // 只有在显示截图界面时才拦截
             guard !debugPanels.isEmpty else { return event }
 
-            // 处理 ESC (53)
-            if event.keyCode == 53 {
-                handleGlobalExitCommand()
-                return nil  // 阻止事件传递
-            }
-
-            // 处理 Command+C/S/O/R
+            // 键位分层：路由决策抽成纯函数 keyAction（可单测），这里只负责执行
+            let manager = V2PrimaryScreenStateManager.shared
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == .command {
-                if event.charactersIgnoringModifiers == "s" {
-                    NotificationCenter.default.post(name: NSNotification.Name("SaveScreenshot"), object: nil)
-                    return nil  // 阻止事件传递
-                } else if event.charactersIgnoringModifiers == "c" {
-                    NotificationCenter.default.post(name: NSNotification.Name("CopyScreenshot"), object: nil)
-                    return nil  // 阻止事件传递
-                } else if event.charactersIgnoringModifiers == "o" {
-                    NotificationCenter.default.post(name: NSNotification.Name("OCRScreenshot"), object: nil)
-                    return nil  // 阻止事件传递
-                } else if event.charactersIgnoringModifiers == "r" {
-                    NotificationCenter.default.post(name: NSNotification.Name("RecordScreenshot"), object: nil)
-                    return nil  // 阻止事件传递
-                }
-            }
+            // 用 charactersIgnoringModifiers 取字母：⌘ 组合下 characters 随键盘布局漂移，这个是稳定值
+            let editing = manager.isEditingText
+            let textSelectionActive = (manager.activeTextEditor?.selectedRange().length ?? 0) > 0
 
-            return event
+            switch keyAction(keyCode: event.keyCode,
+                             commandOnly: flags == .command,
+                             characters: event.charactersIgnoringModifiers,
+                             isEditingText: editing,
+                             textSelectionActive: textSelectionActive) {
+            case .passThrough:
+                return event   // ⌘V / ⌘A / ⌘Z / 普通字母等：归文本框（或原本就无行为）
+            case .finishTextEditing:
+                manager.finishTextEditing()
+                return nil
+            case .globalExit:
+                handleGlobalExitCommand()
+                return nil
+            case .save:
+                // 点工具栏保存等动作时编辑框可能还开着：先把正在打的字落稿再执行
+                manager.finishTextEditing()
+                NotificationCenter.default.post(name: NSNotification.Name("SaveScreenshot"), object: nil)
+                return nil
+            case .copy:
+                manager.finishTextEditing()
+                NotificationCenter.default.post(name: NSNotification.Name("CopyScreenshot"), object: nil)
+                return nil
+            case .ocr:
+                manager.finishTextEditing()
+                NotificationCenter.default.post(name: NSNotification.Name("OCRScreenshot"), object: nil)
+                return nil
+            case .record:
+                manager.finishTextEditing()
+                NotificationCenter.default.post(name: NSNotification.Name("RecordScreenshot"), object: nil)
+                return nil
+            }
         }
 
         // ✨ 新增：监听应用失去焦点事件，自动重新激活 Panel
@@ -498,6 +512,33 @@ class V2ScreenshotController {
         case exitNow
     }
 
+    /// 编辑文字时的键位路由（纯函数，可单测）。
+    /// 编辑文字时：Esc / ⌘S / ⌘O / ⌘R 被截图会话拿走（先落稿再执行），其余键（⌘C 选中文字时、
+    /// ⌘V / ⌘A / ⌘Z、字母…）原样放行归文本框；不编辑文字时一切照旧
+    enum ScreenshotKeyAction: Equatable {
+        case passThrough, finishTextEditing, globalExit, save, copy, ocr, record
+    }
+
+    static func keyAction(keyCode: UInt16, commandOnly: Bool, characters: String?,
+                          isEditingText: Bool, textSelectionActive: Bool) -> ScreenshotKeyAction {
+        // Esc（keyCode 53）：编辑文字时永远是"结束编辑"，绝不触发全局退出阶梯
+        if keyCode == 53 {
+            return isEditingText ? .finishTextEditing : .globalExit
+        }
+        guard commandOnly, let key = characters?.lowercased() else { return .passThrough }
+        switch key {
+        case "s": return .save
+        case "c":
+            // 编辑文字时 ⌘C 按下去毫无反应比「把截图复制走」更让人困惑；
+            // 选中了文字时复制文字是文本框的本能——只有没在编辑、或编辑中但文本框里
+            // 没有选区时，⌘C 才是把截图复制走
+            return (isEditingText && textSelectionActive) ? .passThrough : .copy
+        case "o": return .ocr
+        case "r": return .record
+        default: return .passThrough   // ⌘V / ⌘A / ⌘Z 等归文本框（或原本就无行为）
+        }
+    }
+
     static func escDecision(hasElements: Bool, lastEscPress: Date?, now: Date, hasSelection: Bool) -> V2EscDecision {
         if hasElements {
             if let last = lastEscPress, now.timeIntervalSince(last) < 2.0 {
@@ -513,6 +554,13 @@ class V2ScreenshotController {
 
     private static func handleGlobalExitCommand() {
         let manager = V2PrimaryScreenStateManager.shared
+
+        // 编辑文字时 Esc 永远是"结束编辑并保留文字"（local monitor / 面板 cancelOperation /
+        // Carbon 热键三条路都汇聚到这里），绝不走全局退出阶梯把整个会话关掉、字全丢
+        if manager.isEditingText {
+            manager.finishTextEditing()
+            return
+        }
 
         switch escDecision(hasElements: !manager.elements.isEmpty,
                            lastEscPress: manager.lastEscKeyPressTime,
