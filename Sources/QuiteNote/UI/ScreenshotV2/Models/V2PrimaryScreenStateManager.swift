@@ -163,9 +163,17 @@ class V2PrimaryScreenStateManager: ObservableObject {
         finishTextEditing()
     }
 
-    /// 开始编辑：切到文字工具（updateTool 开头会先落稿正在编辑的文字并清掉旧选中）→ 选中它 → 挂 Esc 热键
+    /// 开始编辑一条文字：先结束正在编辑的那条（没有就什么都不做）→ 元素还不在列表里就加进去（新建的空框）
+    /// → 切到文字工具、选中它 → 挂 Esc 热键。
+    /// ⚠️ 顺序不能反：finishTextEditing 的收尾会删掉"还没打过字的空框"，所以必须在新框被选中之前调；
+    /// 也不能先 addElement 再进来——addElement 会选中它，收尾就把它当空框删了
+    /// （2026-12-09 测试机实测：那样点一下根本建不出文字框，而单测当时没覆盖到）
     func beginTextEditing(_ element: DrawingElement) {
-        updateTool(.text)
+        finishTextEditing()
+        if !elements.contains(where: { $0.id == element.id }) {
+            elements.append(element)
+        }
+        selectedTool = .text
         selectedElementId = element.id
         syncTextEditingHotkey()
     }

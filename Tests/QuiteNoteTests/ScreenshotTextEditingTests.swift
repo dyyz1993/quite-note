@@ -53,6 +53,37 @@ final class ScreenshotTextEditingTests: XCTestCase {
         XCTAssertEqual(manager.selectedElementId, element.id)
     }
 
+    /// 新建的空框：进编辑之前它还不在列表里（视图不再先 addElement——那会让收尾把它当空框删掉）。
+    /// 2026-12-09 测试机实测的回归：点一下建不出文字框，当时没有任何单测覆盖"新框"
+    func testBeginTextEditingOnNewBlankBoxKeepsIt() {
+        var installed = false
+        V2PrimaryScreenStateManager.textEscapeHotkey = ({ installed = true; return true }, { installed = false })
+        let newBox = DrawingElement(tool: .text, points: [CGPoint(x: 10, y: 10)], color: .red,
+                                    lineWidth: 4, text: "", fontSize: 20)
+
+        manager.beginTextEditing(newBox)
+
+        XCTAssertTrue(manager.elements.contains { $0.id == newBox.id }, "新建的空框必须留在列表里")
+        XCTAssertTrue(manager.isEditingText)
+        XCTAssertEqual(manager.selectedTool, .text)
+        XCTAssertTrue(installed, "进入编辑要挂 Esc 热键")
+    }
+
+    /// 正在编辑一条没打过字的空框时开始编辑另一条：前一条按空框删掉，后一条进入编辑
+    func testSwitchingFromBlankBoxToAnotherTextRemovesTheBlankOne() {
+        let first = DrawingElement(tool: .text, points: [CGPoint(x: 10, y: 10)], color: .red,
+                                   lineWidth: 4, text: "", fontSize: 20)
+        let second = makeTextElement(text: "已有文字")
+        manager.elements = [second]
+        manager.beginTextEditing(first)
+
+        manager.beginTextEditing(second)
+
+        XCTAssertEqual(manager.elements.map(\.id), [second.id], "没打过字的前一条不留在成品里")
+        XCTAssertTrue(manager.isEditingText)
+        XCTAssertEqual(manager.selectedElementId, second.id)
+    }
+
     func testCommitBlankTextDeletesElement() {
         let element = makeTextElement(text: "")
         manager.elements = [element]

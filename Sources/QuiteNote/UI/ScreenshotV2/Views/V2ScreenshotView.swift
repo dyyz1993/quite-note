@@ -1202,7 +1202,8 @@ struct V2ScreenshotView: View {
                                     contentSize: AnnotationTextLayout.contentSize(
                                         text: "", fontSize: primaryScreenManager.fontSize,
                                         containerWidth: placed.containerWidth))
-                                primaryScreenManager.addElement(newElement)
+                                // 新框由 beginTextEditing 入列并选中（别先 addElement：它会把空框选成编辑态，
+                                // beginTextEditing 里的收尾就把它当空框删了）
                                 primaryScreenManager.beginTextEditing(newElement)
 
                                 // ✨ 确保当前窗口成为 Key Window 以接收键盘输入
