@@ -1,0 +1,245 @@
+import XCTest
+import AppKit
+import SwiftUI
+@testable import QuiteNote
+
+/// 文字编辑状态机 + 键位路由（keyAction 纯函数）测试
+/// Esc 热键在 setUp 里换成假实现：真注册是全系统独占的 Carbon 热键，会撞正在运行的正式版
+@MainActor
+final class ScreenshotTextEditingTests: XCTestCase {
+
+    private var manager: V2PrimaryScreenStateManager {
+        V2PrimaryScreenStateManager.shared
+    }
+
+    override func setUp() {
+        super.setUp()
+        manager.reset()
+        V2PrimaryScreenStateManager.textEscapeHotkey = ({ true }, {})
+    }
+
+    override func tearDown() {
+        manager.reset()
+        super.tearDown()
+    }
+
+    /// 已量好排版的文字元素
+    private func makeTextElement(text: String) -> DrawingElement {
+        var element = DrawingElement(tool: .text, points: [CGPoint(x: 10, y: 10)], color: .red,
+                                     lineWidth: 4, text: text, fontSize: 20)
+        AnnotationTextLayout.measure(element: &element)
+        return element
+    }
+
+    /// 无窗的假编辑器（NSTextView 可无窗创建）：只借它占住注册位，不产生真实键盘输入
+    @discardableResult
+    private func registerFakeEditor(initialText: String = "草稿") -> AnnotationTextView {
+        let editor = AnnotationTextEditorView.makeTextView(initialText: initialText, fontSize: 20,
+                                                           color: .red, containerWidth: 200)
+        manager.registerTextEditor(editor, finish: {})
+        return editor
+    }
+
+    // MARK: - 编辑态
+
+    func testBeginTextEditingEntersEditingState() {
+        let element = makeTextElement(text: "你好")
+        manager.elements = [element]
+
+        manager.beginTextEditing(element)
+
+        XCTAssertEqual(manager.selectedTool, .text)
+        XCTAssertTrue(manager.isEditingText)
+        XCTAssertEqual(manager.selectedElementId, element.id)
+    }
+
+    func testCommitBlankTextDeletesElement() {
+        let element = makeTextElement(text: "")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+
+        manager.commitTextEditing(id: element.id, text: "   ",
+                                  layout: AnnotationTextLayoutInfo(containerWidth: 200, contentSize: .zero),
+                                  origin: CGPoint(x: 1, y: 1))
+
+        XCTAssertTrue(manager.elements.isEmpty, "落稿全是空白 → 元素应被删掉（空框不留在成品里）")
+        XCTAssertFalse(manager.isEditingText)
+        XCTAssertNil(manager.selectedElementId)
+    }
+
+    func testCommitTextWritesBackTextLayoutAndOrigin() {
+        let element = makeTextElement(text: "")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        let layout = AnnotationTextLayoutInfo(containerWidth: 200, contentSize: CGSize(width: 100, height: 29))
+
+        manager.commitTextEditing(id: element.id, text: "你好", layout: layout, origin: CGPoint(x: 42, y: 43))
+
+        XCTAssertEqual(manager.elements.count, 1)
+        XCTAssertEqual(manager.elements[0].text, "你好")
+        XCTAssertEqual(manager.elements[0].textLayout, layout)
+        XCTAssertEqual(manager.elements[0].points, [CGPoint(x: 42, y: 43)])
+        XCTAssertNil(manager.selectedElementId)
+    }
+
+    func testFinishTextEditingCallsHandlerAndIsRepeatable() {
+        let element = makeTextElement(text: "你好")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        var finishCount = 0
+        let editor = AnnotationTextEditorView.makeTextView(initialText: "草稿", fontSize: 20,
+                                                           color: .red, containerWidth: 200)
+        manager.registerTextEditor(editor, finish: { finishCount += 1 })
+
+        manager.finishTextEditing()
+        manager.finishTextEditing()   // 连续调两次不崩
+        XCTAssertEqual(finishCount, 2)
+
+        // 编辑器注销后：handler 不再被调，只清编辑态
+        manager.unregisterTextEditor(editor)
+        manager.finishTextEditing()
+        XCTAssertEqual(finishCount, 2)
+        XCTAssertNil(manager.selectedElementId, "编辑器已被撤销 → 只清编辑态")
+    }
+
+    func testUnregisterOnlyClearsWhenRegisteredEditorMatches() {
+        let editor = registerFakeEditor()
+        let other = AnnotationTextEditorView.makeTextView(initialText: "", fontSize: 20,
+                                                          color: .red, containerWidth: 200)
+
+        manager.unregisterTextEditor(other)   // 注册的不是它 → 不动
+        XCTAssertNotNil(manager.activeTextEditor)
+
+        manager.unregisterTextEditor(editor)   // 是它 → 清掉
+        XCTAssertNil(manager.activeTextEditor)
+        XCTAssertNil(manager.finishTextEditingHandler)
+    }
+
+    func testSwitchingToolCommitsDraftFirst() {
+        let element = makeTextElement(text: "")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        let origin = element.points[0]
+        let editor = AnnotationTextEditorView.makeTextView(initialText: "", fontSize: 20,
+                                                           color: .red, containerWidth: 200)
+        manager.registerTextEditor(editor, finish: {
+            self.manager.commitTextEditing(id: element.id, text: "落稿文字",
+                                           layout: AnnotationTextLayoutInfo(containerWidth: 200, contentSize: CGSize(width: 80, height: 29)),
+                                           origin: origin)
+        })
+
+        manager.updateTool(.cursor)
+
+        XCTAssertEqual(manager.elements.first?.text, "落稿文字", "切工具前应先把草稿落稿")
+        XCTAssertEqual(manager.selectedTool, .cursor)
+        XCTAssertFalse(manager.isEditingText)
+    }
+
+    func testResetClearsEditorReferences() {
+        _ = registerFakeEditor()
+
+        manager.reset()
+
+        XCTAssertNil(manager.activeTextEditor)
+        XCTAssertNil(manager.finishTextEditingHandler)
+        XCTAssertFalse(manager.isEditingText)
+    }
+
+    func testEscapeWithoutMarkedTextFinishesEditing() {
+        let element = makeTextElement(text: "你好")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        var finished = false
+        let editor = AnnotationTextEditorView.makeTextView(initialText: "草稿", fontSize: 20,
+                                                           color: .red, containerWidth: 200)
+        manager.registerTextEditor(editor, finish: { finished = true })
+
+        manager.handleTextEditingEscape()   // 假编辑器没有组词 → 直接结束编辑
+
+        XCTAssertTrue(finished)
+    }
+
+    // MARK: - 键位路由（keyAction 纯函数）
+
+    /// Esc：编辑文字时 = 结束编辑；不在编辑时 = 全局退出阶梯
+    func testKeyActionEscapeDependsOnEditingState() {
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 53, commandOnly: false, characters: "\u{1b}",
+                                             isEditingText: true, textSelectionActive: false),
+            .finishTextEditing)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 53, commandOnly: false, characters: "\u{1b}",
+                                             isEditingText: false, textSelectionActive: false),
+            .globalExit)
+    }
+
+    /// ⌘C：编辑中且有选区 = 复制文字（归文本框）；编辑中无选区 / 不在编辑 = 复制截图
+    func testKeyActionCommandCDependsOnTextSelection() {
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 8, commandOnly: true, characters: "c",
+                                             isEditingText: true, textSelectionActive: true),
+            .passThrough, "编辑中且有选区 → ⌘C 归文本框（复制文字）")
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 8, commandOnly: true, characters: "c",
+                                             isEditingText: true, textSelectionActive: false),
+            .copy, "编辑中但没选区 → ⌘C 把截图复制走（落稿先行，正在打的字不丢）")
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 8, commandOnly: true, characters: "c",
+                                             isEditingText: false, textSelectionActive: false),
+            .copy)
+    }
+
+    /// ⌘S / ⌘O / ⌘R：编辑中也照常触发（monitor 会先落稿再执行）
+    func testKeyActionSaveOcrRecordAlwaysIntercepted() {
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 1, commandOnly: true, characters: "s",
+                                             isEditingText: true, textSelectionActive: true),
+            .save)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 31, commandOnly: true, characters: "o",
+                                             isEditingText: true, textSelectionActive: false),
+            .ocr)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 15, commandOnly: true, characters: "r",
+                                             isEditingText: true, textSelectionActive: false),
+            .record)
+    }
+
+    /// 其余键一律放行：⌘V / ⌘A / ⌘Z 归文本框，普通字母归输入
+    func testKeyActionOtherKeysPassThrough() {
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 9, commandOnly: true, characters: "v",
+                                             isEditingText: true, textSelectionActive: false),
+            .passThrough)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 0, commandOnly: true, characters: "a",
+                                             isEditingText: true, textSelectionActive: false),
+            .passThrough)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 6, commandOnly: true, characters: "z",
+                                             isEditingText: true, textSelectionActive: false),
+            .passThrough)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 18, commandOnly: false, characters: "1",
+                                             isEditingText: true, textSelectionActive: false),
+            .passThrough)
+    }
+
+    // MARK: - 字号重量
+
+    /// 档位改字号后 textLayout 必须重新量（折行宽度沿用原值，高度随字号增长）
+    func testUpdateElementSizeRemeasuresTextLayout() throws {
+        let element = makeTextElement(text: String(repeating: "字", count: 10))
+        manager.elements = [element]
+        let oldHeight = try XCTUnwrap(manager.elements[0].textLayout).contentSize.height
+
+        manager.updateElementSize(element.id, level: 3)   // → 36 号
+
+        XCTAssertEqual(manager.elements[0].fontSize, 36)
+        let newLayout = try XCTUnwrap(manager.elements[0].textLayout)
+        let expected = AnnotationTextLayout.contentSize(text: element.text, fontSize: 36,
+                                                        containerWidth: newLayout.containerWidth)
+        XCTAssertEqual(newLayout.contentSize.height, expected.height, accuracy: 0.01)
+        XCTAssertGreaterThan(newLayout.contentSize.height, oldHeight, "同一折行宽度下字号变大，高度应增长")
+    }
+}
