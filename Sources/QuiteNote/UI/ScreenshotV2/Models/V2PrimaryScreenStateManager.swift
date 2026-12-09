@@ -106,9 +106,13 @@ class V2PrimaryScreenStateManager: ObservableObject {
     )
 
     /// 编辑态 ↔ Esc 热键同步：编辑中装、结束编辑卸。
+    /// **组词期间不装**：组词时按 Esc 是要取消这几个字，得让真正的按键事件先到输入法。
+    /// Carbon 热键会在系统层把按键吃掉、输入法收不到；转交一个合成事件，系统拼音和微信输入法
+    /// 实测都不认（2026-12-09 测试机）。组词结束（上屏 / 取消）文本视图回调 textCompositionChanged，再装回去。
     /// 注册失败（返回 false）不致命——local monitor（keyAction）那条路仍然兜底
     private func syncTextEditingHotkey() {
-        if isEditingText {
+        let shouldInstall = isEditingText && activeTextEditor?.hasMarkedText() != true
+        if shouldInstall {
             if !isTextEscapeHotkeyInstalled {
                 isTextEscapeHotkeyInstalled = Self.textEscapeHotkey.install()
             }
@@ -116,6 +120,11 @@ class V2PrimaryScreenStateManager: ObservableObject {
             Self.textEscapeHotkey.remove()
             isTextEscapeHotkeyInstalled = false
         }
+    }
+
+    /// 文本视图进入 / 退出组词后调用：重新同步 Esc 热键
+    func textCompositionChanged() {
+        syncTextEditingHotkey()
     }
 
     /// 注册编辑中的文本视图与落稿入口（编辑器创建时调用，可替换旧注册）
@@ -154,8 +163,9 @@ class V2PrimaryScreenStateManager: ObservableObject {
         syncTextEditingHotkey()
     }
 
-    /// Carbon 热键拿到 Esc（事件不会再进应用）：组词态转交输入法（只取消组词，不结束编辑）；
-    /// 否则结束编辑并保留文字
+    /// Carbon 热键拿到 Esc（事件不会再进应用）：结束编辑并保留文字。
+    /// 组词期间热键是摘掉的（见 syncTextEditingHotkey），走到这里时基本不在组词；
+    /// 真撞上组词态（输入法回调有延迟）就转交给输入法，只取消组词、不结束编辑
     func handleTextEditingEscape() {
         if activeTextEditor?.hasMarkedText() == true {
             activeTextEditor?.forwardEscapeToInputContext()

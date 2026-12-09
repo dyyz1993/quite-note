@@ -102,6 +102,10 @@ struct AnnotationTextEditorView: NSViewRepresentable {
                 coordinator.parent.boxSize = size
             }
         }
+        // 组词开始 / 结束 → 重新同步 Esc 热键（组词期间把 Esc 让给输入法）
+        view.onCompositionChanged = { [weak stateManager] _ in
+            stateManager?.textCompositionChanged()
+        }
         // 同步注册：Esc 组词态判定与落稿入口都从 stateManager 拿（Esc 可能不经过本视图——
         // Carbon 热键 / local monitor / 面板 cancelOperation 三条路都汇聚在状态机）
         stateManager.registerTextEditor(view, finish: { [weak coordinator] in
@@ -173,6 +177,7 @@ struct AnnotationTextEditorView: NSViewRepresentable {
         // 清回调，避免 dismantle 之后闭包再被触发 / 持有视图
         view.onFinish = nil
         view.onSizeChange = nil
+        view.onCompositionChanged = nil
         view.delegate = nil
         coordinator.textView = nil
     }
@@ -282,10 +287,20 @@ final class AnnotationTextView: NSTextView {
         onFinish?(string, contentSizeValue)
     }
 
+    /// 组词状态变化（进入 / 退出组词）的回调，参数 = 现在是否在组词。
+    /// 编辑期间 Esc 挂着 Carbon 热键，而热键会在系统层把按键吃掉、输入法收不到——
+    /// 所以组词期间要临时摘掉热键，把 Esc 让给输入法（见 V2PrimaryScreenStateManager.syncTextEditingHotkey）
+    var onCompositionChanged: ((Bool) -> Void)?
+
+    private func notifyCompositionChanged() {
+        onCompositionChanged?(hasMarkedText())
+    }
+
     /// 每次文本变化后重量：直接挂在 didChangeText 上，不依赖委托回调（键盘输入、粘贴、输入法上屏都走这里）
     override func didChangeText() {
         super.didChangeText()
         resize()
+        notifyCompositionChanged()
     }
 
     /// 输入法组词（setMarkedText / unmarkText）不走 didChangeText；
@@ -295,11 +310,13 @@ final class AnnotationTextView: NSTextView {
     override func setMarkedText(_ string: Any?, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         resize()
+        notifyCompositionChanged()
     }
 
     override func unmarkText() {
         super.unmarkText()
         resize()
+        notifyCompositionChanged()
     }
 
     /// 把 Esc 原样交给输入法处理（组词态专用，Carbon 热键那条路才会走到这里）。
