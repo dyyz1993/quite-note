@@ -76,6 +76,12 @@ struct AnnotationTextEditorView: NSViewRepresentable {
 
         view.textFontSize = fontSize
         view.resize()
+        // 编辑框的虚线描边画在自己的子视图上（盖在字上面、不拦点击）。不套 SwiftUI 的 .overlay：
+        // 标注层外面有 clipShape，SwiftUI 的 overlay 在这种平台视图上不显示——2026-12-09 测试机取证帧里
+        // 框附近一个描边像素都没有，空框就只剩一根光标，看不出"这里是编辑框"
+        let frame = AnnotationEditingFrameView(frame: view.bounds)
+        frame.autoresizingMask = [.width, .height]
+        view.addSubview(frame)
         return view
     }
 
@@ -307,6 +313,26 @@ final class AnnotationTextView: NSTextView {
     }
 }
 
+// MARK: - 编辑框描边
+
+/// 编辑框的虚线描边：`AnnotationTextView` 的子视图，只描边不填充（字的样子和提交后完全一致），
+/// 不参与点击命中（点在框里照常落到文字上）
+final class AnnotationEditingFrameView: NSView {
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                                xRadius: AnnotationTextLayout.cornerRadius,
+                                yRadius: AnnotationTextLayout.cornerRadius)
+        path.lineWidth = 1
+        path.setLineDash([4, 3], count: 2, phase: 0)
+        NSColor(Color.themeOverlaySelected).setStroke()
+        path.stroke()
+    }
+}
+
 // MARK: - 编辑框容器
 
 /// 文字编辑框的 SwiftUI 容器：定位（origin）、折行宽度、框尺寸都由它持有，
@@ -352,11 +378,7 @@ struct AnnotationTextEditorContainer: View {
             }
         )
         .frame(width: boxSize.width, height: boxSize.height)
-        // 编辑框虚线描边：只描边不填充，字的样子和提交后完全一致
-        .overlay(
-            RoundedRectangle(cornerRadius: AnnotationTextLayout.cornerRadius)
-                .strokeBorder(Color.themeOverlaySelected, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        )
+        // 编辑框的虚线描边由文本视图自己的子视图画（见 makeTextView），这里不再套 .overlay
         .offset(x: origin.x, y: origin.y)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: boxSize) { newSize in
