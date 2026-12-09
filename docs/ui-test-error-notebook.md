@@ -498,25 +498,7 @@
   3. r7 的帧是整张卡片：报告 `title y=413pt, status row bottom y=539pt`。**「元素进了内容区」要说清楚是元素的哪一部分**——要让人看见的东西是哪一行，就拿那一行做判据。
   4. lab 的占用闸门比项目的 CI 闸门严（多查别的 ssh 会话和 Chrome 进程）。用户的口径是「只有无头自动化在跑 = 测试机是空的」；确认邻居都是 `--headless`、屏幕上没有它们的窗口、这一次的 driver 不碰 Chrome 之后，用 `QN_ALLOW_SSH=1 QN_ALLOW_CHROME=1` 自己担保放行，别死等（这次为它等了 20 多分钟）。
 - Evidence: lab r5 `quick-entry-1796503701.png`（菜单开着）、r6 `quick-entry-services-card-1796505362.png`（半张卡）、r7 `quick-entry-services-card-1796506210.png`（整张卡）
-PY
-python3 - <<'PY'
-from pathlib import Path
-p = Path("docs/ui-test-run-index.md")
-s = p.read_text(encoding="utf-8")
-anchor = "- 每张截图带说明、「本轮重点 / 基础回归」分段的画廊：<https://dyyz1993.github.io/quite-note/ui-evidence/>。"
-assert s.count(anchor) == 1
-new = ("- **套件 1.10.0（PR #60，2026-12-06 起）**：\n"
-       "  - `shortcuts-actions` 加查 `pbs -read_bundle`——系统认不认「存入 Quite Note」这个服务的声明。只证明声明被系统读到，**不证明服务菜单里真的出现**（那要先在系统设置里勾一次，是单独的探针阶段，不进默认冒烟）。\n"
-       "  - `quick-entry` 把「服务菜单要勾选一次」整张卡滚进内容区再拍一张（`quick-entry-services-card`）：标题和它下面的状态行都要落在内容区里，页面滚不动就按实际位置判；卡片里的状态（已启用 / 还没勾选 / 只勾了一处）取决于测试机的系统设置，只记进报告不断言。开头先把前面用例留下的状态菜单收掉（单独跑这个用例时 `quitenote://` 送不到）。\n"
-       "  - 报告在计划用例数跑满之前抬头只写 `IN PROGRESS`（已跑 N / 计划 M），driver 收尾才出结论。\n"
-       + anchor)
-p.write_text(s.replace(anchor, new), encoding="utf-8")
-print("scope bullets added")
-PY
-git status --short
-__zcode_status=$?
-if [ "$__zcode_status" -eq 0 ]; then pwd -P > '/var/folders/j9/bv0n54t96556fycmy511r2rc0000gn/T/zcode-fd5bc829-5ada-4b97-8c62-7573d87c45d0-cwd'; fi
-exit "$__zcode_status"
+
 ## 2026-12-06 · 系统权限弹窗挡住 CI 冒烟 4 个多小时：闸门拦得对，授权框不能替用户点
 
 - Version / Commit / Run: main @ 943ce3f（run 47573838032；attempt 1 被拦，重排后 attempt 2 PASS）
@@ -527,3 +509,23 @@ exit "$__zcode_status"
   2. 用户点掉后重跑也不是立即过：关弹窗那一下算键鼠输入，闸门有 120 秒冷却；接着屏幕上又留着微信窗口，继续拦。最终 09:48:55 三项全过（空闲 >120s、屏幕无别的窗口、runner 空闲）才重排成功。
   3. 排队等测试机的 watcher 用 `check_host_idle.py --json` 只读轮询即可，不用改闸门；被拦的 run 用 `gh run rerun <id> --failed`（复用 Dev 产物，只重跑冒烟 job）。
 - Evidence: run 47573838032 attempt 1 的 job 日志（`foreign_windows: {universalAccessAuthWarn: 1}`，exit 3）；attempt 2 报告 `ui-20261206-014945-943ce3fa` PASS；弹窗文字经 AX 只读读取
+
+## 2026-12-09 · 文字工具探针：在「全选的文字」上做合成点击，App 进了拖放跟踪会话（键盘 / 取证通道全哑）
+
+- Version / Commit / Run: main 当时的 Dev 包（构建参数 `4f9ef609`）/ 手工探针 `screenshot_text_probe.py`，测试机 lab `red-a`
+- Symptom: 旧文字工具里按回车（旧实现 = 整段全选）后用 cua 在选中的文字上点一下，之后 Esc ×6、⌘C 都关不掉截图会话；App 自己的 `UIEvidenceCaptureService` 不再回帧（`evidence frame not written`）；看门狗每秒照常 `orderFrontRegardless`（统一日志里 `order window` 一秒一条），文件日志里没有 `[Hang]`，下一阶段的状态菜单也打不开
+- Root cause: **推断**（没抓到调用栈）：鼠标按在全选的文字上时 AppKit 会准备文字拖放，合成点击的按下 / 抬起之间让它进了拖放跟踪循环（eventTracking 一类的模式）——默认模式的定时器不跑、键盘事件不派发，`.common` 模式的看门狗定时器照跑，所以"活着但不响应"
+- Fix: 探针 `finish()` 在键盘关不掉时用真鼠标点工具栏「复制」钮（一下点击就解开了跟踪循环）；会话已经关了的步骤不再请求取证帧
+- Prevention: 要点进文字框之前先把选区收掉（按一下 →）；写探针时合成点击别落在"全选的文字"上
+- Evidence: 测试机 `/tmp/qn-text-lab/runs/red-a`（易失）；`driver.stdout.log` 里 `SUMMARY {"caret": "closed-by-esc", "multiline": "STILL-OPEN", "keys": "STILL-OPEN"}`
+- Status: open（根因是推断；真实用户的点击会不会踩到没验证）
+
+## 2026-12-09 · 测试机上 `log` 不是 `/usr/bin/log`：zsh 内建同名，查统一日志连查三次都是 0 行
+
+- Version / Commit / Run: 手工排查上一条时
+- Symptom: `ssh xyz-mac 'log show --predicate …'` 连查三次都 0 行，换成不带条件、`--info --debug` 也是 0 行（stderr 被我丢了，看不到报错）
+- Root cause: zsh 有内建命令 `log`（列登录用户），`log show …` 报 `too many arguments`
+- Fix: 写全路径 `/usr/bin/log`
+- Prevention: 远端 zsh 里调系统工具一律写全路径（`log` 这类有内建同名的）；排查用的查询命令不要把 stderr 丢掉——"查到 0 行"和"命令没跑成"要分得开
+- Evidence: 同一条命令换成 `/usr/bin/log` 后正常返回（`process == "QuiteNoteDev"` + `subsystem == "com.quitenote.app"`）
+- Status: fixed
