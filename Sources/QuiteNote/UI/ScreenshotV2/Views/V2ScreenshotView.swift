@@ -22,6 +22,11 @@ struct V2ScreenshotView: View {
     @State private var initialMagnifierOffset: CGSize = .zero
     @State private var magnifierDragTarget: MagnifierDragTarget? = nil
 
+    /// 上一次点中的文字元素（光标工具双击文字 = 重新编辑的判定用）。
+    /// ⚠️ 只在 onEnded 的点击分支里写，不在 onChanged 里写——手势热路径里写 @State
+    /// 会让每个鼠标事件触发整棵视图重算
+    @State private var lastTextClick: (id: UUID, at: Date, point: CGPoint)? = nil
+
     enum MagnifierDragTarget {
         case circle
         case sourceDot
@@ -223,6 +228,10 @@ struct V2ScreenshotView: View {
     // 生成最终高清图片（合并底图和标注）
     private func generateFinalImage(rect: CGRect) -> NSImage? {
         guard rect.width > 0 && rect.height > 0 else { return nil }
+
+        // 点工具栏上的复制 / 保存 / OCR / 录屏 / 反馈按钮时编辑框可能还开着：
+        // 导出前必须先把正在打的字落稿，否则编辑中的文字不会出现在成品里
+        primaryScreenManager.finishTextEditing()
 
         // 🔍 调试日志
         print("🔍 [generateFinalImage] screen\(screenIndex)")
@@ -866,6 +875,25 @@ struct V2ScreenshotView: View {
                                             let newY = max(bounds.minY, min(bounds.maxY, initialElementPoints[0].y + dy))
                                             primaryScreenManager.elements[index].points = [CGPoint(x: newX, y: newY)]
                                         }
+                                    } else if element.tool == .text {
+                                        // 文字元素：按真实文字框约束四边（命中框 = 真实排版尺寸，
+                                        // 不再只按一个点约束——框的四边都可能超选区）
+                                        var initial = element
+                                        initial.points = initialElementPoints
+                                        let box = Self.textBoundingRect(for: initial)
+                                        let anchor = initialElementPoints.first ?? element.points.first ?? .zero
+                                        let allowedMinDx = selection.minX - box.minX
+                                        let allowedMaxDx = selection.maxX - box.maxX
+                                        let allowedMinDy = selection.minY - box.minY
+                                        let allowedMaxDy = selection.maxY - box.maxY
+                                        var constrainedDx = max(allowedMinDx, min(allowedMaxDx, dx))
+                                        var constrainedDy = max(allowedMinDy, min(allowedMaxDy, dy))
+                                        // 框比选区还宽 / 高时没有可行区间（min > max）：钳在选区左上
+                                        if allowedMinDx > allowedMaxDx { constrainedDx = allowedMinDx }
+                                        if allowedMinDy > allowedMaxDy { constrainedDy = allowedMinDy }
+                                        primaryScreenManager.elements[index].points = [
+                                            CGPoint(x: anchor.x + constrainedDx, y: anchor.y + constrainedDy)
+                                        ]
                                     } else {
                                         // 其他工具整体移动，保持形状且限制在选区内
                                         let xs = initialElementPoints.map { $0.x }
@@ -1018,39 +1046,25 @@ struct V2ScreenshotView: View {
                         if hasAnySelection {
                             // 检查是否点击在当前屏幕的选区内
                             let inLocalSelection = localSelectedArea?.contains(clickLocation) ?? false
-                            
-                            // 检查是否正在编辑文本（如果是，需要允许点击外部以完成编辑）
-                            let isEditingText = primaryScreenManager.selectedElementId != nil && 
-                                               primaryScreenManager.elements.first(where: { $0.id == primaryScreenManager.selectedElementId })?.tool == .text
-                            
-                            // 如果点击在选区外，且不是为了完成文本编辑，则直接忽略
-                            if !inLocalSelection && !isEditingText {
+
+                            // 编辑文字时点击在选区外也要放进来（用来落稿）
+                            if !inLocalSelection && !primaryScreenManager.isEditingText {
                                 addLog("Click outside selection ignored")
                                 return
                             }
                         }
 
-                        // 1. ✨ 处理正在进行的文本编辑 (点击外部完成编辑)
-                        if let selectedId = primaryScreenManager.selectedElementId,
-                           let element = primaryScreenManager.elements.first(where: { $0.id == selectedId }),
-                           element.tool == .text {
-                            
-                            // 检查是否点击在当前文本编辑框附近（增加容错）
-                            let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -15, dy: -15)
-                            if !rect.contains(clickLocation) {
-                                // 点击了外部，完成并结束编辑
-                                if element.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    primaryScreenManager.elements.removeAll { $0.id == selectedId }
-                                }
-                                primaryScreenManager.selectedElementId = nil
-                                addLog("Text Edit: Finished by clicking away")
-                                
-                                // ✨ 关键修复：点击空白处失焦后，不要在同一次点击中创建新文本
-                                return
-                            } else {
-                                // 点击在框内，不重复执行逻辑，让 TextField 保持焦点
-                                return
+                        // 1. ✨ 处理正在进行的文本编辑：
+                        // 这一下点击只用来落稿（文字工具下点到另一条文字时，顺带开始编辑那一条），
+                        // 不在同一击里新建文字。点在编辑框里面的事件被文本视图自己吃掉，到不了这里
+                        if primaryScreenManager.isEditingText {
+                            let clickedOther = primaryScreenManager.selectedTool == .text ? textElement(at: clickLocation) : nil
+                            let editingID = primaryScreenManager.selectedElementId
+                            primaryScreenManager.finishTextEditing()
+                            if let other = clickedOther, other.id != editingID {
+                                primaryScreenManager.beginTextEditing(other)
                             }
+                            return
                         }
 
                         // 1. ✨ 阶段 0：窗口吸附选择（优先级最高）
@@ -1071,7 +1085,7 @@ struct V2ScreenshotView: View {
                         if primaryScreenManager.isEditing && primaryScreenManager.selectedTool == .cursor {
                             if let hitElement = primaryScreenManager.elements.reversed().first(where: { element in
                                 let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
-                                
+
                                 // ✨ 序号工具使用圆形热区判断
                                 if element.tool == .steps {
                                     guard let center = element.points.first else { return false }
@@ -1079,9 +1093,28 @@ struct V2ScreenshotView: View {
                                     let distance = sqrt(pow(clickLocation.x - center.x, 2) + pow(clickLocation.y - center.y, 2))
                                     return distance <= radius
                                 }
-                                
+
                                 return rect.contains(clickLocation)
                             }) {
+                                // 文字元素做双击判定：双击 = 切到文字工具并重新编辑它
+                                if hitElement.tool == .text {
+                                    if let last = lastTextClick, last.id == hitElement.id,
+                                       Date().timeIntervalSince(last.at) < NSEvent.doubleClickInterval,
+                                       sqrt(pow(clickLocation.x - last.point.x, 2) + pow(clickLocation.y - last.point.y, 2)) < 8 {
+                                        lastTextClick = nil
+                                        primaryScreenManager.beginTextEditing(hitElement)
+                                        if let panel = V2ScreenshotController.screenPanelMap[screen] {
+                                            panel.makeKey()
+                                            NSApp.activate(ignoringOtherApps: true)
+                                        }
+                                        addLog("Cursor Tool: Double-click text, start editing")
+                                        return
+                                    }
+                                    // 单击只记录，等下一次点击判定是否双击
+                                    lastTextClick = (id: hitElement.id, at: Date(), point: clickLocation)
+                                } else {
+                                    lastTextClick = nil
+                                }
                                 primaryScreenManager.selectedElementId = hitElement.id
                                 addLog("Element Selected: \(hitElement.tool)")
                             } else {
@@ -1142,61 +1175,45 @@ struct V2ScreenshotView: View {
                             }
                         }
 
-                        // 4. ✨ 文本工具的点击
+                        // 4. ✨ 文本工具的点击：点中已有文字 = 编辑它；没点中 = 按落点新开编辑框
                         if primaryScreenManager.isEditing && primaryScreenManager.selectedTool == .text {
                             if let selection = localSelectedArea, selection.contains(clickLocation) {
-                                // 如果当前已经选中了一个元素，点击空白处时先取消选中，而不立即创建
-                                if primaryScreenManager.selectedElementId != nil {
-                                    primaryScreenManager.selectedElementId = nil
-                                    addLog("Text Tool: Deselected current element")
+                                if let hitElement = textElement(at: clickLocation) {
+                                    primaryScreenManager.beginTextEditing(hitElement)
+                                    addLog("Text Tool: Edit existing element")
                                     return
                                 }
 
-                                // 否则正常执行点击选中或创建逻辑
-                                if let hitElement = primaryScreenManager.elements.reversed().first(where: { element in
-                                    let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
-                                    return element.tool == .text && rect.contains(clickLocation)
-                                }) {
-                                    primaryScreenManager.selectedElementId = hitElement.id
-                                    addLog("Text Tool: Selected existing element")
-                                } else {
-                                    // 否则创建新元素
-                                    let textElement = DrawingElement(
-                                        tool: .text,
-                                        points: [clickLocation],
-                                        color: primaryScreenManager.selectedColor,
-                                        lineWidth: primaryScreenManager.lineWidth,
-                                        text: "",
-                                        fontSize: primaryScreenManager.fontSize
-                                    )
-                                    primaryScreenManager.addElement(textElement)
-                                    primaryScreenManager.selectedElementId = textElement.id
-                                    
-                                    // ✨ 确保当前窗口成为 Key Window 以接收键盘输入
-                                    if let panel = V2ScreenshotController.screenPanelMap[screen] {
-                                        panel.makeKey()
-                                        NSApp.activate(ignoringOtherApps: true)
-                                        addLog("Text Tool: Panel made Key Window")
-                                    }
-                                    
-                                    addLog("Text Tool: New element created")
-                                }
-                                return
-                            }
-                        }
+                                // 新框：从点击处开始，向右最多到选区右缘（留 8pt），到宽度自动折行；
+                                // 离右缘太近时框整体左移，选区太窄就占满选区宽（AnnotationTextLayout.placement）
+                                let placed = AnnotationTextLayout.placement(
+                                    at: clickLocation, in: selection, fontSize: primaryScreenManager.fontSize)
+                                var newElement = DrawingElement(
+                                    tool: .text,
+                                    points: [placed.origin],
+                                    color: primaryScreenManager.selectedColor,
+                                    lineWidth: primaryScreenManager.lineWidth,
+                                    text: "",
+                                    fontSize: primaryScreenManager.fontSize
+                                )
+                                // 空框的排版快照也要给上：编辑框从第一帧起就是一整行高，不会塌成细条
+                                newElement.textLayout = AnnotationTextLayoutInfo(
+                                    containerWidth: placed.containerWidth,
+                                    contentSize: AnnotationTextLayout.contentSize(
+                                        text: "", fontSize: primaryScreenManager.fontSize,
+                                        containerWidth: placed.containerWidth))
+                                // 新框由 beginTextEditing 入列并选中（别先 addElement：它会把空框选成编辑态，
+                                // beginTextEditing 里的收尾就把它当空框删了）
+                                primaryScreenManager.beginTextEditing(newElement)
 
-                        // 5. ✨ 点击已有文本元素进行再次编辑
-                        if primaryScreenManager.isEditing && primaryScreenManager.selectedTool == .cursor {
-                            if let hitElement = primaryScreenManager.elements.reversed().first(where: { element in
-                                let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
-                                return element.tool == .text && rect.contains(clickLocation)
-                            }) {
-                                primaryScreenManager.selectedElementId = hitElement.id
+                                // ✨ 确保当前窗口成为 Key Window 以接收键盘输入
                                 if let panel = V2ScreenshotController.screenPanelMap[screen] {
                                     panel.makeKey()
                                     NSApp.activate(ignoringOtherApps: true)
+                                    addLog("Text Tool: Panel made Key Window")
                                 }
-                                addLog("Text Tool: Selected existing element for editing")
+
+                                addLog("Text Tool: New element created")
                                 return
                             }
                         }
@@ -1256,6 +1273,15 @@ struct V2ScreenshotView: View {
         )
     }
     
+    /// 点中（热区扩 5pt）的文字元素，从最上层往下找；没点中返回 nil
+    private func textElement(at point: CGPoint) -> DrawingElement? {
+        primaryScreenManager.elements.reversed().first(where: { element in
+            element.tool == .text && elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize)
+                .insetBy(dx: -5, dy: -5)
+                .contains(point)
+        })
+    }
+
     // 更新光标状态
     private func updateCursor(at location: CGPoint) {
         if primaryScreenManager.isEditing {
@@ -1311,30 +1337,14 @@ struct V2ScreenshotView: View {
                 )
                 .zIndex(20)
 
-                // 2. ✨ 文本编辑器 (仅在选中了文本工具时显示)
-                if let selectedId = primaryScreenManager.selectedElementId,
-                   let element = primaryScreenManager.elements.first(where: { $0.id == selectedId }),
-                   element.tool == .text,
-                   primaryScreenManager.selectedTool == .text {
-                    
-                    let pos = element.points.first ?? .zero
-                    
-                    // ✨ 修复：改用 ZStack + offset 定位，避免 .position() 导致的布局压缩
-                    ZStack(alignment: .topLeading) {
-                        AnnotationTextEditorView(
-                            text: Binding(
-                                get: { element.text },
-                                set: { primaryScreenManager.updateElementText(id: selectedId, text: $0) }
-                            ),
-                            color: element.color,
-                            fontSize: element.fontSize,
-                            onCommit: {
-                                primaryScreenManager.selectedElementId = nil
-                            }
-                        )
-                    }
-                    .offset(x: pos.x, y: pos.y) // ✨ 关键修复：移除 +8 偏移，让编辑器内边距(8px)正好对齐渲染起点
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // 2. ✨ 文本编辑器（编辑中显示真文本视图：真光标 / 真选区 / 组词可见 / 自动折行）
+                if let selection = localSelectedArea,
+                   let element = primaryScreenManager.editingTextElement {
+                    AnnotationTextEditorContainer(
+                        stateManager: primaryScreenManager,
+                        element: element,
+                        selection: selection
+                    )
                     .zIndex(30)
                 }
 

@@ -119,6 +119,15 @@ class AnnotationSettings {
     }
 }
 
+/// 文字标注的排版快照：折行宽度与内容尺寸（均不含内边距）。
+/// 编辑器、成品渲染、命中框共用这一份排版（AnnotationTextLayout），不再按字符估算
+struct AnnotationTextLayoutInfo: Equatable {
+    /// 折行宽度（文字容器宽，不含内边距）
+    var containerWidth: CGFloat
+    /// 排版后的内容尺寸（不含内边距）
+    var contentSize: CGSize
+}
+
 /// 绘图元素模型
 struct DrawingElement: Identifiable {
     let id = UUID()
@@ -132,6 +141,8 @@ struct DrawingElement: Identifiable {
     var magnifierOffset: CGSize = .zero  // 放大镜显示位置的偏移量
     var magnifierSourcePoint: CGPoint? = nil // 放大镜实际放大的源点（内容锁定位置）
     var magnifierScale: CGFloat = 2.0   // ✨ 新增：放大倍率 (1.0 - 5.0)
+    /// 文字标注的排版快照（只有文字工具用；nil = 还没量过，用到时现量）
+    var textLayout: AnnotationTextLayoutInfo? = nil
 }
 
 /// 裁剪框调整手柄

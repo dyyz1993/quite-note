@@ -1,5 +1,5 @@
 {
- "suite_version": "1.10.0",
+ "suite_version": "1.11.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -612,6 +612,138 @@
     "selector": "screenshot.assertion_frames",
     "value": "every stage frame the assertions ran on is saved to screenshots/screenshot-toolbar-frame-<stage>-<ts>.png with annotation boxes; report Evidence lists the file names"
    }
+  ],
+  "screenshot-text": [
+   {
+    "action": "ax_press",
+    "selector": "app.status_menu",
+    "purpose": "open menu bar extra"
+   },
+   {
+    "action": "ax_press",
+    "selector": "screenshot.trigger_menu",
+    "value": "捕获屏幕截图",
+    "note": "⚠️ do not replace with Escape/shortcut: same trigger as screenshot-toolbar (2026-10-22 a refactor dropped this trigger line and the suite said overlay did not appear for weeks)"
+   },
+   {
+    "action": "wait",
+    "condition": "overlay_window_layer>=1000_visible",
+    "timeout_ms": 3000,
+    "selector": "screenshot.overlay_windows"
+   },
+   {
+    "action": "drag",
+    "selector": "screenshot.selection_area",
+    "value": "mid-screen selection: (420,300)->(760,480) — same coordinates as screenshot-toolbar stage3/4; do not invent new ones: near an edge the main bar gets clamped and _locate_toolbar's record-offset width check fails (probed 2026-12-09)"
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot.toolbar_selected_group_button",
+    "condition": "default-width toolbar on screenshot-text-frame-text_default (record dot at highlight.x+534)"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot_text.group_button_click",
+    "value": "highlight.x + 76"
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot.toolbar_record_button",
+    "condition": "toolbar widened by 234pt: record dot now at highlight.x+692 (frame text_tool_selected) — the text tool really got selected"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot_text.text_spot",
+    "value": "(455,340): tens of pt from the selection top-left, clear of the toolbar row"
+   },
+   {
+    "action": "wait",
+    "selector": "screenshot_text.editor_field",
+    "condition": "an AXTextArea or AXTextField with its frame inside the selection and AXFocused=true appears (the editor is a real NSTextView since PR #181); on timeout the failure lists every text-class node of the AX tree",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "key",
+    "selector": "screenshot_text.editor_field",
+    "keys": "one CGEvent per char with CGEventKeyboardSetUnicodeString attached to the key-down (bypasses the input method, inserts text directly)",
+    "value": "你好世界",
+    "note": "the smoke driver runs in the launcher's GUI session, so keyboard events do reach the app (probed on xyz-mac 2026-12-09)"
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot_text.editor_value",
+    "condition": "AXValue == 你好世界"
+   },
+   {
+    "action": "key",
+    "selector": "screenshot_text.selection_range",
+    "keys": "ArrowLeft (keycode 123) x2, then type X (Unicode-string event)",
+    "expect": "AXSelectedTextRange == (2,0) after the arrows (the caret moved back from the end), AXValue == 你好X世界 and AXSelectedTextRange == (3,0) after the X — the caret is real and typing lands at the insertion point, not at the end"
+   },
+   {
+    "action": "archive",
+    "selector": "screenshot_text.frame_typed",
+    "value": "screenshot-text-frame-text_typed-<ts>.png"
+   },
+   {
+    "action": "key",
+    "selector": "screenshot_text.editor_field",
+    "keys": "A (keycode 0) with the ⌘ flag",
+    "expect": "AXSelectedTextRange == (0,5): select-all is visible through AX; frame text_select_all archived"
+   },
+   {
+    "action": "key",
+    "selector": "screenshot_text.copy_clipboard",
+    "keys": "C (keycode 8) with the ⌘ flag",
+    "expect": "pasteboard public.utf8-plain-text == 你好X世界 AND the overlay window count is still > 0 — copy copies the TEXT and does not end the session; the general pasteboard is snapshotted before the case and restored afterwards (success or failure)"
+   },
+   {
+    "action": "key",
+    "keys": "Escape (keycode 53)"
+   },
+   {
+    "action": "assert",
+    "selector": "screenshot_text.esc_committed",
+    "condition": "editor gone from the selection, overlay window count still > 0, and no AX text node contains 再按一次退出 — Esc finishes editing and keeps the session (the pre-#181 build popped a press-again-to-exit prompt); frame text_committed archived"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot_text.cursor_tool_click",
+    "value": "highlight.x - 76 (main bar stays left-edge anchored)"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot_text.double_click",
+    "value": "cliclick dc: at the text spot +8pt down-right — a REAL double click; two cua clicks are ~1.9 s apart and do not count as one (measured 2026-12-09)"
+   },
+   {
+    "action": "wait",
+    "selector": "screenshot_text.editor_field",
+    "condition": "the editor reappears with AXValue == 你好X世界 (the committed text is editable again); Escape once more to finish editing",
+    "timeout_ms": 3000
+   },
+   {
+    "action": "capture",
+    "selector": "screenshot_text.assertion_frames",
+    "value": "text_after_reedit",
+    "purpose": "the toolbar is still the widened one: double-click editing switches back to the text tool and finishing editing does not switch away; the left edge stays anchored, so the earlier widened record button still locates the copy button"
+   },
+   {
+    "action": "click",
+    "selector": "screenshot.toolbar_copy_button",
+    "value": "widened record.x - 45",
+    "purpose": "end the session by mouse, same as screenshot-toolbar"
+   },
+   {
+    "action": "assert",
+    "condition": "overlay_window_count == 0",
+    "selector": "screenshot.overlay_windows"
+   },
+   {
+    "action": "archive",
+    "selector": "screenshot_text.assertion_frames",
+    "value": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_after_reedit are saved to screenshots/screenshot-text-frame-<tag>-<ts>.png; report Evidence lists the file names"
+   }
   ]
  },
  "selector_priority": [
@@ -752,6 +884,22 @@
     "stage5_ball": "浮球态开的截图会话：居中选区 + 默认箭头工具",
     "restore-ball-1": "浮球态会话点「复制」结束后：浮球回到原位",
     "restore-expanded": "收尾：点浮球中心展开回的主面板"
+   }
+  },
+  "screenshot-text": {
+   "title": "截图文字工具",
+   "summary": "截图会话里点「T」文字组钮、在选区里点一下：出现的是真文本编辑框（AXTextArea 且 AXFocused）；打字（按键事件挂 Unicode 串，不经输入法）直接落字；←← 后光标真的挪到插入点、再打字落在插入点；⌘A 全选 (0,5)、⌘C 复制的是文字且会话不结束；Esc 只结束编辑、保留文字、不弹旧实现的「再按一次退出」、会话还在；切回光标工具双击那条文字，编辑框带着落稿的文字重新出现；最后点「复制」结束会话",
+   "area": [
+    "Sources/QuiteNote/UI/ScreenshotV2/"
+   ],
+   "basic": true,
+   "shots": {
+    "text_default": "拖出居中选区后的默认工具栏（青框 = 选中高亮、红框 = 录制钮）",
+    "text_tool_selected": "点文字组钮后：主栏变宽 234pt，选中高亮挪到文字钮上",
+    "text_typed": "打完 你好X世界（←← 后打 X 落在插入点）的编辑框",
+    "text_select_all": "⌘A 全选后的编辑框（AXSelectedTextRange = (0,5)）",
+    "text_committed": "Esc 结束编辑后：文字留在画布上、编辑框消失、会话还在",
+    "text_after_reedit": "双击重新编辑再 Esc 后：工具停在文字工具（双击会切过去、结束编辑不切回），主栏仍是变宽态——收尾直接按变宽态点「复制」"
    }
   },
   "cleanup": {

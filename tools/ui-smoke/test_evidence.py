@@ -1078,11 +1078,86 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         self.assertIn("quick-entry shortcuts-actions screenshot-toolbar", shell)
         self.assertEqual(shell.count("quick-entry shortcuts-actions screenshot-toolbar"), 2)
         # 套件版本三处同步
-        self.assertEqual(shell.count('SUITE_VERSION="1.10.0"'), 1)
-        self.assertEqual(operations["suite_version"], "1.10.0")
-        self.assertEqual(selectors["suite_version"], "1.10.0")
+        self.assertEqual(shell.count('SUITE_VERSION="1.11.0"'), 1)
+        self.assertEqual(operations["suite_version"], "1.11.0")
+        self.assertEqual(selectors["suite_version"], "1.11.0")
         knowledge = (ROOT.parent.parent / "docs/ui-test-knowledge.md").read_text(encoding="utf-8")
         self.assertIn("shortcuts-actions", knowledge)
+
+
+class ScreenshotTextHarnessTests(unittest.TestCase):
+    """截图文字工具（套件 1.11.0）：夹具登记齐全、「触发方式 / 键盘注入 / 双击」的为什么钉在文件里，
+    断言帧按 screenshot-text-frame- 前缀归档（画廊按「用例名-frame-」认领归属）。"""
+
+    TEXT_TAGS = ("text_default", "text_tool_selected", "text_typed",
+                 "text_select_all", "text_committed", "text_after_reedit")
+
+    @staticmethod
+    def _operations():
+        return json.loads((ROOT / "operations.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _selectors():
+        return json.loads((ROOT / "selectors.json").read_text(encoding="utf-8"))
+
+    def test_harness_declares_the_screenshot_text_flow(self):
+        operations = self._operations()
+        selectors = self._selectors()
+        flow = operations["operations"]["screenshot-text"]
+        pressed = [op.get("value") for op in flow if op.get("action") == "ax_press"]
+        self.assertIn("捕获屏幕截图", pressed, "截图会话必须从状态菜单发起（⚠️ 触发方式勿改）")
+        drags = " ".join(str(op.get("value", "")) for op in flow if op.get("action") == "drag")
+        self.assertIn("(420,300)->(760,480)", drags,
+                      "选区必须用 screenshot-toolbar 阶段 3/4 的居中坐标：贴边选区会把主栏钳制得核对不上")
+        pinned = json.dumps(flow, ensure_ascii=False)
+        self.assertIn("CGEventKeyboardSetUnicodeString", pinned,
+                      "打字为什么能不经输入法直接落字（按键事件挂 Unicode 串）要写在夹具里")
+        self.assertIn("cliclick dc", pinned, "双击为什么走 cliclick dc（两次 cua click 隔 1.9 秒不算双击）要写在夹具里")
+        self.assertIn("再按一次退出", pinned, "Esc 断言针对旧实现弹的退出提示，这段文案要钉在夹具里")
+        info = operations["suite_info"]["screenshot-text"]
+        self.assertIn("Sources/QuiteNote/UI/ScreenshotV2/", info["area"], "改文字工具源码时增量回归要自动带上这个用例")
+        for tag in self.TEXT_TAGS:
+            self.assertIn(tag, info["shots"])
+        editor = selectors["screenshot_text"]["editor_field"]
+        self.assertIn("AXTextArea", editor["roles"])
+        self.assertIn("AXFocused", editor["focus"])
+        # driver 的套件表和 shell 的执行顺序都登记了这个用例（紧挨 screenshot-toolbar）
+        import inspect
+        self.assertIn('"screenshot-text": lambda: smoke_screenshot_text(run, driver)', inspect.getsource(smoke.main))
+        shell = (ROOT / "run_ui_smoke.sh").read_text(encoding="utf-8")
+        self.assertIn("screenshot-toolbar screenshot-text", shell)
+        self.assertEqual(shell.count("screenshot-toolbar screenshot-text"), 2)
+        knowledge = (ROOT.parent.parent / "docs/ui-test-knowledge.md").read_text(encoding="utf-8")
+        self.assertIn("screenshot-text", knowledge)
+
+    def test_screenshot_text_frames_archive_with_their_own_prefix(self):
+        # 断言帧要按 screenshot-text-frame- 前缀落盘（画廊按「用例名-frame-」认领归属）；
+        # 默认前缀仍是 screenshot-toolbar，工具栏用例的归档命名不能被改动
+        import inspect
+        self.assertEqual(inspect.signature(smoke._snap_overlay).parameters["prefix"].default,
+                         "screenshot-toolbar")
+        with tempfile.TemporaryDirectory() as temp:
+            run_dir = Path(temp)
+            frames = run_dir / "recordings/frames"
+            run = smoke.Run(run_dir, "fast")
+
+            def respond_like_app():
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    pending = list((run_dir / "recordings/requests").glob("*.request")) \
+                        if (run_dir / "recordings/requests").exists() else []
+                    if pending:
+                        Image.effect_noise((1366, 854), 64).convert("RGB").save(frames / (pending[0].stem + ".png"))
+                        return
+                    time.sleep(0.02)
+
+            worker = threading.Thread(target=respond_like_app)
+            worker.start()
+            with patch.object(smoke, "caffeinate", lambda t=25: None):
+                archived = smoke._snap_overlay(run, "text_typed", prefix="screenshot-text")
+            worker.join(timeout=6)
+            self.assertTrue(archived.startswith(str(run_dir / "screenshots/screenshot-text-frame-text_typed-")))
+            self.assertGreater(Path(archived).stat().st_size, 40000)
 
 
 if __name__ == "__main__":

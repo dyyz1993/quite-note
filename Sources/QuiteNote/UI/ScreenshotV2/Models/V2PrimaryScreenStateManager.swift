@@ -55,6 +55,10 @@ class V2PrimaryScreenStateManager: ObservableObject {
     
     /// 更新当前工具
     func updateTool(_ tool: AnnotationTool) {
+        // 编辑中从工具栏切工具 = 先把正在编辑的文字落稿。必须发生在下面改 selectedElementId
+        // 之前——updateTool(.cursor) 会把选中设成最后一个元素，落稿目标会先被冲掉
+        finishTextEditing()
+
         selectedTool = tool
 
         // 如果切换到选择工具，默认选中最后一个元素
@@ -64,6 +68,151 @@ class V2PrimaryScreenStateManager: ObservableObject {
             // 切换到其他工具时，清除选中状态
             selectedElementId = nil
         }
+    }
+
+    // MARK: - 文字编辑状态机
+
+    /// 正在编辑文字：文字工具 + 选中的是文字元素。编辑器靠它显隐
+    var editingTextElement: DrawingElement? {
+        guard selectedTool == .text, let id = selectedElementId else { return nil }
+        return elements.first { $0.id == id && $0.tool == .text }
+    }
+    var isEditingText: Bool { editingTextElement != nil }
+
+    /// 编辑器注册进来：文本视图（判断组词态 / 转交 Esc）+ 落稿入口
+    private(set) weak var activeTextEditor: AnnotationTextView?
+    /// 编辑器的落稿入口（非 Sendable 闭包，主线程同步调用）
+    private(set) var finishTextEditingHandler: (() -> Void)?
+    /// Esc 热键是否处于已装状态（避免重复装卸）
+    private var isTextEscapeHotkeyInstalled = false
+
+    /// Esc 热键 id（6001 是新号段：1001 / 2001–2007 / 3001–3002 / 4001 / 5001–5004 /
+    /// 5110–5128 / 9000–9014 已被占用，登记前 grep 过）
+    static let textEscapeHotkeyID: UInt32 = 6001
+
+    /// Esc 热键装卸的注入点：单测不能真注册 Carbon 热键（全系统独占，会撞正在运行的正式版），
+    /// 测试里替换成假实现；默认实现走 GlobalHotkeyManager。
+    /// 搜狗在「文本框聚焦 + 中文模式」下会在 app 之前吞掉裸 Esc（启动器面板 id 5003 同款问题，
+    /// 见 AppLauncherPanelController），所以编辑期间把 Esc 挂成 Carbon 热键
+    static var textEscapeHotkey: (install: () -> Bool, remove: () -> Void) = (
+        install: {
+            GlobalHotkeyManager.shared.register(key: "esc", modifiers: [], id: V2PrimaryScreenStateManager.textEscapeHotkeyID) {
+                V2PrimaryScreenStateManager.shared.handleTextEditingEscape()
+            }
+        },
+        remove: {
+            GlobalHotkeyManager.shared.unregister(id: V2PrimaryScreenStateManager.textEscapeHotkeyID)
+        }
+    )
+
+    /// 编辑态 ↔ Esc 热键同步：编辑中装、结束编辑卸。
+    /// **组词期间不装**：组词时按 Esc 是要取消这几个字，得让真正的按键事件先到输入法。
+    /// Carbon 热键会在系统层把按键吃掉、输入法收不到；转交一个合成事件，系统拼音和微信输入法
+    /// 实测都不认（2026-12-09 测试机）。组词结束（上屏 / 取消）文本视图回调 textCompositionChanged，再装回去。
+    /// 注册失败（返回 false）不致命——local monitor（keyAction）那条路仍然兜底
+    private func syncTextEditingHotkey() {
+        let shouldInstall = isEditingText && activeTextEditor?.hasMarkedText() != true
+        if shouldInstall {
+            if !isTextEscapeHotkeyInstalled {
+                isTextEscapeHotkeyInstalled = Self.textEscapeHotkey.install()
+            }
+        } else if isTextEscapeHotkeyInstalled {
+            Self.textEscapeHotkey.remove()
+            isTextEscapeHotkeyInstalled = false
+        }
+    }
+
+    /// 文本视图进入 / 退出组词后调用：重新同步 Esc 热键
+    func textCompositionChanged() {
+        syncTextEditingHotkey()
+    }
+
+    /// 注册编辑中的文本视图与落稿入口（编辑器创建时调用，可替换旧注册）
+    func registerTextEditor(_ textView: AnnotationTextView, finish: @escaping () -> Void) {
+        activeTextEditor = textView
+        finishTextEditingHandler = finish
+    }
+
+    /// 注销编辑器（编辑器 dismantle 时调用；只在注册的还是自己时清）
+    func unregisterTextEditor(_ textView: AnnotationTextView) {
+        guard activeTextEditor === textView else { return }
+        activeTextEditor = nil
+        finishTextEditingHandler = nil
+    }
+
+    /// 结束编辑（点外面 / Esc / 切工具 / 导出前）。可重复调用：
+    /// 有编辑器 → 走它的落稿入口；没有（编辑器已被撤销 / 删掉，或刚建框还没来得及注册）→ 只收尾：
+    /// 清编辑态，删掉还没打过字的空框，并保证 Esc 热键不再挂着
+    func finishTextEditing() {
+        if let handler = finishTextEditingHandler {
+            handler()
+            syncTextEditingHotkey()
+            return
+        }
+        // 编辑器不在了却还处于编辑态：空框不该留在成品里（落稿入口本来会删它，这里补上同一条规则）
+        let wasEditing = isEditingText
+        if wasEditing,
+           let editing = editingTextElement,
+           editing.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            elements.removeAll { $0.id == editing.id }
+        }
+        if wasEditing {
+            selectedElementId = nil
+        }
+        // 不在编辑态也同步一次：选中态被别处直接清掉时，热键要跟着卸
+        syncTextEditingHotkey()
+    }
+
+    /// Carbon 热键拿到 Esc（事件不会再进应用）：结束编辑并保留文字。
+    /// 组词期间热键是摘掉的（见 syncTextEditingHotkey），走到这里时基本不在组词；
+    /// 真撞上组词态（输入法回调有延迟）就转交给输入法，只取消组词、不结束编辑
+    func handleTextEditingEscape() {
+        if activeTextEditor?.hasMarkedText() == true {
+            activeTextEditor?.forwardEscapeToInputContext()
+            return
+        }
+        finishTextEditing()
+    }
+
+    /// local monitor 拿到 Esc（事件还会继续走输入法和响应链）：组词态原样放行、交给输入法；
+    /// 否则结束编辑。返回 true = 已经处理、事件吃掉；false = 把事件放回去
+    @discardableResult
+    func handleTextEditingEscapeFromKeyMonitor() -> Bool {
+        guard activeTextEditor?.hasMarkedText() != true else { return false }
+        finishTextEditing()
+        return true
+    }
+
+    /// 开始编辑一条文字：先结束正在编辑的那条（没有就什么都不做）→ 元素还不在列表里就加进去（新建的空框）
+    /// → 切到文字工具、选中它 → 挂 Esc 热键。
+    /// ⚠️ 顺序不能反：finishTextEditing 的收尾会删掉"还没打过字的空框"，所以必须在新框被选中之前调；
+    /// 也不能先 addElement 再进来——addElement 会选中它，收尾就把它当空框删了
+    /// （2026-12-09 测试机实测：那样点一下根本建不出文字框，而单测当时没覆盖到）
+    func beginTextEditing(_ element: DrawingElement) {
+        finishTextEditing()
+        if !elements.contains(where: { $0.id == element.id }) {
+            elements.append(element)
+        }
+        selectedTool = .text
+        selectedElementId = element.id
+        syncTextEditingHotkey()
+    }
+
+    /// 落稿：写回文字 / 排版 / 位置；全是空白 → 删元素；清选中、卸 Esc 热键
+    func commitTextEditing(id: UUID, text: String, layout: AnnotationTextLayoutInfo, origin: CGPoint) {
+        let isBlank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isBlank {
+            // 落稿时文字全是空白：空框不该留在成品里，删掉该元素
+            elements.removeAll { $0.id == id }
+            DiagnosticCenter.info("Screenshot", "文字落稿：空白框已删除")
+        } else if let index = elements.firstIndex(where: { $0.id == id }) {
+            elements[index].text = text
+            elements[index].textLayout = layout
+            elements[index].points = [origin]
+            DiagnosticCenter.info("Screenshot", "文字落稿：\(text.count) 字，内容 \(Int(layout.contentSize.width))x\(Int(layout.contentSize.height))")
+        }
+        selectedElementId = nil
+        syncTextEditingHotkey()
     }
     
     /// 获取下一个可用的序号（自动补齐空缺）
@@ -134,6 +283,10 @@ class V2PrimaryScreenStateManager: ObservableObject {
     /// 重置所有状态
     /// ✨ 修复：确保所有状态都被彻底重置，避免残留状态导致bug
     func reset() {
+        // 文字编辑态先清：编辑器引用与落稿入口不能指向已结束会话的视图
+        activeTextEditor = nil
+        finishTextEditingHandler = nil
+
         primaryScreen = nil
         selectedArea = nil
         selectionScreen = nil
@@ -161,6 +314,9 @@ class V2PrimaryScreenStateManager: ObservableObject {
         // （如"再按一次退出"）会残留到下一次截图界面
         toastMessage = nil
         toastType = "info"
+
+        // Esc 热键跟随编辑态卸载（cleanup 里 reset 必走到，热键一定被卸）
+        syncTextEditingHotkey()
     }
 
     /// 更新主屏幕
@@ -213,11 +369,15 @@ class V2PrimaryScreenStateManager: ObservableObject {
     func updateElementSizeContinuous(_ id: UUID, value: CGFloat) {
         guard let index = elements.firstIndex(where: { $0.id == id }) else { return }
         let tool = elements[index].tool
-        
+
         if tool == .text || tool == .mosaic || tool == .magnifier {
             elements[index].fontSize = value
         } else {
             elements[index].lineWidth = value
+        }
+        if tool == .text {
+            // 字号变了要重新排版并写回快照，命中框 / 提交后的成品尺寸才不会停留在旧字号
+            AnnotationTextLayout.measure(element: &elements[index])
         }
         objectWillChange.send()
     }
@@ -238,14 +398,11 @@ class V2PrimaryScreenStateManager: ObservableObject {
             let widths: [CGFloat] = [2, 5, 10]
             elements[index].lineWidth = widths[clampedLevel - 1]
         }
-        objectWillChange.send()
-    }
-
-    /// 更新元素的文本
-    func updateElementText(id: UUID, text: String) {
-        if let index = elements.firstIndex(where: { $0.id == id }) {
-            elements[index].text = text
+        if tool == .text {
+            // 字号变了要重新排版并写回快照（折行宽度沿用原值，只重量内容尺寸）
+            AnnotationTextLayout.measure(element: &elements[index])
         }
+        objectWillChange.send()
     }
 
     /// 清除所有标注元素
@@ -253,6 +410,7 @@ class V2PrimaryScreenStateManager: ObservableObject {
         elements = []
         currentElement = nil
         selectedElementId = nil
+        syncTextEditingHotkey()
     }
 
     /// 撤销最后一个元素
@@ -264,6 +422,8 @@ class V2PrimaryScreenStateManager: ObservableObject {
         if selectedElementId == removed.id {
             selectedElementId = nil
         }
+        // 被撤销的正好是编辑中的元素时，编辑器会随之消失，Esc 热键也要卸
+        syncTextEditingHotkey()
     }
 
     /// 删除选中的元素
@@ -271,6 +431,7 @@ class V2PrimaryScreenStateManager: ObservableObject {
         if let id = selectedElementId {
             elements.removeAll { $0.id == id }
             selectedElementId = nil
+            syncTextEditingHotkey()
         }
     }
 }

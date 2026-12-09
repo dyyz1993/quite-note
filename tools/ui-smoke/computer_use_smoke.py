@@ -2070,7 +2070,7 @@ def _diff_region(capture_before: Path, capture_after: Path, display_width: float
     return (min(xs) / scale, min(ys) / scale, max(xs) / scale, max(ys) / scale)
 
 
-def _snap_overlay(run, tag):
+def _snap_overlay(run, tag, prefix="screenshot-toolbar"):
     """阶段取证截图：应用自身 UIEvidenceCaptureService 优先（唯一无 TCC 依赖通道）
 
     协议（Sources/QuiteNote/System/Services/UIEvidenceCaptureService.swift）：app 以
@@ -2079,7 +2079,8 @@ def _snap_overlay(run, tag):
     外部通道（cua / 系统 screencapture）依赖 runner 会话的屏幕录制授权——该授权
     周期性 re-consent 被踢（2026-11-20 实锤两通道同时无产物），只做兜底。
 
-    归档：断言用的这一帧同时落盘到 screenshots/screenshot-toolbar-frame-<tag>-<ts>.png，
+    归档：断言用的这一帧同时落盘到 screenshots/<prefix>-frame-<tag>-<ts>.png（默认前缀
+    screenshot-toolbar；screenshot-text 用例传自己的前缀，画廊按「用例名-frame-」识别归属），
     让基线里能看到工具栏本身（2026-11-28 前帧只存在 /tmp/qn-manual，基线截图里
     只有会话前后两张全屏，看不到工具栏）。
     """
@@ -2128,7 +2129,7 @@ def _snap_overlay(run, tag):
     os.makedirs("/tmp/qn-manual", exist_ok=True)  # 此前由 cua 落盘时顺带创建，app 通道需自建
     from PIL import Image
     im = Image.open(source)
-    archived = run.run_dir / "screenshots" / f"screenshot-toolbar-frame-{tag}-{int(time.time())}.png"
+    archived = run.run_dir / "screenshots" / f"{prefix}-frame-{tag}-{int(time.time())}.png"
     archived.parent.mkdir(parents=True, exist_ok=True)
     if im.width != 1366:
         normalized = im.resize((1366, round(im.height * 1366 / im.width)), Image.LANCZOS)
@@ -2686,6 +2687,359 @@ def smoke_screenshot_toolbar(run: Run, driver: AXDriver) -> str:
             f"；{ball['detail']}；restore-shots={','.join(restore_shots)}")
 
 
+# ---------------------------------------------------------------------------
+# 截图文字工具（套件 1.11.0，PR #181：编辑框改成真 NSTextView 之后的行为回归）。
+# 编辑框是 AX 够得着的 AXTextArea，打字 / 光标 / 全选 / 复制都在 AX 值上断言；
+# 工具栏定位复用 screenshot-toolbar 的像素锚定（_locate_toolbar）。
+# 行为依据：2026-12-09 在测试机对探针 screenshot_text_probe.py 实测（绿证 / 红证各一遍）。
+# ---------------------------------------------------------------------------
+
+# 屏幕中间选区（逻辑 pt），同 smoke_screenshot_toolbar 阶段 3/4 的坐标，不自创：
+# 选区贴边时主栏被整体钳制，_locate_toolbar 按「录制钮在高亮 +534/+692」核对宽度会核对不上
+SCREENSHOT_TEXT_SELECTION = (420.0, 300.0, 760.0, 480.0)
+# 在选区里点一下放文字的位置：离选区左上角几十 pt，别碰工具栏（工具栏在选区下方 28pt 起）
+SCREENSHOT_TEXT_AT = (455.0, 340.0)
+SCREENSHOT_TEXT_TIMEOUT_SECONDS = 3.0
+# 键码：← / A / C / Esc（CGEventCreateKeyboardEvent 的 virtual keycode）
+SCREENSHOT_TEXT_KEY_LEFT, SCREENSHOT_TEXT_KEY_A, SCREENSHOT_TEXT_KEY_C, SCREENSHOT_TEXT_KEY_ESC = 123, 0, 8, 53
+SCREENSHOT_TEXT_CMD_FLAG = 1 << 20          # kCGEventFlagMaskCommand
+SCREENSHOT_TEXT_EDITOR_ROLES = ("AXTextArea", "AXTextField")
+
+
+def _key_event(code: int, flags: int = 0, chars: str | None = None) -> None:
+    """合成一次按键。chars 给定时用 CGEventKeyboardSetUnicodeString 把 Unicode 串挂到
+    key-down 事件上：文本视图按 insertText 收，不经输入法直接落字（中文不进组词态）。
+    冒烟 driver 由 gui_smoke_launcher 在 launcher 的 GUI 会话里起，键盘事件能到 App
+    ——2026-12-09 探针在测试机实测（此前「键盘到不了应用」是 cliclick kp:esc 这一类到不了）。"""
+    from Quartz import (CGEventCreateKeyboardEvent, CGEventKeyboardSetUnicodeString, CGEventPost,
+                        CGEventSetFlags, CGEventSourceCreate, kCGEventSourceStateHIDSystemState)
+    source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState)
+    for key_down in (True, False):
+        event = CGEventCreateKeyboardEvent(source, code, key_down)
+        CGEventSetFlags(event, flags)
+        if chars and key_down:
+            CGEventKeyboardSetUnicodeString(event, len(chars), chars)
+        CGEventPost(kCGEventSourceStateHIDSystemState, event)
+        time.sleep(0.02)
+
+
+def _double_click_overlay(lx: float, ly: float) -> None:
+    """真双击：cliclick 的 dc（逻辑 pt）在同一进程里发两组按下 / 抬起，带正确的 clickCount。
+    别用两次 cua click 凑：每次调用约 0.9 秒，两下隔了 1.9 秒（2026-12-09 实测），App 不认成双击。"""
+    subprocess.run(["/usr/local/bin/cliclick", f"dc:{round(lx)},{round(ly)}"], check=False, timeout=20,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.7)
+
+
+def _ax_selected_text_range(element) -> tuple | None:
+    """AXSelectedTextRange → (location, length)（UTF-16 单位）。PyObjC 把 CFRange 包成嵌套结构，
+    这里只取最后两个整数（探针 screenshot_text_probe._ax_range 同款）。"""
+    from ApplicationServices import AXValueGetValue, kAXValueCFRangeType
+    value = _ax_attribute(element, "AXSelectedTextRange")
+    if value is None:
+        return None
+
+    def flatten(thing):
+        if isinstance(thing, (tuple, list)):
+            for item in thing:
+                yield from flatten(item)
+        elif isinstance(thing, bool):
+            yield int(thing)
+        elif isinstance(thing, int):
+            yield thing
+        else:
+            for name in ("location", "length"):
+                try:
+                    yield int(getattr(thing, name))
+                except Exception:
+                    pass
+
+    try:
+        numbers = list(flatten(AXValueGetValue(value, kAXValueCFRangeType, None)))
+    except Exception:
+        return None
+    return tuple(numbers[-2:]) if len(numbers) >= 2 else None
+
+
+def _screenshot_text_nodes(pid: int) -> list[dict]:
+    """App AX 树里全部文本类节点（AXTextArea / AXTextField / AXComboBox / AXSearchField），
+    带 frame（全局逻辑 pt）、AXValue、AXSelectedTextRange、AXFocused。
+    主面板的搜索框也在同一棵树里——调用方按「位置落在截图选区里」过滤。"""
+    from ApplicationServices import (AXUIElementCreateApplication, AXValueGetValue,
+                                     kAXValueCGPointType, kAXValueCGSizeType)
+    roles = ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField")
+    found, stack, visited = [], [(AXUIElementCreateApplication(pid), 0)], 0
+    while stack and visited < 8000 and len(found) < 80:
+        element, depth = stack.pop()
+        visited += 1
+        role = _ax_string(_ax_attribute(element, "AXRole"))
+        if role in roles:
+            position, size = _ax_attribute(element, "AXPosition"), _ax_attribute(element, "AXSize")
+            frame = None
+            if position is not None and size is not None:
+                try:
+                    _, point = AXValueGetValue(position, kAXValueCGPointType, None)
+                    _, box = AXValueGetValue(size, kAXValueCGSizeType, None)
+                    frame = [round(point.x, 1), round(point.y, 1), round(box.width, 1), round(box.height, 1)]
+                except Exception:
+                    frame = None
+            found.append({
+                "role": role, "frame": frame,
+                "value": _ax_string(_ax_attribute(element, "AXValue")),
+                "selected": _ax_selected_text_range(element),
+                "focused": bool(_ax_attribute(element, "AXFocused")),
+            })
+        for child in reversed(_ax_children(element)):
+            stack.append((child, depth + 1))
+    return found
+
+
+def _screenshot_text_fields(pid: int, selection: tuple) -> list[dict]:
+    """位置落在截图选区里的文本框（编辑框创建后其 frame 落在选区内；主面板搜索框按位置排掉）。
+    selection = (x1, y1, x2, y2) 逻辑 pt，判法和探针一致：节点 frame 的左上角落在选区矩形内。"""
+    x1, y1, x2, y2 = selection
+    return [node for node in _screenshot_text_nodes(pid)
+            if node["frame"] and x1 <= node["frame"][0] <= x2 and y1 <= node["frame"][1] <= y2]
+
+
+def _wait_screenshot_text_field(pid: int, selection: tuple, timeout: float) -> dict:
+    """等选区里出现 AXFocused 的编辑框（最多 timeout 秒）；等不到带整棵树的文本类节点清单判红，
+    免得为了看 AX 树再跑一轮。"""
+    deadline = time.monotonic() + timeout
+    fields: list[dict] = []
+    while time.monotonic() < deadline:
+        fields = _screenshot_text_fields(pid, selection)
+        focused = [f for f in fields if f["focused"]]
+        if focused:
+            return focused[0]
+        time.sleep(0.15)
+    nodes = _screenshot_text_nodes(pid)
+    listing = "; ".join(f"{n['role']}@{n['frame']} value={n['value'][:20]!r} focused={n['focused']}"
+                        for n in nodes[:20]) or "整棵 AX 树里一个文本类节点都没有"
+    if fields:
+        raise RuntimeError(f"截图选区里出现了文本框但没有一个 AXFocused=true：{fields}；AX 树文本节点：{listing}")
+    raise RuntimeError(f"点了选区后 {timeout:.0f} 秒内编辑框（AXTextArea/AXTextField 且 AXFocused）没出现；"
+                       f"AX 树文本节点：{listing}")
+
+
+def _find_ax_text(pid: int, needle: str) -> str | None:
+    """App 的 AX 树里有没有含 needle 的文字节点（找旧实现的「再按一次退出」toast 用）。"""
+    from ApplicationServices import AXUIElementCreateApplication
+    stack, seen = [AXUIElementCreateApplication(pid)], 0
+    while stack and seen < 8000:
+        element = stack.pop()
+        seen += 1
+        for name in ("AXValue", "AXTitle", "AXDescription"):
+            value = _ax_attribute(element, name)
+            if isinstance(value, str) and needle in value:
+                return value
+        stack.extend(_ax_children(element))
+    return None
+
+
+def _pasteboard_snapshot() -> list[tuple[str, bytes]]:
+    """记下 General pasteboard 现有的每种 type 和数据。⌘C 断言会覆盖剪贴板，
+    用例结束（成败都算）要原样写回——跑完别把测试机 / 后续用例的剪贴板内容弄丢。"""
+    from AppKit import NSPasteboard
+    board = NSPasteboard.generalPasteboard()
+    saved: list[tuple[str, bytes]] = []
+    for type_name in list(board.types() or []):
+        data = board.dataForType_(type_name)
+        if data is not None:
+            saved.append((str(type_name), bytes(data)))
+    return saved
+
+
+def _pasteboard_restore(saved: list[tuple[str, bytes]]) -> None:
+    """把快照原样写回（declareTypes 清板后逐 type setData）。完整恢复失败时至少把原来的
+    纯文本写回；连纯文本都没有时才把失败抛出去。"""
+    from AppKit import NSData, NSPasteboard
+    board = NSPasteboard.generalPasteboard()
+    try:
+        board.declareTypes_owner_([name for name, _ in saved], None)
+        for name, data in saved:
+            if not board.setData_forType_(NSData.dataWithBytes_length_(data, len(data)), name):
+                raise RuntimeError(f"type {name} setData returned false")
+    except Exception as exc:
+        plain = next((data.decode("utf-8", "replace") for name, data in saved
+                      if name == "public.utf8-plain-text"), None)
+        if plain is None:
+            raise
+        board.declareTypes_owner_(["public.utf8-plain-text"], None)
+        board.setString_forType_(plain, "public.utf8-plain-text")
+        print(f"[screenshot-text] pasteboard 完整恢复失败（{exc}），已按纯文本写回", file=sys.stderr)
+
+
+def _pasteboard_plain_text() -> str | None:
+    from AppKit import NSPasteboard
+    return NSPasteboard.generalPasteboard().stringForType_("public.utf8-plain-text")
+
+
+def smoke_screenshot_text(run: Run, driver: AXDriver) -> str:
+    """截图文字工具回归（套件 1.11.0；PR #181 把编辑框改成真 NSTextView 后的关键行为）。
+
+    链路：发起会话 → 屏幕中间拖选区（同 screenshot-toolbar 阶段 3/4 的坐标）→ 点文字组钮
+    （选中高亮 + 76pt，主栏变宽 234 核对到位）→ 选区里点一下 → 出现 AXTextArea 且 AXFocused。
+    断言（AX 值为主，工具栏仍靠像素锚定）：
+    - 打字进编辑框：按键事件挂 Unicode 串直接落字，不经输入法（CGEventKeyboardSetUnicodeString）
+    - 光标是真的：←← 后 AXSelectedTextRange=(2,0)（插入点从末尾回到第 2 个字后），再打 X 落在插入点 →
+      你好X世界 且插入点变成 (3,0)
+    - ⌘A 全选 = (0,5)；⌘C 复制的是文字（public.utf8-plain-text）且截图会话不结束
+    - Esc 只结束编辑：编辑框消失、会话还在、AX 树里没有旧实现的「再按一次退出」提示
+    - 切回光标工具，双击那条文字（cliclick dc）→ 编辑框重新出现，里面是落稿的文字
+    最后点绿色「复制」钮结束会话（收尾走鼠标，同 screenshot-toolbar）。
+    剪贴板先存后恢复：⌘C 会覆盖 General pasteboard，finally 里原样写回。
+    """
+    width, height = _main_display_size()
+    pid = driver.pid
+    saved_clipboard = _pasteboard_snapshot()
+    frames: list[str] = []
+    highlight_default = highlight_widened = None
+    typed = copied = selected = None
+
+    def _locate(frame, stage: str, expect_widened: bool):
+        highlight, record = _locate_toolbar(frame, stage, height, expect_widened)
+        assert record[0] + RECORD_TO_RIGHT_EDGE <= 1432 + 2, f"{stage}: 主栏右端出屏（录制钮 {record[0]:.0f}）"
+        return highlight, record
+
+    def _editor_value() -> str | None:
+        fields = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)
+        return fields[0]["value"] if fields else None
+
+    try:
+        # ⚠️ 触发方式勿改（同 smoke_screenshot_toolbar；2026-10-22 重构曾误删触发行，套件永远
+        # "overlay did not appear"）：从状态菜单发起截图会话
+        _press_status_menu_item("捕获屏幕截图")
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and _overlay_window_count(pid) == 0:
+            time.sleep(0.05)
+        assert _overlay_window_count(pid) > 0, "screenshot overlay did not appear"
+        time.sleep(1.0)
+
+        # 屏幕中间选区：两种宽度都放得下，主栏不被钳制，_locate_toolbar 核对得上
+        _drag_overlay(*SCREENSHOT_TEXT_SELECTION)
+        p_default = _snap_overlay(run, "text_default", prefix="screenshot-text")
+        highlight_default, record_default = _locate(p_default, "文字用例默认态", expect_widened=False)
+        frames.append(Path(p_default).name)
+        _annotate_toolbar_frame(p_default, [
+            (f"hi {highlight_default[0]:.0f},{highlight_default[1]:.0f}",
+             (highlight_default[0], highlight_default[1]), (0, 255, 255)),
+            (f"rec {record_default[0]:.0f},{record_default[1]:.0f}",
+             (record_default[0], record_default[1]), (255, 60, 60)),
+        ])
+
+        # 点文字组钮（光标钮高亮右侧 +76pt），主栏变宽核对选中真的切过去了
+        text_button_x = highlight_default[0] + TEXT_GROUP_OFFSET
+        _click_overlay(text_button_x, highlight_default[1])
+        p_widened = _snap_overlay(run, "text_tool_selected", prefix="screenshot-text")
+        highlight_widened, record_widened = _locate(p_widened, "文字用例换文字工具后", expect_widened=True)
+        frames.append(Path(p_widened).name)
+        _annotate_toolbar_frame(p_widened, [
+            (f"hi {highlight_widened[0]:.0f},{highlight_widened[1]:.0f}",
+             (highlight_widened[0], highlight_widened[1]), (0, 255, 255)),
+            (f"rec {record_widened[0]:.0f},{record_widened[1]:.0f}",
+             (record_widened[0], record_widened[1]), (255, 60, 60)),
+        ])
+
+        # 选区里点一下 → 编辑框出现且拿到焦点（真的 NSTextView，AX 角色 AXTextArea/AXTextField）
+        _click_overlay(*SCREENSHOT_TEXT_AT)
+        field = _wait_screenshot_text_field(pid, SCREENSHOT_TEXT_SELECTION, SCREENSHOT_TEXT_TIMEOUT_SECONDS)
+        assert field["role"] in SCREENSHOT_TEXT_EDITOR_ROLES, \
+            f"编辑框的 AX 角色是 {field['role']}（应为 AXTextArea/AXTextField）frame={field['frame']}"
+
+        # 打字：每字一个挂 Unicode 串的按键事件（keycode 0 占位，Unicode 串才是真内容）
+        for char in "你好世界":
+            _key_event(SCREENSHOT_TEXT_KEY_A, chars=char)
+            time.sleep(0.05)
+        time.sleep(0.25)
+        typed = _editor_value()
+        assert typed == "你好世界", f"打字没进编辑框：AXValue={typed!r}（应为 '你好世界'）"
+
+        # 光标是真的：←← 把插入点挪到第 3 个字后，打 X 落在插入点而不是末尾
+        for _ in range(2):
+            _key_event(SCREENSHOT_TEXT_KEY_LEFT)
+            time.sleep(0.12)
+        caret = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)[0]["selected"]
+        assert caret == (2, 0), f"←← 之后插入点没有从末尾回到第 2 个字后：AXSelectedTextRange={caret}（应为 (2, 0)）"
+        _key_event(SCREENSHOT_TEXT_KEY_A, chars="X")
+        time.sleep(0.25)
+        typed = _editor_value()
+        assert typed == "你好X世界", f"打字没落在插入点：AXValue={typed!r}（应为 '你好X世界'，落在末尾 = 光标是假的）"
+        caret_after = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)[0]["selected"]
+        assert caret_after == (3, 0), f"打完 X 插入点应跟着前移：AXSelectedTextRange={caret_after}（应为 (3, 0)）"
+        p_typed = _snap_overlay(run, "text_typed", prefix="screenshot-text")
+        frames.append(Path(p_typed).name)
+
+        # ⌘A 全选；⌘C 复制的是文字且会话不结束
+        _key_event(SCREENSHOT_TEXT_KEY_A, flags=SCREENSHOT_TEXT_CMD_FLAG)
+        time.sleep(0.15)
+        selected = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)[0]["selected"]
+        assert selected == (0, 5), f"⌘A 全选范围不对：AXSelectedTextRange={selected}（应为 (0, 5)，'你好X世界' 共 5 字）"
+        p_select_all = _snap_overlay(run, "text_select_all", prefix="screenshot-text")
+        frames.append(Path(p_select_all).name)
+        _key_event(SCREENSHOT_TEXT_KEY_C, flags=SCREENSHOT_TEXT_CMD_FLAG)
+        time.sleep(0.5)
+        copied = _pasteboard_plain_text()
+        assert copied == "你好X世界", f"⌘C 复制到剪贴板的是 {copied!r}（public.utf8-plain-text 应为 '你好X世界'）"
+        assert _overlay_window_count(pid) > 0, \
+            f"⌘C 之后截图会话被关掉了（遮罩窗口 {_overlay_window_count(pid)} 个，应 > 0）"
+
+        # Esc = 结束编辑、保留文字，会话不结束；旧实现会弹「再按一次退出」
+        _key_event(SCREENSHOT_TEXT_KEY_ESC)
+        time.sleep(0.5)
+        deadline = time.monotonic() + 1.5
+        remaining = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)
+        while remaining and time.monotonic() < deadline:
+            time.sleep(0.15)
+            remaining = _screenshot_text_fields(pid, SCREENSHOT_TEXT_SELECTION)
+        assert not remaining, f"Esc 后编辑框还在（应已结束编辑）：{remaining}"
+        assert _overlay_window_count(pid) > 0, \
+            f"Esc 把截图会话也退出了（旧行为；遮罩窗口 {_overlay_window_count(pid)} 个，应 > 0）"
+        toast = _find_ax_text(pid, "再按一次退出")
+        assert toast is None, f"Esc 弹出了旧实现的「再按一次退出」提示：{toast!r}（新行为：Esc 只结束编辑，不弹退出提示）"
+        p_committed = _snap_overlay(run, "text_committed", prefix="screenshot-text")
+        frames.append(Path(p_committed).name)
+
+        # 切回光标工具（主栏左缘锚定不动），双击那条文字 → 编辑框重新出现
+        cursor_x = highlight_widened[0] - TEXT_GROUP_OFFSET
+        _click_overlay(cursor_x, highlight_widened[1])
+        _double_click_overlay(SCREENSHOT_TEXT_AT[0] + 8, SCREENSHOT_TEXT_AT[1] + 8)
+        reopened = _wait_screenshot_text_field(pid, SCREENSHOT_TEXT_SELECTION, SCREENSHOT_TEXT_TIMEOUT_SECONDS)
+        reopened_value = reopened["value"]
+        assert reopened_value == "你好X世界", \
+            f"双击后编辑框里是 {reopened_value!r}（应为刚才落稿的 '你好X世界'）frame={reopened['frame']}"
+        _key_event(SCREENSHOT_TEXT_KEY_ESC)   # 再结束一次编辑，回到纯选区
+        time.sleep(0.5)
+
+        # 收尾：双击重新编辑会把工具切回文字工具，结束编辑不切回，所以此刻主栏仍是变宽态。
+        # 左缘锚定不动，直接用前面量到的变宽态录制钮定位绿色「复制」钮（录制钮左侧 45pt）结束会话
+        p_final = _snap_overlay(run, "text_after_reedit", prefix="screenshot-text")
+        frames.append(Path(p_final).name)
+        _click_overlay(record_widened[0] - 45, record_widened[1])
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and _overlay_window_count(pid) != 0:
+            time.sleep(0.05)
+        assert _overlay_window_count(pid) == 0, \
+            f"点复制后截图遮罩没有收起（还剩 {_overlay_window_count(pid)} 个窗口）"
+    finally:
+        # 会话没收干净（断言中途红了）就按两个可能的主栏宽度补一下复制钮，别把遮罩留给后面的用例；
+        # 补救失败只打印，不盖住原始失败
+        try:
+            if _overlay_window_count(pid) > 0 and highlight_default is not None:
+                _click_overlay(highlight_default[0] + RECORD_OFFSET_DEFAULT - 45, highlight_default[1])
+            if _overlay_window_count(pid) > 0 and highlight_widened is not None:
+                _click_overlay(highlight_widened[0] + RECORD_OFFSET_WIDENED - 45, highlight_widened[1])
+            if _overlay_window_count(pid) > 0:
+                print(f"[screenshot-text] 会话没收干净（遮罩窗口 {_overlay_window_count(pid)} 个）", file=sys.stderr)
+        except Exception as cleanup_exc:
+            print(f"[screenshot-text] 收尾补救失败：{cleanup_exc}", file=sys.stderr)
+        _pasteboard_restore(saved_clipboard)
+
+    select_all = f"({selected[0]},{selected[1]})" if selected else "unread"
+    return (f"typed={typed} selectAll={select_all} copied={copied} escKeptSession=true "
+            f"doubleClickReopened=true frames={','.join(frames)}")
+
+
 BALL_SIZE = (BALL_WINDOW_WIDTH_RANGE, BALL_WINDOW_HEIGHT_RANGE)
 
 
@@ -2881,6 +3235,7 @@ def main() -> int:
             "quick-entry": lambda: smoke_quick_entry(run, driver),
             "shortcuts-actions": lambda: smoke_shortcuts_actions(run, driver),
             "screenshot-toolbar": lambda: smoke_screenshot_toolbar(run, driver),
+            "screenshot-text": lambda: smoke_screenshot_text(run, driver),
             "cleanup": lambda: smoke_cleanup(run, driver),
         }
         for suite in args.suites:

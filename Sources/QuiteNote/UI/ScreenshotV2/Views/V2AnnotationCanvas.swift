@@ -153,17 +153,9 @@ struct V2AnnotationCanvas: View {
             return circleRect
         }
 
-        // ✨ 特殊处理文本：估算文本边界框以便选中
+        // ✨ 特殊处理文本：命中框 = 真实排版尺寸（编辑器 / 成品渲染 / 热区共用 AnnotationTextLayout）
         if element.tool == .text {
-            guard let start = element.points.first else { return .zero }
-            
-            // 使用更精确的估算方法，或者通过 Text 测量（这里采用更稳健的估算）
-            let lines = element.text.components(separatedBy: .newlines)
-            let maxChars = lines.map { $0.count }.max() ?? 0
-            let width = CGFloat(maxChars) * (element.fontSize * 0.65) + 30 // 增加 padding 容错
-            let height = CGFloat(lines.count) * (element.fontSize * 1.3) + 20
-            
-            return CGRect(x: start.x, y: start.y, width: max(width, 40), height: max(height, 40))
+            return V2ScreenshotView.textBoundingRect(for: element)
         }
 
         // ✨ 特殊处理序号：边界框应为背景圆圈的范围

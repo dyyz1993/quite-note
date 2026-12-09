@@ -1,5 +1,5 @@
 {
- "suite_version": "1.10.0",
+ "suite_version": "1.11.0",
  "identifier_policy": "AXIdentifier first; AXRole+AXLabel second; window-relative coordinates last",
  "app": {
   "bundle_id": "com.quitenote.app.dev",
@@ -109,6 +109,56 @@
    "pixels": "full-display shot (1366x854 from cua, scale = width/1440) cropped to the window. Panel: dark-theme pixels (r,g<=100, b<=115) >= max(0.30, 0.85 x baseline, baseline - 0.10); the panel reads 0.990 when visible, the wallpaper's dark band 0.18-0.25 (xyz-mac 2026-12-05). Ball: yellow pixels (r>165, g>120, b<80, r>g>b) >= max(0.20, 0.80 x baseline) AND the yellow centroid within 3pt of the window centre (measured ball 0.350 / 0.1pt). The baseline is measured on a pre-session shot and must itself pass. Known blind spot: a uniform yellow wallpaper area under the ball rect passes the ball pixel layer — the window-list and frame layers cover it",
    "capture": "cua get_desktop_state first, system screencapture (Run.capture) as fallback; no full-display frame from either = FAIL, the pixel layer is never skipped silently",
    "evidence": "screenshots/screenshot-toolbar-restore-<panel-before|panel-1|panel-2|ball-before|ball-1|expanded>-<ts>.png"
+  }
+ },
+ "screenshot_text": {
+  "editor_field": {
+   "type": "ax_text_node_in_selection",
+   "roles": "AXTextArea or AXTextField (AXComboBox/AXSearchField are collected too but the editor must be one of the first two)",
+   "filter": "node's AXPosition top-left corner lies inside the selection rect (420,300)-(760,480) logical pt — the main panel's search field sits in the same AX tree and is excluded by position",
+   "focus": "AXFocused must be true",
+   "note": "PR #181 turned the editor into a real NSTextView, so AX can read AXValue / AXSelectedTextRange / AXFocused; before that the editor was pixel-only and none of this was assertable"
+  },
+  "editor_value": {
+   "type": "ax_value",
+   "note": "AXValue of the in-selection editor; typing uses CGEventKeyboardSetUnicodeString on the key-down so characters insert directly without the input method (the smoke driver lives in the launcher's GUI session — keyboard events DO reach the app there, probed on xyz-mac 2026-12-09; the old 2026-11-27 'keyboard never reaches the app' note was about the bare runner session)"
+  },
+  "selection_range": {
+   "type": "ax_selected_text_range",
+   "unit": "UTF-16 (location, length)",
+   "note": "read back after the two ArrowLefts (must be (2,0): the caret moved back from the end), after the X (must be (3,0)) and after ⌘A (must be (0,5))"
+  },
+  "copy_clipboard": {
+   "type": "pasteboard",
+   "expect": "public.utf8-plain-text == 你好X世界 and overlay window count still > 0",
+   "note": "the general pasteboard is snapshotted (types + per-type data) before the case and restored in a finally block afterwards — ⌘C must not clobber whatever the machine / later cases had"
+  },
+  "esc_committed": {
+   "type": "ax_absence",
+   "expect": "no in-selection editor left, overlay window count > 0, and no AX text node containing 再按一次退出 (the pre-#181 Esc ladder asked before exiting)"
+  },
+  "text_spot": {
+   "type": "coordinate",
+   "value": "(455,340) logical pt — tens of pt from the selection top-left, clear of the toolbar row (the toolbar sits 28pt below the selection bottom)"
+  },
+  "group_button_click": {
+   "type": "coordinate",
+   "value": "selected-highlight x + 76 (TEXT_GROUP_OFFSET); then _locate_toolbar(expect_widened=True) verifies the 234pt widening actually happened"
+  },
+  "cursor_tool_click": {
+   "type": "coordinate",
+   "value": "selected-highlight x - 76 (the highlight sits on the text tool; the cursor tool is 76pt left, main bar left-edge anchored)"
+  },
+  "double_click": {
+   "type": "cliclick_dc",
+   "value": "text spot +8pt down-right (463,348)",
+   "note": "/usr/local/bin/cliclick dc: fires both press/release pairs in one process with a correct clickCount; two separate cua clicks are ~1.9 s apart and the app does not count them as a double click (measured 2026-12-09)"
+  },
+  "assertion_frames": {
+   "type": "archived_captures",
+   "path": "screenshots/screenshot-text-frame-<tag>-<ts>.png",
+   "tags": "text_default / text_tool_selected / text_typed / text_select_all / text_committed / text_after_reedit",
+   "note": "same capture channel as screenshot.assertion_frames (app UIEvidenceCaptureService first, cua / screencapture fallback); the gallery attributes frames to this case by the screenshot-text-frame- prefix"
   }
  }
 }
