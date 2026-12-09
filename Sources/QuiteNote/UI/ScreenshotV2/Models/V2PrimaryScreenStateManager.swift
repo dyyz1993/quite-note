@@ -132,14 +132,25 @@ class V2PrimaryScreenStateManager: ObservableObject {
     }
 
     /// 结束编辑（点外面 / Esc / 切工具 / 导出前）。可重复调用：
-    /// 有编辑器 → 走它的落稿入口；没有（编辑器已被撤销 / 删掉）→ 只清编辑态
+    /// 有编辑器 → 走它的落稿入口；没有（编辑器已被撤销 / 删掉，或刚建框还没来得及注册）→ 只收尾：
+    /// 清编辑态，删掉还没打过字的空框，并保证 Esc 热键不再挂着
     func finishTextEditing() {
         if let handler = finishTextEditingHandler {
             handler()
+            syncTextEditingHotkey()
             return
         }
-        guard isEditingText else { return }
-        selectedElementId = nil
+        // 编辑器不在了却还处于编辑态：空框不该留在成品里（落稿入口本来会删它，这里补上同一条规则）
+        let wasEditing = isEditingText
+        if wasEditing,
+           let editing = editingTextElement,
+           editing.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            elements.removeAll { $0.id == editing.id }
+        }
+        if wasEditing {
+            selectedElementId = nil
+        }
+        // 不在编辑态也同步一次：选中态被别处直接清掉时，热键要跟着卸
         syncTextEditingHotkey()
     }
 

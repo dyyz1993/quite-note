@@ -159,6 +159,55 @@ final class ScreenshotTextEditingTests: XCTestCase {
         XCTAssertTrue(finished)
     }
 
+    /// 落稿入口不在了（刚建框还没注册就被 ⌘S 抢先，或编辑器被撤销）：收尾要自己删掉空框、清选中、卸热键
+    func testFinishWithoutEditorRemovesBlankBoxAndUninstallsHotkey() {
+        var installed = false
+        V2PrimaryScreenStateManager.textEscapeHotkey = ({ installed = true; return true }, { installed = false })
+        let element = makeTextElement(text: "")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        XCTAssertTrue(installed, "进入编辑要挂 Esc 热键")
+
+        manager.finishTextEditing()         // 没有任何编辑器注册过
+
+        XCTAssertTrue(manager.elements.isEmpty, "没打过字的空框不留在成品里")
+        XCTAssertNil(manager.selectedElementId)
+        XCTAssertFalse(installed, "结束编辑后 Esc 热键要卸掉")
+    }
+
+    /// 选中态被别处直接清掉（绕过了状态机）：下一次 finishTextEditing 仍要把热键卸干净，
+    /// 否则之后的 Esc 全被 Carbon 截走、退不出截图
+    func testFinishUninstallsHotkeyWhenEditingStateWasClearedElsewhere() {
+        var installed = false
+        V2PrimaryScreenStateManager.textEscapeHotkey = ({ installed = true; return true }, { installed = false })
+        let element = makeTextElement(text: "你好")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        XCTAssertTrue(installed)
+
+        manager.selectedElementId = nil      // 绕过状态机
+        XCTAssertFalse(manager.isEditingText)
+
+        manager.finishTextEditing()
+        XCTAssertFalse(installed, "不在编辑态时热键不该还挂着")
+        XCTAssertEqual(manager.elements.first?.text, "你好", "有字的元素不受影响")
+    }
+
+    /// 删掉正在编辑的元素（工具栏删除钮走的就是它）：Esc 热键跟着卸
+    func testDeletingEditingElementUninstallsHotkey() {
+        var installed = false
+        V2PrimaryScreenStateManager.textEscapeHotkey = ({ installed = true; return true }, { installed = false })
+        let element = makeTextElement(text: "你好")
+        manager.elements = [element]
+        manager.beginTextEditing(element)
+        XCTAssertTrue(installed)
+
+        manager.deleteSelectedElement()
+
+        XCTAssertTrue(manager.elements.isEmpty)
+        XCTAssertFalse(installed)
+    }
+
     // MARK: - 键位路由（keyAction 纯函数）
 
     /// Esc：编辑文字时 = 结束编辑；不在编辑时 = 全局退出阶梯

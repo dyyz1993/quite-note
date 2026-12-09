@@ -338,12 +338,9 @@ struct V2AnnotationToolbar: View {
     private var actionButtonsGroup: some View {
         HStack(spacing: 8) {
             actionButton(icon: .rotateCcw, action: { stateManager.undoLastElement() }, tooltip: "撤销")
-            actionButton(icon: .trash2, action: {
-                if let id = stateManager.selectedElementId {
-                    stateManager.elements.removeAll { $0.id == id }
-                    stateManager.selectedElementId = nil
-                }
-            }, tooltip: "删除选中")
+            // 走 deleteSelectedElement 而不是直接改数组：删的正好是编辑中的文字时，
+            // Esc 热键（6001）要跟着卸，否则之后的 Esc 全被它截走、退不出截图
+            actionButton(icon: .trash2, action: { stateManager.deleteSelectedElement() }, tooltip: "删除选中")
             actionButton(icon: .trash, action: { stateManager.clearElements() }, tooltip: "清空全部")
         }
     }
