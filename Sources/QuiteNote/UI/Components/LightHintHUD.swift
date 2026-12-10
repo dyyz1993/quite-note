@@ -19,6 +19,9 @@ final class LightHintHUD {
     /// 控制条锚点（屏上有会话时非 nil）：提示贴在它的正上方
     private var anchor: CGRect?
     private var anchorScreen: NSScreen?
+    /// 当前显示着的这条提示出现时用的锚点
+    private var shownAnchor: CGRect?
+    private var shownScreen: NSScreen?
 
     /// 文字接入点：MainApp 把 store.$lightHint 管到这里
     func show(_ rawText: String?) {
@@ -31,13 +34,13 @@ final class LightHintHUD {
         }
     }
 
-    /// 录制控制条把自己的 frame 交上来 → 提示贴条出；会话收尾传 nil 回到默认位
+    /// 录制控制条把自己的 frame 交上来 → 提示贴条出；会话收尾传 nil 回到默认位。
+    ///
+    /// 已经显示着的那条不挪窝：收尾时的提示（已取消 / 太短）是在控制条还在的时候发的，紧接着控制条
+    /// 收起、锚点清掉——那条提示留在原地讲完，下一条才回到屏幕底部。
     func setAnchor(_ barFrame: CGRect?, screen: NSScreen?) {
         anchor = barFrame
         anchorScreen = screen
-        if panel?.isVisible == true, let panel {
-            position(panel)
-        }
     }
 
     // MARK: - 私有
@@ -65,7 +68,12 @@ final class LightHintHUD {
         self.hosting = hosting
         hosting.rootView = pill
         panel.contentView = hosting
-        position(panel)
+        if !panel.isVisible {
+            // 这条提示出现时锚点在哪就在哪；之后锚点变了（收尾清掉）也不挪
+            shownAnchor = anchor
+            shownScreen = anchorScreen
+        }
+        position(panel, anchor: shownAnchor, screen: shownScreen)
         panel.orderFrontRegardless()
     }
 
@@ -73,6 +81,8 @@ final class LightHintHUD {
         hideWorkItem?.cancel()
         hideWorkItem = nil
         panel?.orderOut(nil)
+        shownAnchor = nil
+        shownScreen = nil
     }
 
     private func ensurePanel() -> NSPanel {
@@ -95,12 +105,12 @@ final class LightHintHUD {
         return panel
     }
 
-    private func position(_ panel: NSPanel) {
+    private func position(_ panel: NSPanel, anchor: CGRect?, screen: NSScreen?) {
         guard let hosting else { return }
         let size = hosting.fittingSize
         let target = CGSize(width: max(120, ceil(size.width) + 4), height: max(32, ceil(size.height) + 2))
 
-        let screen = anchorScreen ?? NSScreen.screens.first
+        let screen = screen ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
         let spacing: CGFloat = 8
         var x: CGFloat
