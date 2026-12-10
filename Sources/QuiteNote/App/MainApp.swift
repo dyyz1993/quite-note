@@ -481,6 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 菜单栏「再录一次」（#200）。热键那条路直接接 shortcuts?.onRerecordLastSelection
+    @MainActor
     @objc private func onRerecordLastRecording() {
         V2RecordingController.shared.startWithLastSelection()
     }
