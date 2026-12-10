@@ -13,11 +13,14 @@ final class StatusBarController {
     private var cancellables = Set<AnyCancellable>()
     /// 启动器快捷键冲突提示项（菜单重建时更新引用，menuWillOpen 刷新可见性）
     private weak var launcherConflictItem: NSMenuItem?
+    /// 「再录一次」菜单项（#200）：没录过时藏起来（menuWillOpen 刷新可见性）
+    private weak var rerecordItem: NSMenuItem?
     /// 菜单 delegate 代理（NSMenu.delegate 弱引用，这里强持有生命周期）
     private lazy var menuWillOpenProxy: MenuWillOpenProxy = {
         let proxy = MenuWillOpenProxy()
         proxy.onWillOpen = { [weak self] in
             self?.launcherConflictItem?.isHidden = !KeyboardShortcutManager.launcherShortcutConflict
+            self?.rerecordItem?.isHidden = PreferencesManager.shared.lastRecordingSelection == nil
         }
         return proxy
     }()
@@ -171,6 +174,15 @@ final class StatusBarController {
         screenshot.target = self
         screenshot.isEnabled = true
         menu.addItem(screenshot)
+
+        // 再录一次：沿用上次录的区域直接开录（⌥⌘⇧S，#200）
+        let rerecord = NSMenuItem(title: L("menu.rerecordLastRecording", fallback: "Record Last Region Again"),
+                                  action: #selector(onRerecordLastRecording), keyEquivalent: "s")
+        rerecord.keyEquivalentModifierMask = [.option, .command, .shift]
+        rerecord.target = self
+        rerecord.isHidden = PreferencesManager.shared.lastRecordingSelection == nil
+        menu.addItem(rerecord)
+        rerecordItem = rerecord
 
         let bulk = NSMenuItem(title: L("menu.bulkSummarize", fallback: "Summarize 3 Records"), action: #selector(onBulkSummarize), keyEquivalent: "a")
         bulk.keyEquivalentModifierMask = [.option, .command]
@@ -360,6 +372,10 @@ final class StatusBarController {
     @objc private func onScreenshot() {
         // 通过 NotificationCenter 发送截图通知，让 MainApp 处理
         NotificationCenter.default.post(name: NSNotification.Name("qn.screenshot.trigger"), object: nil)
+    }
+
+    @objc private func onRerecordLastRecording() {
+        NotificationCenter.default.post(name: NSNotification.Name("qn.recording.rerecordLastSelection"), object: nil)
     }
     
     @objc private func onOpenRecentRecord(_ sender: NSMenuItem) {

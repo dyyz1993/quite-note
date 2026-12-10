@@ -7,6 +7,7 @@
 "menu.clipboardHistory" = "剪贴板历史";
 "menu.appLauncher" = "应用启动器";
 "menu.captureScreenshot" = "捕获屏幕截图";
+"menu.rerecordLastRecording" = "再录一次（上次区域）";
 "menu.bulkSummarize" = "批量重新提炼（3条）";
 "menu.aiOn" = "AI 自动提炼：开启";
 "menu.aiOff" = "AI 自动提炼：关闭";

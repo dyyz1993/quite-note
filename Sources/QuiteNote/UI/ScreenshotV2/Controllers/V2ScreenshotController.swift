@@ -19,6 +19,9 @@ class V2ScreenshotController {
     /// ✨ 新增：互斥锁，确保同一时间只有一个截图流程在运行
     private static var isShowing = false
 
+    /// 截图 / 框选会话是否正在进行（#200：「再录一次」在会话中不抢）
+    static var isShowingSession: Bool { isShowing }
+
     /// ✨ 当前截图会话的唯一ID
     internal static var currentSessionID: UUID?
 
@@ -46,6 +49,27 @@ class V2ScreenshotController {
     /// 截图开始前主面板会被收起来免得被截进画面，靠它原样放回去。
     static var onSessionEnded: (() -> Void)?
 
+    /// 下一个截图会话里要显示的一条提示（#200）：「再录一次」没有可沿用的选区时直接进截图流程，
+    /// 原因写在这里——轻提示浮层在截图开始时会被收掉，会话开始时状态也会被重置，只能这样带进来
+    static var pendingSessionToast: String?
+
+    /// 这一刻之前收到的 Esc 自动重复不处理（DispatchTime 的 uptime）。从录屏倒计时里按 Esc 退回来时，
+    /// 那一下 Esc 可能还按着，重复的 keyDown 不能把刚立起来的会话又关掉（#200）
+    static var ignoreEscRepeatsUntil: DispatchTime?
+
+    /// Esc 的自动重复要不要当成「用户又按了一下」（纯函数，可单测）
+    static func escRepeatIsIgnored(isRepeat: Bool, now: DispatchTime, ignoreUntil: DispatchTime?) -> Bool {
+        guard isRepeat, let ignoreUntil else { return false }
+        return now < ignoreUntil
+    }
+
+    /// 把带进会话的提示显示出来（show() 里状态重置之后调；会话已经在显示时也走这里）
+    private static func showPendingSessionToast() {
+        guard let toast = pendingSessionToast else { return }
+        pendingSessionToast = nil
+        V2PrimaryScreenStateManager.shared.postToast(toast)
+    }
+
     /// 距会话开始多少毫秒；没有进行中的会话返回 -1
     static func msSinceSessionStart(now: DispatchTime = DispatchTime.now()) -> Int {
         guard let startedAt = sessionStartedAt else { return -1 }
@@ -56,6 +80,7 @@ class V2ScreenshotController {
         // ✨ 互斥锁逻辑：如果已经在显示中，则直接返回，防止重复触发
         guard !isShowing else {
             v2Logger.info("Controller - Already showing, ignoring duplicate show() request")
+            showPendingSessionToast()
             return
         }
 
@@ -75,6 +100,7 @@ class V2ScreenshotController {
         guard !screens.isEmpty else {
             // 没有屏幕就立不了面板；不解除互斥锁的话之后的截图请求会被永远忽略。
             // 调用方已经为这次截图收起了主面板，会话没立起来也要把它放回去
+            pendingSessionToast = nil
             finishSession()
             return
         }
@@ -87,6 +113,8 @@ class V2ScreenshotController {
 
         // ✨ 设置全局键盘监听
         setupKeyboardMonitor()
+        // 带进会话的提示（#200）要等上面那次状态重置之后再发
+        showPendingSessionToast()
 
         v2Logger.info("Controller - Starting multi-screen debug window with REAL windows...")
 
@@ -394,6 +422,12 @@ class V2ScreenshotController {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // 只有在显示截图界面时才拦截
             guard !debugPanels.isEmpty else { return event }
+
+            // 刚从录屏倒计时里按 Esc 退回来：还按着的那一下不算「又按了一次 Esc」（#200）
+            if event.keyCode == 53,
+               escRepeatIsIgnored(isRepeat: event.isARepeat, now: .now(), ignoreUntil: ignoreEscRepeatsUntil) {
+                return nil
+            }
 
             // 键位分层：路由决策抽成纯函数 keyAction（可单测），这里只负责执行
             let manager = V2PrimaryScreenStateManager.shared

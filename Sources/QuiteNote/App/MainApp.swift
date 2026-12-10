@@ -211,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(onToggleHistory(_:)), name: QuiteNoteNotification.bluetoothToggleHistory.name, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onBluetoothScreenshot), name: QuiteNoteNotification.bluetoothCaptureScreenshot.name, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(onScreenshotTriggered), name: NSNotification.Name("qn.screenshot.trigger"), object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(onRerecordLastRecording), name: NSNotification.Name("qn.recording.rerecordLastSelection"), object: nil)
         // P2.2: 监听图标缓存清除请求
         NotificationCenter.default.addObserver(self, selector: #selector(onClearIconCache), name: NSNotification.Name("ClearIconCache"), object: nil)
 
@@ -255,6 +256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcuts?.onCancelRecording = {
             guard V2RecordingController.shared.isRunning else { return }
             V2RecordingController.shared.requestCancel()        // 连按两次才算
+        }
+        // Carbon 回调里同步调（和别的热键一样不跳 async：macOS 26 的激活归因会丢）
+        shortcuts?.onRerecordLastSelection = {
+            V2RecordingController.shared.startWithLastSelection()
         }
         shortcuts?.onOpenClipboardHistory = {
             ClipboardHistoryPanelController.shared.toggle()
@@ -473,6 +478,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         print("[DEBUG] 快捷键/菜单栏触发截图")
         // 使用统一截图入口
         ScreenshotService.shared.startScreenshot()
+    }
+
+    /// 菜单栏「再录一次」（#200）。热键那条路直接接 shortcuts?.onRerecordLastSelection
+    @objc private func onRerecordLastRecording() {
+        V2RecordingController.shared.startWithLastSelection()
     }
 
     // P2.2: 清除图标缓存

@@ -7,6 +7,7 @@
 "menu.clipboardHistory" = "Clipboard History";
 "menu.appLauncher" = "App Launcher";
 "menu.captureScreenshot" = "Capture Screenshot";
+"menu.rerecordLastRecording" = "Record Last Region Again";
 "menu.bulkSummarize" = "Summarize 3 Records";
 "menu.aiOn" = "AI Auto Summary: On";
 "menu.aiOff" = "AI Auto Summary: Off";
