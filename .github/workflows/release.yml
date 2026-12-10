@@ -39,8 +39,9 @@ permissions:
 
 jobs:
   release:
-    # 镜像和 test.yml 的「Release flavor (GitHub-hosted macos-15)」是同一个：那边在 PR 上先把
-    # `build-app.sh --universal` 在这个镜像上跑一遍（2026-12-05 发 1.10.0 失败后加的）。换镜像时两处一起改。
+    # 镜像和 test.yml 的「Release flavor (GitHub-hosted macos-15)」「Unit tests (GitHub-hosted macos-15)」
+    # 是同一个：那边在 PR 上先把 `build-app.sh --universal`（2026-12-05 发 1.10.0 失败后加的）和单测
+    # （2026-12-10 发 1.13.0 第一次栽在单测上后加的，#185）在这个镜像上各跑一遍。换镜像时三处一起改。
     runs-on: macos-15
     steps:
       - name: 检出代码
@@ -101,7 +102,8 @@ jobs:
           echo "✅ 公证凭据就绪"
 
       - name: 运行全部单元测试
-        # Keep release tests on the same legacy-SDK guard as .github/workflows/test.yml.
+        # Keep release tests on the same legacy-SDK guard as .github/workflows/test.yml — and byte-identical
+        # to its `unit-tests-hosted` job, which runs this very command on PRs (tools/validate_hosted_unit_tests.py).
         run: >-
           swift test
           -Xswiftc -D -Xswiftc LEGACY_CI_SDK

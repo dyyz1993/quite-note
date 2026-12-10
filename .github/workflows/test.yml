@@ -48,6 +48,12 @@ jobs:
         run: |
           python3 tools/validate_edition_guards.py
 
+      # 发版同镜像的单测（下面的 unit-tests-hosted）必须和 release.yml 用同一个镜像、逐字相同的命令；
+      # 两条命令分别写在两个 workflow 里，改了一处忘另一处就等于没加。坏样本见 tools/test_validate_hosted_unit_tests.py
+      - name: 双版本护栏：发版同镜像的单测命令一致
+        run: |
+          python3 tools/validate_hosted_unit_tests.py
+
       # 护栏脚本自己的自测（临时目录造样本，含已知坏样本）：改了 tools/validate_*.py 就会在这里红。
       # -s tools 不递归，tools/ui-smoke/ 下的 test_*.py 不在此列（它们由冒烟套件自己管）
       - name: 双版本护栏：校验脚本自测
@@ -74,7 +80,8 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
 
-  # 双版本护栏 #5：发版风味——和 release.yml 同一个 GitHub 托管镜像（macos-15，两处要一起改）、
+  # 双版本护栏 #5：发版风味——和 release.yml 同一个 GitHub 托管镜像（macos-15，三处要一起改：release.yml、这里、
+  # 下面的 unit-tests-hosted）、
   # 同样跑 `build-app.sh --universal`，打包末尾的产物校验（URL scheme / App Intents 元数据）全走一遍；
   # 没有签名证书就落 ad-hoc 签名，不出 DMG、不发布、不上传。
   # 起因：2026-12-05 发 1.10.0 失败（run 47535974012）——PR #53 新加的「生成 App Intents 元数据」只认开发机
@@ -94,13 +101,33 @@ jobs:
           chmod +x build-app.sh
           ./build-app.sh --universal --no-launch
 
+  # 发版同镜像上的单测：release.yml 的「运行全部单元测试」跑在托管 macos-15 上，而上面的 unit-tests
+  # 只在开发机（macOS 26）上跑。两边系统字体的度量不一样（同一行中文 20pt：一边 20pt 高、一边 23pt），
+  # 测试里写死的度量在 PR 上全绿、打完 tag 才红——v1.13.0 第一次发版就栽在这（#185，2026-12-10）。
+  # 这个 job 用同一个镜像、逐字相同的命令先把单测跑一遍；命令和镜像由 tools/validate_hosted_unit_tests.py 卡着。
+  # 托管机上冷编译，一轮约 5 分钟（和发版那一步一样）。
+  unit-tests-hosted:
+    name: Unit tests (GitHub-hosted macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # 命令必须和 release.yml「运行全部单元测试」那一步逐字相同——换编译开关、换镜像时两边一起改
+      - name: 运行全部单元测试（与 release.yml 同一条命令）
+        run: >-
+          swift test
+          -Xswiftc -D -Xswiftc LEGACY_CI_SDK
+          -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
+
   feishu-notify:
     name: Feishu Notification
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [unit-tests, app-store-flavor, release-flavor]
+    needs: [unit-tests, app-store-flavor, release-flavor, unit-tests-hosted]
     uses: dyyz1993/ci-tools/.github/workflows/feishu-notify.yml@main
     with:
-      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}"}'
+      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}","unit-tests-hosted":"${{ needs.unit-tests-hosted.result }}"}'
       sha: ${{ github.sha }}
       ref: ${{ github.ref_name }}
       actor: ${{ github.actor }}
