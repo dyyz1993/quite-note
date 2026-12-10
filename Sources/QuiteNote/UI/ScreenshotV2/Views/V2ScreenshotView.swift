@@ -572,6 +572,9 @@ struct V2ScreenshotView: View {
                 }
                 if let selection = localSelectedArea {
                     startScreenRecording(rect: selection)
+                } else {
+                    // 没框选就按 ⌘R：以前什么都不发生，用户不知道差在哪（2026-12-10 探针实测；#188 / #199）
+                    primaryScreenManager.postToast("先框选要录的区域，再按 ⌘R 录制")
                 }
             }
 
