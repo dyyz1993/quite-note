@@ -127,7 +127,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 将 RecordStore 注入到 ScreenshotService
         ScreenshotService.shared.attachRecordStore(store)
-        
+
+        // 轻提示 HUD（#191）：lightHint 通道从第一次提交起就没有视图在读，18 处提示全是哑的。
+        // 默认贴主屏底部，录制/截图会话期间由控制器挪到控制条上方（提示贴条）
+        store.$lightHint
+            .receive(on: DispatchQueue.main)
+            .sink { LightHintHUD.shared.show($0) }
+            .store(in: &cancellables)
+
         // ⚠️ 配置截图时的窗口隐藏逻辑：截图开始前把悬浮窗 / 浮球收起来（免得被截进画面），
         // 会话的任何出口都经 V2ScreenshotController.close() 把它原样放回
         ScreenshotService.shared.onWillStartScreenshot = { [weak self] in
