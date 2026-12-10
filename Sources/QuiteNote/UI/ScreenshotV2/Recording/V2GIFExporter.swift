@@ -173,6 +173,8 @@ final class V2GIFExportController: ObservableObject {
         lastAnnounced = -1
         DiagnosticCenter.info("Recording", String(format: "开始转 GIF：%@（%.0f 帧 / 最宽 %dpx）",
                                                   movieURL.lastPathComponent, options.framesPerSecond, options.maxWidth))
+        // 点下去就要有回音：进度提示每 20% 报一次，第一声得在这里先报（否则要等到 20% 才有动静）
+        ScreenshotService.shared.announceRecordingHint("正在转 GIF…")
         // 这是单例，Task 里直接拿 self
         task = Task {
             let started = Date()
