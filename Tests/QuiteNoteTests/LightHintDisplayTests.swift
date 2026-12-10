@@ -20,10 +20,14 @@ final class LightHintDisplayTests: XCTestCase {
         XCTAssertEqual(d.visibleText(), "已取消录制")
     }
 
+    /// 不卡在精确边界上：浮点数算 100 + 1.8 − 100 是 1.7999…，差一点点不到 1.8
+    /// （托管 macos-15 上实红过一次）。实现里真正的收起还多留 0.05 秒余量
     func testNilAfterMinDisplayHides() {
         var d = display
         d.apply("已取消录制", now: 100)
-        let visible = d.apply(nil, now: 100 + 1.8)
+        let stillVisible = d.apply(nil, now: 100 + 1.7)
+        XCTAssertEqual(stillVisible, "已取消录制", "还差 0.1 秒才满最短展示，先留着")
+        let visible = d.apply(nil, now: 100 + 1.9)
         XCTAssertNil(visible)
         XCTAssertNil(d.visibleText())
     }
