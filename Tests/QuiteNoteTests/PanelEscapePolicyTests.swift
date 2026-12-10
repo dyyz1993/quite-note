@@ -34,6 +34,19 @@ final class PanelEscapePolicyTests: XCTestCase {
             symbolSuggestionVisible: false, symbolBrowserVisible: false, screenshotPanelsVisible: true))
     }
 
+    /// 录制中主面板常常是事实上的键盘焦点（截图遮罩一关系统就给了它）；这时 Esc 归录制控制器去提示
+    func testEscapeIsLeftToTheRecordingWhileRecording() {
+        XCTAssertFalse(KeyboardInterceptView.shouldTakeEscape(
+            keyCode: escape, inOwnWindow: true,
+            symbolSuggestionVisible: false, symbolBrowserVisible: false, screenshotPanelsVisible: false,
+            recordingActive: true), "录制中主面板吃掉 Esc，录制这边就给不出「怎么停止」的提示")
+        // 没在录制时照旧接管
+        XCTAssertTrue(KeyboardInterceptView.shouldTakeEscape(
+            keyCode: escape, inOwnWindow: true,
+            symbolSuggestionVisible: false, symbolBrowserVisible: false, screenshotPanelsVisible: false,
+            recordingActive: false))
+    }
+
     func testOtherKeysAreNeverTaken() {
         XCTAssertFalse(KeyboardInterceptView.shouldTakeEscape(
             keyCode: commandPeriod, inOwnWindow: true,

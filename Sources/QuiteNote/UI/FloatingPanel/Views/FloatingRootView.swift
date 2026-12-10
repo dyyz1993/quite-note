@@ -36,7 +36,8 @@ class KeyboardInterceptView: NSView {
                     inOwnWindow: event.window === self.window,
                     symbolSuggestionVisible: SymbolSuggestionPanelBridge.isPanelVisible,
                     symbolBrowserVisible: SymbolBrowserPanelManager.isPanelVisible,
-                    screenshotPanelsVisible: !V2ScreenshotController.debugPanels.isEmpty)
+                    screenshotPanelsVisible: !V2ScreenshotController.debugPanels.isEmpty,
+                    recordingActive: V2RecordingController.shared.isRunning)
                 guard take else { return event }
                 print("[DEBUG AppKit] ESC key detected via local monitor")
                 NotificationCenter.default.post(name: .escKeyPressed, object: nil)
