@@ -342,6 +342,8 @@ struct V2RecordingEditorView: View {
     @State private var isExporting = false
     @State private var hasBuiltEditedComposition = false
     @State private var copied = false
+    /// 有 GIF 正在转（#202）：底栏的「导出 GIF」变灰
+    @State private var gifExporting = false
     @State private var savedToNotes = false
     @State private var rebuildTask: Task<Void, Never>?
     @State private var showCloseConfirmation = false
@@ -432,6 +434,7 @@ struct V2RecordingEditorView: View {
         }
         .onChange(of: dubState) { _ in schedulePlaybackRebuild() }
         .onChange(of: dubTakes) { _ in schedulePlaybackRebuild() }
+        .onReceive(V2GIFExportController.shared.$progress) { gifExporting = $0 != nil }
         .onReceive(playback.$currentTime) { current in
             tick(current: current)
         }
@@ -1510,6 +1513,15 @@ struct V2RecordingEditorView: View {
                     .fixedSize()
                     .foregroundColor(.themeTextSecondary)
             }.buttonStyle(.plain)
+            // 导出 GIF（#202）。不配图标：这条底栏里「复制路径」「关闭」也是纯文字
+            Button(action: exportGIF) {
+                Text(gifExporting ? "正在转 GIF…" : "导出 GIF")
+                    .font(.themeCaptionSmall)
+                    .fixedSize()
+                    .foregroundColor(gifExporting ? .themeTextTertiary : .themeTextSecondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(isExporting || gifExporting || dubbing || dubBusy)
             Button(action: saveToNotes) {
                 Label(savedToNotes ? "已存入闪记" : (hasUnsavedChanges ? "导出并存入闪记" : "存入闪记"),
                       systemImage: savedToNotes ? "checkmark.circle.fill" : "tray.and.arrow.down.fill")
@@ -1530,6 +1542,40 @@ struct V2RecordingEditorView: View {
         .padding(.horizontal, ThemeSpacing.px4.rawValue)
         .padding(.vertical, ThemeSpacing.px2.rawValue)
         .background(Color.themeGray800.opacity(0.5))
+    }
+
+    /// 导出 GIF（#202）：没改动直接转原片；有改动先按当前剪辑导出一份临时成片再转（转完删掉），
+    /// GIF 落到导出目录、进剪贴板，进度走轻提示
+    private func exportGIF() {
+        guard !isExporting, !gifExporting, !dubbing, !dubBusy else { return }
+        isExporting = true
+        Task {
+            do {
+                if hasUnsavedChanges {
+                    guard let built = try await buildComposition() else {
+                        throw V2TrimExporter.TrimError.exportFailed("内容为空")
+                    }
+                    let burn = await captionVideoComposition(for: built.composition)
+                    let temporary = try await V2TrimExporter.export(
+                        composition: built.composition, audioMix: built.mix, videoComposition: burn)
+                    // 成片和原片落到同一个导出目录（#198）；跑在主线程的并发任务里，面板走 InTask 版本（#196）
+                    switch await UserExportDirectory.resolveForAutomaticExportInTask() {
+                    case .success(let directory):
+                        V2GIFExportController.shared.start(
+                            movieURL: temporary, outputDirectory: directory, removeSourceWhenDone: true)
+                    case .failure(let error):
+                        try? FileManager.default.removeItem(at: temporary)
+                        throw error
+                    }
+                } else {
+                    V2GIFExportController.shared.start(
+                        movieURL: fileURL, outputDirectory: fileURL.deletingLastPathComponent())
+                }
+            } catch {
+                ScreenshotService.shared.announceRecordingError(error.localizedDescription)
+            }
+            isExporting = false
+        }
     }
 
     private func requestClose() {

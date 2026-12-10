@@ -39,6 +39,7 @@ final class RecordingResultBarTests: XCTestCase {
     func testCopyActionsKeepTheBarAndOthersDismissIt() {
         XCTAssertFalse(RecordingResultAction.copyVideo.dismissesBar, "复制完还要让人看到「已复制」，可能再点别的")
         XCTAssertFalse(RecordingResultAction.copyPath.dismissesBar)
+        XCTAssertFalse(RecordingResultAction.makeGIF.dismissesBar, "转 GIF 的时候条不能收：按钮上显示着进度（#202）")
         XCTAssertTrue(RecordingResultAction.openEditor.dismissesBar, "快剪窗口接着打开，结果条让位")
         XCTAssertTrue(RecordingResultAction.saveToNotes.dismissesBar)
         XCTAssertTrue(RecordingResultAction.showInFinder.dismissesBar)

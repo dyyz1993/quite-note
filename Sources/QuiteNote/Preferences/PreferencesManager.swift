@@ -424,6 +424,28 @@ final class PreferencesManager: ObservableObject {
         objectWillChange.send()
     }
 
+    // GIF 导出（#202）：帧率 10 / 15，最大宽度 480 / 640；结果条上的 GIF 按钮和快剪里的「导出 GIF」共用
+    var recordingGIFFrameRate: Double {
+        let value = d.double(forKey: "recordingGIFFrameRate")
+        return V2GIFExporter.frameRates.contains(value) ? value : V2GIFExporter.Options.standard.framesPerSecond
+    }
+    var recordingGIFMaxWidth: Int {
+        let value = d.integer(forKey: "recordingGIFMaxWidth")
+        return V2GIFExporter.maxWidths.contains(value) ? value : V2GIFExporter.Options.standard.maxWidth
+    }
+
+    func setRecordingGIFFrameRate(_ v: Double) {
+        d.set(V2GIFExporter.frameRates.contains(v) ? v : V2GIFExporter.Options.standard.framesPerSecond,
+              forKey: "recordingGIFFrameRate")
+        objectWillChange.send()
+    }
+
+    func setRecordingGIFMaxWidth(_ v: Int) {
+        d.set(V2GIFExporter.maxWidths.contains(v) ? v : V2GIFExporter.Options.standard.maxWidth,
+              forKey: "recordingGIFMaxWidth")
+        objectWillChange.send()
+    }
+
     /// 录完直接打开快剪（默认关：控制条原地变成结果条，不抢前台——#197）
     var recordingOpenEditorAfterStop: Bool {
         d.object(forKey: "recordingOpenEditorAfterStop") == nil ? false : d.bool(forKey: "recordingOpenEditorAfterStop")
@@ -548,7 +570,7 @@ final class PreferencesManager: ObservableObject {
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",
         "preferredEditor", "preferredEditorBookmark", "recordingSystemAudio", "recordingMicrophone", "recordingCursorMode",
         "recordingCountdownSeconds", "recordingOpenEditorAfterStop", "lastRecordingSelection",
-        PreferencesManager.recordingControlBarPositionsKey,
+        PreferencesManager.recordingControlBarPositionsKey, "recordingGIFFrameRate", "recordingGIFMaxWidth",
         "clipboardHistoryEnabled", "clipboardRecordText", "clipboardRecordImage", "clipboardRecordLink",
         "clipboardRecordFile", "clipboardRecordSourceApp", "clipboardEnableOCR", "clipboardOCRChinese",
         "clipboardOCREnglish", "clipboardOCRAutoRetry", "clipboardOpenShortcut", "clipboardOpenShortcutFlags",
