@@ -221,11 +221,14 @@ struct V2RecordingControlBarView: View {
                     .fixedSize()
                     .lineLimit(1)
                 if let keyCap {
-                    // 键帽要一眼读得出：字号和按钮文字一样大、用主文字色、底下垫一块更深的底
-                    // （第一版用最小号字 + 次要文字色，真机上看是一个空白的深色小块，2026-12-10）
+                    // 键帽要一眼读得出：字号和按钮文字一样大、用主文字色、底下垫一块更深的底。
+                    // 字体用普通系统字体，**不能用等宽**：SF Mono 里没有 ⌥⌘⌫，macOS 13 的 SwiftUI 在按钮里
+                    // 干脆一个符号都不画，键帽成了空白的小块（前两版在测试机上都是这样，把帧放大到 1:1 才看出来，
+                    // 从缩小的拼图上看像是「有字但很淡」——2026-12-10）。系统字体自带这三个符号
                     Text(keyCap)
-                        .font(.themeCaption.monospaced())
+                        .font(.themeCaption)
                         .foregroundColor(.themeTextPrimary)
+                        .fixedSize()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
