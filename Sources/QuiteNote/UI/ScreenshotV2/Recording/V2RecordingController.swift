@@ -303,8 +303,9 @@ final class V2RecordingController: ObservableObject {
                     let finalURL = try await Self.landRecording(tempURL)
                     // 成片（文件 URL）会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
-                    ScreenshotService.shared.announceRecordingSaved(fileURL: finalURL)
-                    if PreferencesManager.shared.recordingOpenEditorAfterStop {
+                    let opensEditor = PreferencesManager.shared.recordingOpenEditorAfterStop
+                    ScreenshotService.shared.announceRecordingSaved(fileURL: finalURL, resultBarFollows: !opensEditor)
+                    if opensEditor {
                         // 想一停就进快剪的人：设置里打开这个开关（默认关）
                         V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
                     } else {

@@ -152,12 +152,15 @@ final class ScreenshotService {
 
     /// 录屏保存成功：把成片（视频本体）放进剪贴板（跟随「保存后复制」开关）+ 轻提示 + 日志。
     /// 以前放的是路径文本——要发视频得去访达里翻（#197）；路径现在在结果条上按需复制。
-    func announceRecordingSaved(fileURL: URL) {
+    /// - Parameter resultBarFollows: 结果条接着就在控制条原位出现。它第一行写的就是「已复制到剪贴板」，
+    ///   这时不再叠一条「录屏已保存」轻提示——两个紧挨着说同一件事（2026-12-10 测试机看帧）
+    func announceRecordingSaved(fileURL: URL, resultBarFollows: Bool) {
         DiagnosticCenter.info("Save", "录屏已导出: \(fileURL.lastPathComponent)")
         var copiedVideo = false
         if PreferencesManager.shared.screenshotCopyPathAfterSave {
             copiedVideo = RecordingClipboard.copyVideo(at: fileURL)
         }
+        guard !resultBarFollows else { return }
         recordStore?.postLightHint(copiedVideo ? "录屏已保存 ✅ 视频已复制" : "录屏已保存 ✅")
     }
 
