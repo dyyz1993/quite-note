@@ -258,7 +258,8 @@ final class ScreenshotService {
         }
 
         let dirURL: URL
-        switch UserExportDirectory.resolveForUserInitiatedExport() {
+        // 已选的目录 → 「下载」→ 都没有才弹面板（#198）；这段本来就是「导出 PNG 到默认目录」
+        switch UserExportDirectory.resolveForAutomaticExport() {
         case .success(let resolved):
             dirURL = resolved
         case .failure(let error):

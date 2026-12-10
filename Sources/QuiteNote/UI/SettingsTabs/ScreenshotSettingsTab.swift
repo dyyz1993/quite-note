@@ -54,7 +54,10 @@ struct ScreenshotSettingsTab: View {
 
     private var saveDirectoryDescription: String {
         let raw = prefs.screenshotSaveDirectory
-        if raw.isEmpty { return "未选择（首次导出时会要求选择）" }
+        if raw.isEmpty {
+            // 非沙盒构建没选目录时自动落到「下载」（#198）；沙盒构建照旧首次导出时问一次
+            return ExportDirectoryPolicy.isSandboxed ? "未选择（首次导出时会要求选择）" : "未选择（默认保存到「下载」）"
+        }
         if case .failure = UserExportDirectory.configuredDirectory() {
             return "目录授权已失效，请重新选择"
         }

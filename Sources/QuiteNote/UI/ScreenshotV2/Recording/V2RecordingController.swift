@@ -297,17 +297,7 @@ final class V2RecordingController: ObservableObject {
             do {
                 if let tempURL = try await engine.stop() {
                     // 停止即落盘（文件安全），随后直接进入预览工作台
-                    let directory: URL
-                    switch UserExportDirectory.resolveForUserInitiatedExport() {
-                    case .success(let resolved):
-                        directory = resolved
-                    case .failure(let error):
-                        try? FileManager.default.removeItem(at: tempURL)
-                        throw error
-                    }
-                    let finalURL = try V2RecordingFileFinalizer.finalize(
-                        tempURL: tempURL,
-                        directory: directory)
+                    let finalURL = try Self.landRecording(tempURL)
                     // 路径会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
                     ScreenshotService.shared.announceRecordingSaved(path: finalURL.path)
@@ -324,6 +314,30 @@ final class V2RecordingController: ObservableObject {
             // 那时播会被录屏静音吞掉
             if didProduceFile {
                 SoundEffectManager.shared.play(.recordStop)
+            }
+        }
+    }
+
+    /// 录好的文件落到导出目录：已选的目录 → 「下载」→ 都没有才弹面板（#198）。
+    /// 默认目录写不进去（比如系统没允许访问「下载」）时改成让用户选目录再试一次——录好的这一段不能丢。
+    private static func landRecording(_ tempURL: URL) throws -> URL {
+        let directory: URL
+        switch UserExportDirectory.resolveForAutomaticExport() {
+        case .success(let resolved):
+            directory = resolved
+        case .failure(let error):
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
+        }
+        do {
+            return try V2RecordingFileFinalizer.finalize(tempURL: tempURL, directory: directory)
+        } catch {
+            DiagnosticCenter.warning("Recording", "导出目录写不进去，改为让用户选择：\(error.localizedDescription)")
+            switch UserExportDirectory.resolveForUserInitiatedExport() {
+            case .success(let picked):
+                return try V2RecordingFileFinalizer.finalize(tempURL: tempURL, directory: picked)
+            case .failure(let reason):
+                throw reason
             }
         }
     }

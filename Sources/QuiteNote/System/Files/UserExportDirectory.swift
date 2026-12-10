@@ -4,7 +4,8 @@ import Foundation
 /// 截图、录屏和快剪成片共用的用户可见导出目录。
 ///
 /// App Sandbox 中 `.downloadsDirectory` 会解析到容器目录，不能把它伪装成用户的
-/// 「下载」文件夹。所有对外导出必须来自用户通过系统目录选择器明确授权的目录。
+/// 「下载」文件夹。沙盒构建的所有对外导出必须来自用户通过系统目录选择器明确授权的目录；
+/// 非沙盒构建没选过目录时默认落到真正的「下载」文件夹（`resolveForAutomaticExport`，#198）。
 enum UserExportDirectory {
     static let bookmarkKey = "screenshotSaveDirectoryBookmark"
 
@@ -44,6 +45,44 @@ enum UserExportDirectory {
             return .success(url)
         case .failure(let reason):
             return requestDirectory(replacing: reason)
+        }
+    }
+
+    /// 获取目录；自动导出用（录完、截完就落盘，不是用户点了「导出」）。
+    ///
+    /// 已选的目录 → 非沙盒构建的「下载」文件夹 → 都没有才弹面板问一次（#198）。
+    /// 来源于 `ExportDirectoryPolicy.automaticSource`；默认目录只在本函数里当场解析，不写进偏好——
+    /// 设置页照旧显示「未选择」，用户想改随时去改。
+    static func resolveForAutomaticExport() -> Result<URL, ResolutionError> {
+        let hasSelectedDirectory = !PreferencesManager.shared.screenshotSaveDirectory.isEmpty
+        let bookmark = SecurityScopedBookmarkStore.shared.resolve(forKey: bookmarkKey)
+        switch ExportDirectoryPolicy.automaticSource(
+            hasSelectedDirectory: hasSelectedDirectory,
+            authorizationValid: bookmark != nil,
+            isSandboxed: ExportDirectoryPolicy.isSandboxed) {
+        case .configured:
+            if let bookmark { return .success(bookmark) }
+            return .failure(.authorizationUnavailable)
+        case .defaultDownloads:
+            if let downloads = downloadsDirectoryIfUsable() { return .success(downloads) }
+            return resolveForUserInitiatedExport()
+        case .askUser:
+            return resolveForUserInitiatedExport()
+        }
+    }
+
+    /// 非沙盒构建里 `urls(for: .downloadsDirectory)` 就是用户的「下载」；目录不存在就建，建不出来返回 nil
+    private static func downloadsDirectoryIfUsable() -> URL? {
+        guard !ExportDirectoryPolicy.isSandboxed,
+              let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        do {
+            try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+            return downloads
+        } catch {
+            DiagnosticCenter.warning("Save", "默认导出目录不可用：\(error.localizedDescription)")
+            return nil
         }
     }
 
