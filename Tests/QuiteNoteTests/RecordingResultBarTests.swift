@@ -45,6 +45,38 @@ final class RecordingResultBarTests: XCTestCase {
         XCTAssertTrue(RecordingResultAction.showInFinder.dismissesBar)
     }
 
+    // MARK: - 状态行说什么（#202）
+
+    /// 转 GIF 的时候视频其实还在剪贴板里，但要说「正在转」——以前先看「视频在不在」，转的过程里状态行一直是「已复制到剪贴板」
+    func testStatusPrefersConvertingThenGifThenVideo() {
+        typealias Status = RecordingResultStatus
+        XCTAssertEqual(Status.current(copied: true, gifCopied: false, gifProgress: 0.45, gifBytes: 0),
+                       Status.convertingGIF(progress: 0.45))
+        XCTAssertEqual(Status.current(copied: true, gifCopied: true, gifProgress: nil, gifBytes: 341_639),
+                       Status.gifCopied(megabytes: Double(341_639) / 1_048_576))
+        XCTAssertEqual(Status.current(copied: true, gifCopied: false, gifProgress: nil, gifBytes: 0), Status.copied)
+        XCTAssertEqual(Status.current(copied: false, gifCopied: false, gifProgress: nil, gifBytes: 0), Status.fileName)
+    }
+
+    func testStatusText() {
+        XCTAssertEqual(RecordingResultStatus.convertingGIF(progress: 0.45).text, "正在转 GIF… 45%")
+        XCTAssertEqual(RecordingResultStatus.convertingGIF(progress: 1).text, "正在转 GIF… 100%")
+        XCTAssertEqual(RecordingResultStatus.gifCopied(megabytes: 0.34).text, "GIF 已复制（0.3 MB），去聊天框 ⌘V 就能发")
+        XCTAssertEqual(RecordingResultStatus.gifCopied(megabytes: 0).text, "GIF 已复制，去聊天框 ⌘V 就能发",
+                       "不知道体积就别报一个 0.0 MB")
+        XCTAssertEqual(RecordingResultStatus.copied.text, "已复制到剪贴板，去聊天框 ⌘V 就能发")
+        XCTAssertEqual(RecordingResultStatus.fileName.text, "")
+    }
+
+    func testStatusIcons() {
+        XCTAssertTrue(RecordingResultStatus.convertingGIF(progress: 0.1).showsSpinner)
+        XCTAssertFalse(RecordingResultStatus.convertingGIF(progress: 0.1).showsCheckmark)
+        XCTAssertTrue(RecordingResultStatus.gifCopied(megabytes: 0.3).showsCheckmark)
+        XCTAssertTrue(RecordingResultStatus.copied.showsCheckmark)
+        XCTAssertFalse(RecordingResultStatus.fileName.showsCheckmark)
+        XCTAssertFalse(RecordingResultStatus.fileName.showsSpinner)
+    }
+
     // MARK: - 摆在哪
 
     private let visible = CGRect(x: 0, y: 50, width: 1440, height: 850)   // 1440×900，底部 50 给 Dock

@@ -169,9 +169,10 @@ enum V2GIFQuality: CaseIterable, Equatable {
     }
 }
 
-/// 把一段成片转成 GIF 这件事（#202）：落盘 → 进剪贴板 → 用轻提示报进度和结果。一次只转一个。
+/// 把一段成片转成 GIF 这件事（#202）：落盘 → 进剪贴板 → 报进度和结果。一次只转一个。
 ///
-/// 进度和结果都走轻提示，不弹窗：转的时候用户可以接着在别的应用里干活，转完回聊天框 ⌘V 就能发。
+/// 从快剪里发起时，进度和结果走轻提示，不弹窗：转的时候用户可以接着在别的应用里干活，转完回聊天框 ⌘V 就能发。
+/// 从结果条上发起时不走轻提示——条上自己有进度（按钮上的「GIF 45%」）和状态行，再叠一条就是同一个意思说两遍。
 @MainActor
 final class V2GIFExportController: ObservableObject {
     static let shared = V2GIFExportController()
@@ -181,6 +182,8 @@ final class V2GIFExportController: ObservableObject {
     private var task: Task<Void, Never>?
     /// 上一次报进度报到了百分之几（每 20% 报一次，别刷屏）
     private var lastAnnounced = -1
+    /// 这一单要不要用轻提示报进度和结果（见 `start` 的 `announces`）
+    private var announces = true
 
     var isExporting: Bool { progress != nil }
 
@@ -195,7 +198,10 @@ final class V2GIFExportController: ObservableObject {
     ///   - outputURL: GIF 落在哪、叫什么（结果条上用 `gifURL(for:in:)`；快剪里有改动用 `editedGIFURL(for:in:)`）。
     ///     不能从成片名推：快剪里有改动时先导出的是一份临时成片，名字是一串 UUID
     ///   - removeSourceWhenDone: 成片是临时文件时转完删掉（快剪里有改动时会先导出一份临时成片）
-    func start(movieURL: URL, outputURL gifURL: URL, removeSourceWhenDone: Bool = false) {
+    ///   - announces: 要不要用轻提示报进度和结果。结果条自己会显示（按钮上的「GIF 45%」+ 状态行），从结果条发起时传 false——
+    ///     同一个意思在条的上面和条里面各说一遍是说两遍（「录屏已保存」那条轻提示也是这么去掉的，#197）；
+    ///     快剪里发起时保持 true，那边没有别的地方显示
+    func start(movieURL: URL, outputURL gifURL: URL, removeSourceWhenDone: Bool = false, announces: Bool = true) {
         guard !isExporting else {
             ScreenshotService.shared.announceRecordingHint("上一个 GIF 还在转，等它转完")
             return
@@ -203,10 +209,13 @@ final class V2GIFExportController: ObservableObject {
         let options = options
         progress = 0
         lastAnnounced = -1
+        self.announces = announces
         DiagnosticCenter.info("Recording", String(format: "开始转 GIF：%@（%.0f 帧 / 最宽 %dpx）",
                                                   movieURL.lastPathComponent, options.framesPerSecond, options.maxWidth))
         // 点下去就要有回音：进度提示每 20% 报一次，第一声得在这里先报（否则要等到 20% 才有动静）
-        ScreenshotService.shared.announceRecordingHint("正在转 GIF…")
+        if announces {
+            ScreenshotService.shared.announceRecordingHint("正在转 GIF…")
+        }
         // 这是单例，Task 里直接拿 self
         task = Task {
             let started = Date()
@@ -232,9 +241,11 @@ final class V2GIFExportController: ObservableObject {
                     return
                 }
                 let size = Double(Self.bytes(landed)) / 1_048_576
-                ScreenshotService.shared.announceRecordingHint(String(
-                    format: "GIF 已复制 ✅ %.1f MB，去聊天框 ⌘V 就能发%@",
-                    size, downgraded ? "（已降档）" : ""))
+                if announces {
+                    ScreenshotService.shared.announceRecordingHint(String(
+                        format: "GIF 已复制 ✅ %.1f MB，去聊天框 ⌘V 就能发%@",
+                        size, downgraded ? "（已降档）" : ""))
+                }
                 DiagnosticCenter.info("Recording", String(format: "GIF 转换完成：%.1f MB，用时 %.1f 秒 → %@",
                                                           size, Date().timeIntervalSince(started), landed.lastPathComponent))
             } catch {
@@ -252,6 +263,7 @@ final class V2GIFExportController: ObservableObject {
 
     private func tick(_ value: Double) {
         progress = value
+        guard announces else { return }
         let percent = Int(value * 100)
         guard percent - lastAnnounced >= 20 || percent >= 100 else { return }
         lastAnnounced = percent
