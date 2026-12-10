@@ -67,7 +67,7 @@ class V2ScreenshotController {
     private static func showPendingSessionToast() {
         guard let toast = pendingSessionToast else { return }
         pendingSessionToast = nil
-        V2PrimaryScreenStateManager.shared.postToast(toast)
+        V2PrimaryScreenStateManager.shared.postToast(toast, duration: 6)
     }
 
     /// 距会话开始多少毫秒；没有进行中的会话返回 -1
