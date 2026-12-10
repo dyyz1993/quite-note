@@ -91,6 +91,8 @@ final class RecordingResultBarTests: XCTestCase {
 
     /// 用具名剪贴板，不碰用户的通用剪贴板。每个测试建一次——写成计算属性的话每访问一次就是一块新的空剪贴板
     /// （往 A 里写、从 B 里读；2026-12-10 托管 macos-15 上实红）
+    // 用的时候写明类型（`let url: URL = fileURL`）：隐式解包的属性拿去推断常量，推出来的是可选类型，
+    // 直接当参数传会编译失败（2026-12-10 托管机器上实红；开发机上没编译过测试文件）
     private var pasteboard: NSPasteboard!
     private var fileURL: URL!
 
@@ -109,7 +111,7 @@ final class RecordingResultBarTests: XCTestCase {
     }
 
     func testCopyVideoPutsTheFileItselfOnThePasteboard() {
-        let url = fileURL
+        let url: URL = fileURL
         XCTAssertTrue(RecordingClipboard.copyVideo(at: url, to: pasteboard))
         XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: pasteboard),
                       "「复制视频」放进去的必须是文件本身（file URL），聊天框才认得")
@@ -117,16 +119,16 @@ final class RecordingResultBarTests: XCTestCase {
 
     /// 以前自动放进剪贴板的是路径文本——这不是视频：holdsVideo 必须认不出来
     func testPathTextIsNotMistakenForTheVideo() {
-        let url = fileURL
-        let board = pasteboard
+        let url: URL = fileURL
+        let board: NSPasteboard = pasteboard
         XCTAssertTrue(RecordingClipboard.copyPath(of: url, to: board))
         XCTAssertEqual(board.string(forType: .string), url.path)
         XCTAssertFalse(RecordingClipboard.holdsVideo(url, in: board))
     }
 
     func testCopyingSomethingElseClearsTheCopiedState() {
-        let url = fileURL
-        let board = pasteboard
+        let url: URL = fileURL
+        let board: NSPasteboard = pasteboard
         RecordingClipboard.copyVideo(at: url, to: board)
         XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: board))
         RecordingClipboard.copyPath(of: url, to: board)          // 用户接着点了「复制路径」
