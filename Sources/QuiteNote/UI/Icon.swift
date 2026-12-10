@@ -111,6 +111,10 @@ enum IconName: String {
     case clipboardPaste = "clipboard-paste"
     case circleDot = "circle-dot"
     case circleStop = "circle-stop"
+    // 录制控制条（#201）：抓手、电脑声、麦克风
+    case gripVertical = "grip-vertical"
+    case volume2 = "volume-2"
+    case mic = "mic"
 }
 
 /// SwiftUI 包装，渲染 Lucide 图标（不使用 SF Symbols 回退）

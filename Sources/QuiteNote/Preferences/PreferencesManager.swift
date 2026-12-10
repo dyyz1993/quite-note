@@ -471,6 +471,30 @@ final class PreferencesManager: ObservableObject {
         let resolved = rect.intersection(screenBounds)
         return resolved.width >= 16 && resolved.height >= 16 ? resolved : nil
     }
+
+    /// 录制控制条被用户拖到哪儿了（#201）：按显示器存归一化坐标；没拖过的屏返回 nil（走自动定位）
+    func recordingControlBarPosition(displayID: CGDirectDisplayID) -> V2RecordingControlBarPlacement.Remembered? {
+        guard let table = d.dictionary(forKey: Self.recordingControlBarPositionsKey),
+              let values = table[String(displayID)] as? [Double], values.count == 2,
+              values[0].isFinite, values[1].isFinite else {
+            return nil
+        }
+        return V2RecordingControlBarPlacement.Remembered(x: values[0], y: values[1])
+    }
+
+    /// 记住（传 nil = 忘掉，下次回到自动定位）
+    func setRecordingControlBarPosition(_ position: V2RecordingControlBarPlacement.Remembered?,
+                                        displayID: CGDirectDisplayID) {
+        var table = d.dictionary(forKey: Self.recordingControlBarPositionsKey) as? [String: [Double]] ?? [:]
+        if let position {
+            table[String(displayID)] = [position.x, position.y]
+        } else {
+            table.removeValue(forKey: String(displayID))
+        }
+        d.set(table, forKey: Self.recordingControlBarPositionsKey)
+    }
+
+    static let recordingControlBarPositionsKey = "recordingControlBarPositions"
     func setScreenshotCopyPathAfterSave(_ v: Bool) {
         objectWillChange.send()
         d.set(v, forKey: "screenshotCopyPathAfterSave")
@@ -524,6 +548,7 @@ final class PreferencesManager: ObservableObject {
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",
         "preferredEditor", "preferredEditorBookmark", "recordingSystemAudio", "recordingMicrophone", "recordingCursorMode",
         "recordingCountdownSeconds", "recordingOpenEditorAfterStop", "lastRecordingSelection",
+        PreferencesManager.recordingControlBarPositionsKey,
         "clipboardHistoryEnabled", "clipboardRecordText", "clipboardRecordImage", "clipboardRecordLink",
         "clipboardRecordFile", "clipboardRecordSourceApp", "clipboardEnableOCR", "clipboardOCRChinese",
         "clipboardOCREnglish", "clipboardOCRAutoRetry", "clipboardOpenShortcut", "clipboardOpenShortcutFlags",

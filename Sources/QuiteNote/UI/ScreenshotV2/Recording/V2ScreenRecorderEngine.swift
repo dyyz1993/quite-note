@@ -30,6 +30,8 @@ enum V2RecordingCursorMode: String, CaseIterable {
 ///   屏幕静止时 SCK 不产帧，不补会导致静止段成片只有几十毫秒
 /// - 暂停用 PTS 前移法（V2RecordingTiming）：暂停期间丢弃全部三路输入，
 ///   恢复时累计暂停时长，后续帧有效 PTS = 原始 PTS − 暂停累计，成片无暂停痕迹
+/// - 两条音轨起录时都建好；录制中可以随时开关系统声 / 麦克风（#201）。关着的时段不写，
+///   重新打开时先补静音再写——AVAssetWriter 会把音轨中间的空洞悄悄抹平导致声画错位（RecordingAudioContinuity）
 /// - 内容过滤器排除本应用全部窗口：录制 UI（红框/控制条/浮球）永不入画
 /// - 必须实现 didStopWithError：权限被撤销/用户从菜单栏指示器停止时立即收尾
 ///
@@ -67,18 +69,29 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     private let stateLock = NSLock()
 
     private var stream: SCStream?
+    /// 起流时用的配置，留一份给中途打开电脑声时改（SCStream 自己不提供读配置的口子）
+    private var streamConfiguration: SCStreamConfiguration?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
-    private var systemAudioInput: AVAssetWriterInput?
-    private var micInput: AVAssetWriterInput?
+    /// 两条音轨起录时就建好——AVAssetWriter 开始写以后不能再加输入；没数据的不会在成片里留空轨（RecordingAudioContinuity）
+    private var systemAudioTrack: RecordingAudioTrack?
+    private var microphoneTrack: RecordingAudioTrack?
     private var outputURL: URL?
     private var sessionStarted = false
     private var firstPTS = CMTime.invalid
     private var lastVideoPTS = CMTime.invalid
-    private var lastSystemAudioPTS = CMTime.invalid
-    private var lastMicPTS = CMTime.invalid
     /// 保留最近一帧用于停止时补尾帧；只持有一帧，surface 池（queueDepth 3–8）可承受
     private var lastVideoFrame: CMSampleBuffer?
+
+    // 录制中开关音源（#201）
+    /// 此刻系统声 / 麦克风写不写进文件。关着的时段样本直接丢，音轨上的断口由 RecordingAudioContinuity 补静音
+    private var systemAudioEnabled = false
+    private var microphoneEnabled = false
+    /// 这条流现在采不采系统声（起录时没采的话，中途打开要先让 SCStream 开始送：beginSystemAudioCapture）
+    private var capturingSystemAudio = false
+    private var hasAudioOutput = false
+    /// 起流后收到过多少包系统声：控制器拿它判断「让系统开始送了，但它一包都没送」
+    private var receivedSystemAudioSamples = 0
 
     /// 起流这一轮的编号和作废标记（#193）：startCapture 的回调可能很晚才到，
     /// 期间控制器可能已经超时或被取消，甚至已经开了新一轮
@@ -144,49 +157,45 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         video.expectsMediaDataInRealTime = true
         writer.add(video)
 
-        var systemAudio: AVAssetWriterInput?
-        if parameters.captureSystemAudio {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 2,
-            ])
-            input.expectsMediaDataInRealTime = true
-            writer.add(input)
-            systemAudio = input
-        }
-
-        var mic: AVAssetWriterInput?
-        if parameters.captureMicrophone {
-            // 麦克风轨：48k 单声道（与 V2MicrophoneRecorder 的目标格式一致）
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 1,
-            ])
-            input.expectsMediaDataInRealTime = true
-            writer.add(input)
-            mic = input
-        }
+        // 两条音轨都建（起录时关着的也要建）：开始写以后不能再加输入，中途打开音源只能往建好的轨里写
+        let systemAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+        ])
+        systemAudio.expectsMediaDataInRealTime = true
+        writer.add(systemAudio)
+        // 麦克风轨：48k 单声道（与 V2MicrophoneRecorder 的目标格式一致）
+        let microphone = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 1,
+        ])
+        microphone.expectsMediaDataInRealTime = true
+        writer.add(microphone)
 
         let generation: Int = withStateLock {
             startGeneration += 1
             startAbandoned = false
+            self.streamConfiguration = config
             self.writer = writer
             self.videoInput = video
-            self.systemAudioInput = systemAudio
-            self.micInput = mic
+            self.systemAudioTrack = RecordingAudioTrack(input: systemAudio)
+            self.microphoneTrack = RecordingAudioTrack(input: microphone)
             self.outputURL = parameters.outputURL
             self.sessionStarted = false
             self.firstPTS = .invalid
             self.lastVideoPTS = .invalid
-            self.lastSystemAudioPTS = .invalid
-            self.lastMicPTS = .invalid
             self.lastVideoFrame = nil
             self.paused = false
             self.isPaused = false
             self.pauseStartedAt = .invalid
             self.pausedDuration = .zero
+            self.systemAudioEnabled = parameters.captureSystemAudio
+            self.microphoneEnabled = parameters.captureMicrophone
+            self.capturingSystemAudio = parameters.captureSystemAudio
+            self.hasAudioOutput = parameters.captureSystemAudio
+            self.receivedSystemAudioSamples = 0
             return startGeneration
         }
 
@@ -201,10 +210,11 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             withStateLock {
                 // 期间又开了新一轮的话，状态是新一轮的，不清
                 if generation == startGeneration {
+                    self.streamConfiguration = nil
                     self.writer = nil
                     self.videoInput = nil
-                    self.systemAudioInput = nil
-                    self.micInput = nil
+                    self.systemAudioTrack = nil
+                    self.microphoneTrack = nil
                     self.outputURL = nil
                 }
             }
@@ -219,10 +229,11 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             withStateLock {
                 if generation == startGeneration {
                     writer.cancelWriting()
+                    self.streamConfiguration = nil
                     self.writer = nil
                     self.videoInput = nil
-                    self.systemAudioInput = nil
-                    self.micInput = nil
+                    self.systemAudioTrack = nil
+                    self.microphoneTrack = nil
                     self.outputURL = nil
                 }
             }
@@ -271,25 +282,80 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         stateLock.unlock()
     }
 
+    // MARK: - 录制中开关音源（#201）
+
+    /// 系统声此刻写不写进文件。起录时没采系统声的话，打开之前要先让系统开始送：`beginSystemAudioCapture()`
+    func setSystemAudioEnabled(_ enabled: Bool) {
+        withStateLock { systemAudioEnabled = enabled }
+    }
+
+    /// 麦克风此刻写不写进文件（采集本身由控制器的 V2MicrophoneRecorder 管启停）
+    func setMicrophoneEnabled(_ enabled: Bool) {
+        withStateLock { microphoneEnabled = enabled }
+    }
+
+    /// 这条流现在采不采系统声
+    var isCapturingSystemAudio: Bool {
+        withStateLock { capturingSystemAudio }
+    }
+
+    /// 起流后收到过多少包系统声
+    var systemAudioSampleCount: Int {
+        withStateLock { receivedSystemAudioSamples }
+    }
+
+    enum CaptureError: Error {
+        /// 这条流已经停了
+        case notRunning
+    }
+
+    /// 起录时没采系统声，中途打开：让 SCStream 从现在开始送音频样本。
+    /// 成功返回不代表系统真的开始送了（有的版本收下配置却没动静）——调用方过一会儿看 `systemAudioSampleCount` 有没有涨。
+    func beginSystemAudioCapture() async throws {
+        let current = withStateLock { (self.stream, self.streamConfiguration) }
+        guard let stream = current.0 else { throw CaptureError.notRunning }
+        guard !(withStateLock { capturingSystemAudio }) else { return }
+        // 和起录时采系统声的配置保持一致（48k 双声道、不录自己进程的声音）
+        guard let config = current.1 else { throw CaptureError.notRunning }
+        config.capturesAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+        config.excludesCurrentProcessAudio = true
+        if !(withStateLock { hasAudioOutput }) {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: frameQueue)
+            withStateLock { hasAudioOutput = true }
+        }
+        try await stream.updateConfiguration(config)
+        withStateLock { capturingSystemAudio = true }
+        DiagnosticCenter.info("Recording", "录制中打开电脑声：已让采集流开始送系统声")
+    }
+
     // MARK: - 麦克风合流入口（V2MicrophoneRecorder 的 queue 上调用）
 
     func ingestMicrophone(_ sample: CMSampleBuffer) {
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-        let effective = V2RecordingTiming.effectivePTS(rawPTS: pts, pausedDuration: pausedDurationSafe())
 
         stateLock.lock()
-        defer { stateLock.unlock() }
-
-        guard isRecording, !paused, let input = micInput else { return }
+        // 关着的时段不写：断口等重新打开时由 RecordingAudioContinuity 补静音
+        guard isRecording, !paused, microphoneEnabled, var track = microphoneTrack else {
+            stateLock.unlock()
+            return
+        }
+        let effective = V2RecordingTiming.effectivePTS(rawPTS: pts, pausedDuration: pausedDuration)
         ensureSessionStarted(effectivePTS: effective)
-        appendAudio(sample, effectivePTS: effective, lastPTS: &lastMicPTS, into: input)
+        var outcome = RecordingAudioContinuity.dropped
+        if let retimed = Self.retimedCopy(of: sample, presentationTimeStamp: effective) {
+            outcome = RecordingAudioContinuity.append(retimed, to: &track, sessionStart: firstPTS)
+        }
+        microphoneTrack = track
+        stateLock.unlock()
+        logSilenceFill(outcome, label: "麦克风")
     }
 
-    /// 暂停读取也要加锁（ingest 在 mic queue 上，与 pause/resume 并发）
-    private func pausedDurationSafe() -> CMTime {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return pausedDuration
+    /// 补了整秒以上的静音就落一条日志（锁外调用）
+    private func logSilenceFill(_ outcome: RecordingAudioContinuity.Outcome, label: String) {
+        guard outcome.silenceSeconds >= 1 else { return }
+        DiagnosticCenter.info("Recording", String(format: "%@音轨补了 %.1f 秒静音（这一段没录它）", label, outcome.silenceSeconds))
     }
 
     // MARK: - 停止 / 取消
@@ -369,8 +435,8 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
                     writer.endSession(atSourceTime: sessionEnd)
                 }
                 videoInput?.markAsFinished()
-                systemAudioInput?.markAsFinished()
-                micInput?.markAsFinished()
+                systemAudioTrack?.input.markAsFinished()
+                microphoneTrack?.input.markAsFinished()
 
                 if firstPTS.isValid, sessionEnd.isValid {
                     recordedSeconds = sessionEnd.seconds - firstPTS.seconds
@@ -379,10 +445,11 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
             // 此后迟到的帧回调会在锁内看到 isRecording=false 直接返回。
             stream = nil
+            streamConfiguration = nil
             writer = nil
             videoInput = nil
-            systemAudioInput = nil
-            micInput = nil
+            systemAudioTrack = nil
+            microphoneTrack = nil
             lastVideoFrame = nil
 
             return StopPreparation(
@@ -420,14 +487,15 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             let urlRef = outputURL
             if sessionStarted {
                 videoInput?.markAsFinished()
-                systemAudioInput?.markAsFinished()
-                micInput?.markAsFinished()
+                systemAudioTrack?.input.markAsFinished()
+                microphoneTrack?.input.markAsFinished()
             }
             stream = nil
+            streamConfiguration = nil
             writer = nil
             videoInput = nil
-            systemAudioInput = nil
-            micInput = nil
+            systemAudioTrack = nil
+            microphoneTrack = nil
             lastVideoFrame = nil
             return (targetStream, writerRef, urlRef)
         }
@@ -487,17 +555,29 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func ingestSystemAudio(_ sampleBuffer: CMSampleBuffer) {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        // 实时电平：录到多响就显示多响（暂停期间不产帧，电平自然归零）
-        onSystemAudioLevel?(Self.rmsLevel(of: sampleBuffer))
 
         stateLock.lock()
-        defer { stateLock.unlock() }
-
-        guard isRecording, !paused, let input = systemAudioInput else { return }
-
+        guard isRecording, !paused else {
+            stateLock.unlock()
+            return
+        }
+        // 关着的时段不写、也不显示电平：断口等重新打开时由 RecordingAudioContinuity 补静音
+        guard systemAudioEnabled, var track = systemAudioTrack else {
+            stateLock.unlock()
+            return
+        }
+        receivedSystemAudioSamples += 1
         let effective = V2RecordingTiming.effectivePTS(rawPTS: pts, pausedDuration: pausedDuration)
         ensureSessionStarted(effectivePTS: effective)
-        appendAudio(sampleBuffer, effectivePTS: effective, lastPTS: &lastSystemAudioPTS, into: input)
+        var outcome = RecordingAudioContinuity.dropped
+        if let retimed = Self.retimedCopy(of: sampleBuffer, presentationTimeStamp: effective) {
+            outcome = RecordingAudioContinuity.append(retimed, to: &track, sessionStart: firstPTS)
+        }
+        systemAudioTrack = track
+        stateLock.unlock()
+        // 实时电平：录到多响就显示多响（暂停期间不产帧，电平自然归零）
+        onSystemAudioLevel?(Self.rmsLevel(of: sampleBuffer))
+        logSilenceFill(outcome, label: "系统声")
     }
 
     /// CMSampleBuffer（Float32 PCM）→ 归一化 RMS 电平
@@ -533,16 +613,6 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         guard count > 0 else { return 0 }
         let rms = sqrt(sum / Float(count))
         return min(1, rms * 3) // 展示尺度放大：语音 RMS 常在 0.05~0.3
-    }
-
-    /// 音频公共追加路径：重定时 + 单调保护 + append（实时录制不阻塞，来不及就丢这包）
-    private func appendAudio(_ sample: CMSampleBuffer, effectivePTS: CMTime,
-                             lastPTS: inout CMTime, into input: AVAssetWriterInput) {
-        guard !lastPTS.isValid || effectivePTS > lastPTS else { return }
-        guard input.isReadyForMoreMediaData else { return }
-        guard let retimed = Self.retimedCopy(of: sample, presentationTimeStamp: effectivePTS) else { return }
-        input.append(retimed)
-        lastPTS = effectivePTS
     }
 
     /// 会话起点 = 第一路到达 buffer 的有效 PTS（host clock 域，非零基）
