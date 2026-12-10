@@ -71,13 +71,27 @@ final class RecordingResultBarTests: XCTestCase {
 
     // MARK: - 剪贴板里放的是什么
 
-    /// 用具名剪贴板，不碰用户的通用剪贴板
-    private var pasteboard: NSPasteboard {
-        NSPasteboard(name: NSPasteboard.Name("QuiteNoteTests.RecordingClipboard.\(UUID().uuidString)"))
+    /// 用具名剪贴板，不碰用户的通用剪贴板。每个测试建一次——写成计算属性的话每访问一次就是一块新的空剪贴板
+    /// （往 A 里写、从 B 里读；2026-12-10 托管 macos-15 上实红）
+    private var pasteboard: NSPasteboard!
+    private var fileURL: URL!
+
+    override func setUp() {
+        super.setUp()
+        pasteboard = NSPasteboard(name: NSPasteboard.Name("QuiteNoteTests.RecordingClipboard.\(UUID().uuidString)"))
+        // 真实存在的文件：成片是落盘之后才进剪贴板的
+        fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("录屏 2026-12-10 14.13.49-\(UUID().uuidString).mp4")
+        try? Data(repeating: 0, count: 16).write(to: fileURL)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: fileURL)
+        super.tearDown()
     }
 
     func testCopyVideoPutsTheFileItselfOnThePasteboard() {
-        let url = URL(fileURLWithPath: "/tmp/录屏 2026-12-10 14.13.49.mp4")
+        let url = fileURL
         XCTAssertTrue(RecordingClipboard.copyVideo(at: url, to: pasteboard))
         XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: pasteboard),
                       "「复制视频」放进去的必须是文件本身（file URL），聊天框才认得")
@@ -85,7 +99,7 @@ final class RecordingResultBarTests: XCTestCase {
 
     /// 以前自动放进剪贴板的是路径文本——这不是视频：holdsVideo 必须认不出来
     func testPathTextIsNotMistakenForTheVideo() {
-        let url = URL(fileURLWithPath: "/tmp/录屏 2026-12-10 14.13.49.mp4")
+        let url = fileURL
         let board = pasteboard
         XCTAssertTrue(RecordingClipboard.copyPath(of: url, to: board))
         XCTAssertEqual(board.string(forType: .string), url.path)
@@ -93,7 +107,7 @@ final class RecordingResultBarTests: XCTestCase {
     }
 
     func testCopyingSomethingElseClearsTheCopiedState() {
-        let url = URL(fileURLWithPath: "/tmp/录屏 A.mp4")
+        let url = fileURL
         let board = pasteboard
         RecordingClipboard.copyVideo(at: url, to: board)
         XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: board))

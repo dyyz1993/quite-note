@@ -28,6 +28,8 @@ enum RecordingClipboard {
         guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] else {
             return false
         }
-        return urls.contains(fileURL)
+        // 按「解析过符号链接的路径」比：读回来的 URL 写法未必和写进去的一样（/tmp 与 /private/tmp）
+        let wanted = fileURL.resolvingSymlinksInPath().path
+        return urls.contains { $0.resolvingSymlinksInPath().path == wanted }
     }
 }
