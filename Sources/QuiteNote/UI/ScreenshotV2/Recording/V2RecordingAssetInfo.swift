@@ -6,8 +6,11 @@ import SwiftUI
 
 /// 录屏资产分析器：缩略图 + 每条音轨的 RMS 波形（快剪时间线的数据源）
 ///
-/// 性能口径：1 分钟 720p 缩略图 24 张 + 波形包络，秒级完成；缩略图用宽松容差
-/// （直接取关键帧，跳过完整解码）。全部在后台线程跑，@Published 结果回主线程。
+/// 分两轮发（都从后台线程发，@Published 结果回主线程）：
+/// 1. 便宜的事实——时长 / 分辨率 / 文件大小 + 音轨清单（几条、单声道还是双声道；波形先给平线）。只读元数据，几十毫秒。
+///    快剪一打开就要靠它们定时间线的长度和行数
+/// 2. 贵的——缩略图（40 张，宽松容差取关键帧，跳过完整解码）、每条音轨的波形包络、转场检测。要把整段影片解码一遍，
+///    测试机上 5 秒的片子 3.4 秒，越长越慢；只往已有的格子里填内容，不改时间线的长度和行数
 final class V2RecordingAssetInfo: ObservableObject {
     struct WaveformTrack {
         let label: String
@@ -16,6 +19,7 @@ final class V2RecordingAssetInfo: ObservableObject {
     }
 
     @Published var thumbnails: [NSImage] = []
+    /// 第一轮就有几条（波形是平线），第二轮换成真包络；条数和顺序始终和 `audioTracks` 一致
     @Published var waveforms: [WaveformTrack] = []
     /// 与 waveforms 一一对应的源音轨（合成导出用）
     @Published var audioTracks: [AVAssetTrack] = []
@@ -33,7 +37,11 @@ final class V2RecordingAssetInfo: ObservableObject {
             let asset = AVURLAsset(url: fileURL)
             guard !Task.isCancelled else { return }
 
-            // 时长 / 分辨率 / 文件大小
+            // 第一轮：便宜的事实——时长 / 分辨率 / 文件大小，加上有几条音轨、各是单声道还是双声道（都只读元数据）。
+            // 快剪的片段长度、成片循环、「分割」能不能用都靠真实时长，时间线有几行音轨靠音轨清单。
+            // 这些以前跟缩略图 / 波形一起发，而那两步要把整段影片解码一遍（测试机上 5 秒的片子 3.4 秒，越长越慢）：
+            // 期间时间线一直是 1 秒的占位片段——显示「0:01」、画面每播到 1 秒就跳回开头；音轨那一行也要等一两秒才长出来，
+            // 整个画面跟着跳一下
             var duration = 0.0
             var pixelText = ""
             if let d = try? await asset.load(.duration), CMTIME_IS_NUMERIC(d) {
@@ -48,22 +56,33 @@ final class V2RecordingAssetInfo: ObservableObject {
                let bytes = attrs[.size] as? Int64 {
                 sizeText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             }
+            // 音轨清单：单声道→麦克风、双声道→系统声音（与录制写入顺序一致）。波形先给一条平的，第二轮再填
+            let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            var lanes: [WaveformTrack] = []
+            for track in audioTracks {
+                let channels = await Self.channelCount(of: track)
+                lanes.append(WaveformTrack(
+                    label: Self.laneLabel(channels: channels, among: audioTracks.count),
+                    values: Array(repeating: Float.zero, count: 240),
+                    color: Self.laneColor(channels: channels)))
+            }
             guard !Task.isCancelled else { return }
 
-            // 时长 / 分辨率 / 大小读到了就先发出去，不等后面的缩略图 / 波形 / 转场——那几步要把整段影片解码一遍
-            // （测试机上 5 秒的片子 3.4 秒，越长越慢）。快剪的片段长度、成片循环、「分割」能不能用都靠真实时长：
-            // 以前时长跟缩略图一起发，这期间时间线一直是 1 秒的占位片段，显示「0:01」、画面每播到 1 秒就跳回开头
             let knownDuration = duration
             let knownPixelText = pixelText
             let knownSizeText = sizeText
+            let knownLanes = lanes
+            let knownSources = audioTracks
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.duration = knownDuration
                 self.pixelText = knownPixelText
                 self.fileSizeText = knownSizeText
+                self.waveforms = knownLanes
+                self.audioTracks = knownSources
             }
 
-            // 缩略图：宽松容差 → 直接取最近关键帧，避免完整解码
+            // 第二轮：缩略图（宽松容差 → 直接取最近关键帧，避免完整解码）、每条音轨的波形、转场
             var thumbs: [NSImage] = []
             let thumbCount = 40 // 时间线放大后平铺仍清晰（就近取样复用）
             if duration > 0 {
@@ -81,56 +100,54 @@ final class V2RecordingAssetInfo: ObservableObject {
             }
             guard !Task.isCancelled else { return }
 
-            // 每条音轨一条波形：单声道→麦克风、双声道→系统声音（与录制写入顺序一致）
-            var waves: [WaveformTrack] = []
-            var sources: [AVAssetTrack] = []
-            if let audioTracks = try? await asset.loadTracks(withMediaType: .audio) {
-                for track in audioTracks {
-                    if Task.isCancelled { break }
-                    let channels = await Self.channelCount(of: track)
-                    let label: String
-                    if audioTracks.count > 1 {
-                        label = channels == 1 ? "麦克风" : "系统声音"
-                    } else {
-                        label = channels == 1 ? "麦克风" : "音频"
-                    }
-                    let color = channels == 1 ? Color.themePurple400 : Color.themeBlue400
-                    let trackDuration = (try? await track.load(.timeRange).duration.seconds) ?? duration
-                    let sampleRate = await Self.sampleRate(of: track)
-                    let values = Self.rmsEnvelope(asset: asset, track: track,
-                                                  duration: trackDuration, buckets: 240,
-                                                  sampleRate: sampleRate)
-                    // 波形解析失败时仍保留音轨，避免“有录音但时间线没有轨道、导出时也丢音频”。
-                    waves.append(WaveformTrack(
-                        label: label,
-                        values: values.isEmpty ? Array(repeating: Float.zero, count: 240) : values,
-                        color: color))
-                    sources.append(track)
+            // 波形解析失败的那条音轨留着第一轮给的平线：时间线上照样有这一行、导出时也不丢音频
+            var waves = lanes
+            for (index, track) in audioTracks.enumerated() {
+                if Task.isCancelled { break }
+                let trackDuration = (try? await track.load(.timeRange).duration.seconds) ?? duration
+                let sampleRate = await Self.sampleRate(of: track)
+                let values = Self.rmsEnvelope(asset: asset, track: track,
+                                              duration: trackDuration, buckets: 240,
+                                              sampleRate: sampleRate)
+                if !values.isEmpty {
+                    waves[index] = WaveformTrack(label: lanes[index].label, values: values, color: lanes[index].color)
                 }
             }
+            guard !Task.isCancelled else { return }
 
             // 场景切换检测（帧差）：与缩略图并行
             var cuts: [Double] = []
             if duration > 0, let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
                 cuts = Self.detectSceneCuts(asset: asset, track: videoTrack)
             }
+            guard !Task.isCancelled else { return }
 
             // 冻结后台计算结果，避免把仍可变的局部变量跨到 MainActor。
             let loadedThumbs = thumbs
             let loadedWaves = waves
-            let loadedSources = sources
             let loadedCuts = cuts
 
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.thumbnails = loadedThumbs
                 self.waveforms = loadedWaves
-                self.audioTracks = loadedSources
                 self.sceneCuts = loadedCuts
                 let trackDesc = loadedWaves.map { $0.label }.joined(separator: "+")
                 DiagnosticCenter.info("Recording", "分析完成：缩略图 \(loadedThumbs.count)，音轨 \(loadedWaves.count)（\(trackDesc.isEmpty ? "无声" : trackDesc)），转场 \(loadedCuts.count)")
             }
         }
+    }
+
+    /// 音轨在轨头上的名字：单声道→麦克风、双声道→系统声音（与录制写入顺序一致）；只有一条时不区分，叫「音频」
+    private static func laneLabel(channels: Int, among trackCount: Int) -> String {
+        if trackCount > 1 {
+            return channels == 1 ? "麦克风" : "系统声音"
+        }
+        return channels == 1 ? "麦克风" : "音频"
+    }
+
+    private static func laneColor(channels: Int) -> Color {
+        channels == 1 ? Color.themePurple400 : Color.themeBlue400
     }
 
     /// 场景切换：降采样（64×36）逐帧差分（每 3 帧比一次），均差超阈值且距上一刀 > 1 秒记一处
