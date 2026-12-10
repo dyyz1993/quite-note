@@ -62,6 +62,8 @@ final class V2RecordingController: ObservableObject {
     private var controlBarPressOrigin: CGPoint?
     /// 起流多久没回调算失败。正常 0.5 秒上下（含 250ms 稳定延迟），机器很忙时也给足余量
     static let startTimeoutSeconds: TimeInterval = 10
+    /// 用户按下录制（start() 被调用）的时刻：起流那一刻拿它算「等了多久」，落进诊断日志
+    private var requestedAt: Date?
     /// 本次录制所在屏（停止后快剪窗口居中到该屏，避免 panel.center() 在多屏下甩屏）
     private var sessionScreen: NSScreen?
 
@@ -90,6 +92,7 @@ final class V2RecordingController: ObservableObject {
             return
         }
         sessionScreen = screen
+        requestedAt = Date()
 
         let sourceRect = V2RecordingGeometry.clampedSourceRect(
             local: localRect, screenPointSize: screen.frame.size)
@@ -241,6 +244,11 @@ final class V2RecordingController: ObservableObject {
                 self.isStarting = false
                 self.startTicker()
                 self.startLevelTicker()
+                // 起流耗时落日志（带毫秒时间戳）：用户觉得「点了录制半天没开始」时，诊断里要能看到等在哪
+                if let requestedAt {
+                    DiagnosticCenter.info("Recording", String(
+                        format: "采集已起流：按下录制后 %.2f 秒", Date().timeIntervalSince(requestedAt)))
+                }
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
                 self.hideCountdown()
@@ -593,6 +601,7 @@ final class V2RecordingController: ObservableObject {
         isPaused = false
         elapsed = 0
         startedAt = nil
+        requestedAt = nil
         controlBarAutoFrame = nil
         controlBarPressOrigin = nil
         pauseStartedAt = nil
