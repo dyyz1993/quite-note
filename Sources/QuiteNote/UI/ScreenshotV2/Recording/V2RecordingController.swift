@@ -498,7 +498,15 @@ final class V2RecordingController: ObservableObject {
         controlPanel = nil
         // 结果条接着用控制条的位置当轻提示锚点（#197）；没有结果条才回到默认位
         if !V2RecordingResultBarController.shared.isShown {
-            LightHintHUD.shared.setAnchor(nil, screen: nil)
+            // 收尾时的提示（已取消 / 太短 / 起流失败）是紧接着发出来的，但要晚一拍才送到浮层；
+            // 这里的锚点也得晚一拍再清，不然那条提示会掉到屏幕底部（2026-12-10 测试机：取消的提示
+            // 出现在屏幕底部居中）。期间又开始录了就不清，那是新一轮的锚点
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isRunning else { return }
+                if !V2RecordingResultBarController.shared.isShown {
+                    LightHintHUD.shared.setAnchor(nil, screen: nil)
+                }
+            }
         }
         isFinalizing = false
         isStarting = false
