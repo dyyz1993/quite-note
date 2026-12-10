@@ -86,6 +86,22 @@ final class V2GIFExporterTests: XCTestCase {
         XCTAssertEqual(gif.path, "/tmp/gifs/录屏 2026-12-10 23.23.21.gif")
     }
 
+    func testGIFOfAnEditedVersionIsNamedLikeTheEditedMovie() {
+        let source = URL(fileURLWithPath: "/tmp/exports/录屏 2026-12-10 23.23.21.mp4")
+        let directory = work.appendingPathComponent("gif-dir-\(UUID().uuidString)", isDirectory: true)
+        // 重名加 -2、-3：先造一个同名的占位
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let first = V2GIFExportController.editedGIFURL(for: source, in: directory)
+        XCTAssertEqual(first.lastPathComponent, "录屏 2026-12-10 23.23.21 - 剪辑版.gif")
+        XCTAssertTrue(FileManager.default.createFile(atPath: first.path, contents: Data()))
+        XCTAssertEqual(V2GIFExportController.editedGIFURL(for: source, in: directory).lastPathComponent,
+                       "录屏 2026-12-10 23.23.21 - 剪辑版-2.gif")
+        // 源文件自己就是剪辑版时（快剪开着剪辑版再导一次），不叠后缀
+        XCTAssertEqual(V2GIFExportController.editedGIFURL(
+            for: URL(fileURLWithPath: "/tmp/exports/录屏 2026-12-10 23.23.21 - 剪辑版.mp4"),
+            in: URL(fileURLWithPath: "/tmp/elsewhere")).lastPathComponent, "录屏 2026-12-10 23.23.21 - 剪辑版.gif")
+    }
+
     // MARK: - 真转
 
     func testExportWritesAStandardGIF() async throws {

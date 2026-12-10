@@ -160,9 +160,10 @@ final class V2GIFExportController: ObservableObject {
 
     /// 转一段成片。
     /// - Parameters:
-    ///   - outputDirectory: GIF 落到哪（结果条上传成片所在的目录；快剪里传导出目录）
+    ///   - outputURL: GIF 落在哪、叫什么（结果条上用 `gifURL(for:in:)`；快剪里有改动用 `editedGIFURL(for:in:)`）。
+    ///     不能从成片名推：快剪里有改动时先导出的是一份临时成片，名字是一串 UUID
     ///   - removeSourceWhenDone: 成片是临时文件时转完删掉（快剪里有改动时会先导出一份临时成片）
-    func start(movieURL: URL, outputDirectory: URL, removeSourceWhenDone: Bool = false) {
+    func start(movieURL: URL, outputURL gifURL: URL, removeSourceWhenDone: Bool = false) {
         guard !isExporting else {
             ScreenshotService.shared.announceRecordingHint("上一个 GIF 还在转，等它转完")
             return
@@ -174,7 +175,6 @@ final class V2GIFExportController: ObservableObject {
                                                   movieURL.lastPathComponent, options.framesPerSecond, options.maxWidth))
         // 这是单例，Task 里直接拿 self
         task = Task {
-            let gifURL = Self.gifURL(for: movieURL, in: outputDirectory)
             let started = Date()
             do {
                 var landed = try await V2GIFExporter.export(from: movieURL, to: gifURL, options: options, progress: { value in
@@ -227,6 +227,22 @@ final class V2GIFExportController: ObservableObject {
     /// 同名不同扩展名：`录屏 2026-12-10 23.23.21.mp4` → `.gif`
     nonisolated static func gifURL(for movieURL: URL, in directory: URL) -> URL {
         directory.appendingPathComponent(movieURL.deletingPathExtension().lastPathComponent).appendingPathExtension("gif")
+    }
+
+    /// 快剪里有改动时导出的 GIF：跟剪辑版的成片一个名字——「原名 - 剪辑版.gif」，
+    /// 重名加 -2、-3（和 `V2RecordingFileFinalizer.finalizeEdited` 同一套规矩；原名里已有的「 - 剪辑版」先剥掉，不叠）
+    nonisolated static func editedGIFURL(for sourceURL: URL, in directory: URL) -> URL {
+        var base = sourceURL.deletingPathExtension().lastPathComponent
+        while let range = base.range(of: " - 剪辑版", options: .backwards) {
+            base = String(base[base.startIndex..<range.lowerBound])
+        }
+        var candidate = directory.appendingPathComponent("\(base) - 剪辑版.gif")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent("\(base) - 剪辑版-\(counter).gif")
+            counter += 1
+        }
+        return candidate
     }
 
     private static func bytes(_ url: URL) -> Int {

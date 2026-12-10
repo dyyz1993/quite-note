@@ -164,7 +164,9 @@ final class V2RecordingResultBarController {
             RecordingClipboard.copyPath(of: model.fileURL)
             ScreenshotService.shared.announceRecordingPathCopied()
         case .makeGIF:
-            V2GIFExportController.shared.start(movieURL: model.fileURL, outputDirectory: model.fileURL.deletingLastPathComponent())
+            V2GIFExportController.shared.start(
+                movieURL: model.fileURL,
+                outputURL: V2GIFExportController.gifURL(for: model.fileURL, in: model.fileURL.deletingLastPathComponent()))
         case .openEditor:
             V2RecordingPreviewController.shared.show(fileURL: model.fileURL, on: screen)
         case .saveToNotes:

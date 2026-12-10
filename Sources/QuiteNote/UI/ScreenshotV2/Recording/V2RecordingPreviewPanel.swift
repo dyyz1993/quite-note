@@ -1562,14 +1562,17 @@ struct V2RecordingEditorView: View {
                     switch await UserExportDirectory.resolveForAutomaticExportInTask() {
                     case .success(let directory):
                         V2GIFExportController.shared.start(
-                            movieURL: temporary, outputDirectory: directory, removeSourceWhenDone: true)
+                            movieURL: temporary,
+                            outputURL: V2GIFExportController.editedGIFURL(for: fileURL, in: directory),
+                            removeSourceWhenDone: true)
                     case .failure(let error):
                         try? FileManager.default.removeItem(at: temporary)
                         throw error
                     }
                 } else {
                     V2GIFExportController.shared.start(
-                        movieURL: fileURL, outputDirectory: fileURL.deletingLastPathComponent())
+                        movieURL: fileURL,
+                        outputURL: V2GIFExportController.gifURL(for: fileURL, in: fileURL.deletingLastPathComponent()))
                 }
             } catch {
                 ScreenshotService.shared.announceRecordingError(error.localizedDescription)
