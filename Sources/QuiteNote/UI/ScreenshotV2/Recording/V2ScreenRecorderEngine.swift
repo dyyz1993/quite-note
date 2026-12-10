@@ -9,7 +9,7 @@ import ScreenCaptureKit
 enum V2RecordingCursorMode: String, CaseIterable {
     case keep      // 保留鼠标（默认）
     case hide      // 隐藏鼠标（录教程去干扰）
-    case highlight // 保留 + 点击高亮（macOS 14.2+，旧系统自动回退保留）
+    case highlight // 保留 + 点击高亮（SCStreamConfiguration.showMouseClicks 是 macOS 15 起才有的，旧系统自动回退保留）
 
     var localizedName: String {
         switch self {

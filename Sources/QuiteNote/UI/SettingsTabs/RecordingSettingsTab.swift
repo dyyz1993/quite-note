@@ -34,7 +34,7 @@ struct RecordingSettingsTab: View {
                     Text("鼠标呈现")
                         .font(.themeBody)
                         .foregroundColor(.themeTextPrimary)
-                    Text("录教程建议隐藏或点击高亮（高亮需 macOS 14.2+，旧系统自动回退保留）")
+                    Text("录教程建议隐藏或点击高亮（高亮需 macOS 15+，旧系统自动回退保留）")
                         .font(.themeCaption)
                         .foregroundColor(.themeTextTertiary)
                         .fixedSize(horizontal: false, vertical: true)
