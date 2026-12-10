@@ -441,6 +441,11 @@ final class V2RecordingController: ObservableObject {
         startedAt = nil
         pauseStartedAt = nil
         pausedSeconds = 0
+        // 取消 / 太短 / 起流失败：录屏界面收掉后没有别的窗口接手，前台还给录屏前的应用（#195）。
+        // 停止后快剪窗口已经打开的情况由它接手，等它关掉时再还（V2RecordingPreviewController.close）
+        if !V2RecordingPreviewController.shared.isShown {
+            ScreenshotService.shared.onRecordingUIDidClose?()
+        }
     }
 
     /// 录制真正起流前切换音频来源。录制开始后音轨结构已锁定，按钮会自动变为只读。

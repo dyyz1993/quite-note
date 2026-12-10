@@ -18,6 +18,9 @@ final class ScreenshotService {
     // ⚠️ 关键：用于在截图开始前隐藏主窗口，截图结束后恢复
     var onWillStartScreenshot: (() -> Void)?
     var onDidFinishScreenshot: (() -> Void)?
+    /// 录屏界面收掉了（快剪关掉，或取消 / 太短 / 起流失败没留下窗口）：前台要还给录屏前的应用（#195）。
+    /// 接到 FloatingPanelController.handFocusBackAfterRecording。
+    var onRecordingUIDidClose: (() -> Void)?
 
     private init() {}
 

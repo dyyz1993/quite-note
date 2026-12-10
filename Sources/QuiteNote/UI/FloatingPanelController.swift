@@ -513,18 +513,48 @@ final class FloatingPanelController {
             case .makePanelKey:
                 self.panel.makeKey()
             case .activatePreviousApp:
-                // macOS 14 起是"协作激活"：先声明让出，对方 activate() 才稳；
-                // 旧系统的 activate(options:) 在新系统上已被忽略
-                if let app = previousApp, #available(macOS 14.0, *) {
-                    NSApp.yieldActivation(to: app)
-                    app.activate()
-                } else {
-                    previousApp?.activate(options: .activateIgnoringOtherApps)
-                }
+                FloatingPanelController.activatePrevious(previousApp)
             case .deactivate:
                 NSApp.deactivate()
             }
             DiagnosticCenter.info("Panel", "截图会话结束，前台处理 \(handoff) → \(previousApp?.bundleIdentifier ?? "nil")")
+        }
+    }
+
+    /// 录屏收尾（#195）：录屏界面收掉后，前台要是还留在本 App，还给录屏前用户正在用的应用。
+    /// 接 ScreenshotService.onRecordingUIDidClose——停止后快剪关掉、取消、太短、起流失败，每个出口都调。
+    /// 同样延后一拍：接着要开的窗口（快剪）这时已经是 key，决策自然是「不动」。
+    /// 决策在 ScreenshotPanelVisibility.recordingFocusHandoff（纯函数，可单测）。
+    func handFocusBackAfterRecording() {
+        let previousApp = lastForeignActiveApp
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let handoff = ScreenshotPanelVisibility.recordingFocusHandoff(
+                ourWindowIsKey: NSApp.keyWindow != nil,
+                appIsActive: NSApp.isActive,
+                hasPreviousApp: previousApp?.isTerminated == false)
+            switch handoff {
+            case .none:
+                return
+            case .makePanelKey:
+                self.panel.makeKey()
+            case .activatePreviousApp:
+                FloatingPanelController.activatePrevious(previousApp)
+            case .deactivate:
+                NSApp.deactivate()
+            }
+            DiagnosticCenter.info("Panel", "录屏界面收起，前台处理 \(handoff) → \(previousApp?.bundleIdentifier ?? "nil")")
+        }
+    }
+
+    /// 把前台交给之前的应用：macOS 14 起是"协作激活"——先声明让出，对方 activate() 才稳；
+    /// 旧系统的 activate(options:) 在新系统上已被忽略
+    private static func activatePrevious(_ app: NSRunningApplication?) {
+        if let app, #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: app)
+            app.activate()
+        } else {
+            app?.activate(options: .activateIgnoringOtherApps)
         }
     }
 
