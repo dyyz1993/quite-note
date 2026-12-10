@@ -163,7 +163,11 @@ final class V2RecordingController: ObservableObject {
                 let wantsSystemAudio = self.systemAudioOn
                 var wantsMicrophone = self.microphoneOn
                 if wantsMicrophone {
+                    let asked = Date()
+                    DiagnosticCenter.info("Recording", "麦克风：等权限")
                     let granted = await Self.requestMicrophonePermission()
+                    DiagnosticCenter.info("Recording", String(format: "麦克风：权限 %@（%.0f 毫秒）",
+                                                              granted ? "允许" : "拒绝", Date().timeIntervalSince(asked) * 1000))
                     if !granted {
                         wantsMicrophone = false
                         self.microphoneOn = false
@@ -190,6 +194,7 @@ final class V2RecordingController: ObservableObject {
                 // 这一轮要是已经作废（等权限 / 等内容枚举的时候超时或被取消），就别再去起流了
                 guard self.startGate.isCurrent(token) else { return }
 
+                DiagnosticCenter.info("Recording", "起流：开始起采集流")
                 try await engine.start(parameters: .init(
                     display: display,
                     sourceRect: sourceRect,
@@ -212,9 +217,12 @@ final class V2RecordingController: ObservableObject {
                     return
                 }
 
+                DiagnosticCenter.info("Recording", "起流：采集流已起")
                 // 麦克风采集器在引擎就绪后再启动（拿到 TCC 授权的时机也更自然）
                 if wantsMicrophone {
                     let mic = V2MicrophoneRecorder()
+                    let micBegan = Date()
+                    DiagnosticCenter.info("Recording", "麦克风：开始采集")
                     mic.onBuffer = { [weak self] sample in
                         self?.engine.ingestMicrophone(sample)
                     }
@@ -224,6 +232,7 @@ final class V2RecordingController: ObservableObject {
                     do {
                         try mic.start()
                         micRecorder = mic
+                        DiagnosticCenter.info("Recording", String(format: "麦克风：已开始采集（%.0f 毫秒）", Date().timeIntervalSince(micBegan) * 1000))
                     } catch {
                         DiagnosticCenter.warning("Recording", "麦克风启动失败（无设备/被占用）：\(error.localizedDescription)")
                         ScreenshotService.shared.announceRecordingError("麦克风启动失败，本次录制不含麦克风")
@@ -681,6 +690,8 @@ final class V2RecordingController: ObservableObject {
                 return
             }
             let mic = V2MicrophoneRecorder()
+            let micBegan = Date()
+            DiagnosticCenter.info("Recording", "麦克风：录制中打开，开始采集")
             mic.onBuffer = { [weak self] sample in
                 self?.engine.ingestMicrophone(sample)
             }
@@ -689,6 +700,7 @@ final class V2RecordingController: ObservableObject {
             }
             do {
                 try mic.start()
+                DiagnosticCenter.info("Recording", String(format: "麦克风：录制中已开始采集（%.0f 毫秒）", Date().timeIntervalSince(micBegan) * 1000))
             } catch {
                 microphoneLiveFailed("麦克风启动失败（无设备 / 被占用）")
                 return
