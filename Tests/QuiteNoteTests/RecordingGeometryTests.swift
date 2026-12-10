@@ -94,6 +94,16 @@ final class RecordingGeometryTests: XCTestCase {
     func testBitRateClampedToMaximum() {
         // 6K 整屏会超过 H.264 硬编 4096×2304 上限——M1 靠选区尺寸天然规避，但码率钳制仍需兜底
         let rate = V2RecordingGeometry.recommendedBitRate(pixelWidth: 6016, pixelHeight: 3384, fps: 60)
-        XCTAssertEqual(rate, 20_000_000)
+        XCTAssertEqual(rate, V2RecordingGeometry.maxBitRate)
+    }
+
+    /// 大选区顶到 8M（#223）。以前顶到 20M：实时录屏下像预算上限，画面几乎不动也有每分钟 116 MB
+    func testBigSelectionsAreCappedAtEightMegabits() {
+        XCTAssertEqual(V2RecordingGeometry.maxBitRate, 8_000_000)
+        // 测试机上的大选区（1400×840pt @2x）按老公式是 31 Mbps，1080p30 是 13.7 Mbps——现在都是 8M
+        XCTAssertEqual(V2RecordingGeometry.recommendedBitRate(pixelWidth: 2800, pixelHeight: 1680, fps: 30), 8_000_000)
+        XCTAssertEqual(V2RecordingGeometry.recommendedBitRate(pixelWidth: 1920, pixelHeight: 1080, fps: 30), 8_000_000)
+        // 720p 不受影响
+        XCTAssertEqual(V2RecordingGeometry.recommendedBitRate(pixelWidth: 1280, pixelHeight: 720, fps: 30), 6_082_560)
     }
 }

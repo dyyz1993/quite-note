@@ -45,9 +45,15 @@ enum V2RecordingGeometry {
         return max(2, px - px % 2)
     }
 
-    /// 估算码率并钳制到 2M–20M：720p30 ≈ 6 Mbps、1080p30 ≈ 13 Mbps（QuickTime 默认量级）
+    /// 平均码率的上限（#223）。以前是 20M（「QuickTime 默认量级」）：在这种实时录屏的用法下它像个预算上限——
+    /// 画面几乎不动也会把码率花掉，大选区每分钟 116 MB。实测（2026-12-11）同一段大选区成片离线按 8M 重编是原片的 34%
+    /// （PSNR 46.7 dB、SSIM 0.998），文字 / 图标 1:1 看不出差别
+    static let maxBitRate = 8_000_000
+    static let minBitRate = 2_000_000
+
+    /// 估算码率并钳制到 2M–8M：720p30 ≈ 6 Mbps；再大的选区都顶到 8M
     static func recommendedBitRate(pixelWidth: Int, pixelHeight: Int, fps: Int) -> Int {
         let raw = Double(pixelWidth * pixelHeight * fps) * 0.22
-        return min(20_000_000, max(2_000_000, Int(raw)))
+        return min(maxBitRate, max(minBitRate, Int(raw)))
     }
 }
