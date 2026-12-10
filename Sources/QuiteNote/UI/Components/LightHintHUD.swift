@@ -7,6 +7,7 @@ import Combine
 /// `V2RecordingController.setAnchor` 挪到控制条正上方（提示贴着用户眼睛在的地方出）。
 ///
 /// 纯展示件：不接鼠标、不抢焦点、显示节奏在 `LightHintDisplay`（可单测）。
+/// 层级和截图遮罩同级——会话里的提示也靠它；所以截图开始前要先收（MainApp 的 onWillStartScreenshot）。
 /// 面板常驻只 orderFront/orderOut，不做窗口逐帧动画（NSHostingView 崩溃红线）。
 @MainActor
 final class LightHintHUD {
@@ -77,7 +78,8 @@ final class LightHintHUD {
         panel.orderFrontRegardless()
     }
 
-    private func dismiss() {
+    /// 立刻收掉当前这条（截图开始前调，免得被截进画面）
+    func dismiss() {
         hideWorkItem?.cancel()
         hideWorkItem = nil
         panel?.orderOut(nil)
@@ -92,7 +94,9 @@ final class LightHintHUD {
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.level = .floating
+        // 和截图遮罩、录制控制条同级：截图会话进行中发的提示（文字工具的「已复制」等）也要看得见，
+        // 比遮罩低一层就等于没有。截图开始前 MainApp 会先把它收掉，免得被截进画面
+        panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.backgroundColor = .clear
         panel.isOpaque = false

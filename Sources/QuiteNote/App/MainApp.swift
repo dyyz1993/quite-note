@@ -139,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 会话的任何出口都经 V2ScreenshotController.close() 把它原样放回
         ScreenshotService.shared.onWillStartScreenshot = { [weak self] in
             print("[DEBUG AppDelegate] 截图即将开始，收起悬浮窗")
+            // 轻提示浮层和截图遮罩同级：先收掉，免得被截进画面（#191）
+            LightHintHUD.shared.dismiss()
             self?.floatingPanelController?.hideForScreenshot()
         }
         ScreenshotService.shared.onDidFinishScreenshot = { [weak self] in
