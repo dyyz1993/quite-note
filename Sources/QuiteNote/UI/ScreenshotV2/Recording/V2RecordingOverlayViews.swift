@@ -221,14 +221,16 @@ struct V2RecordingControlBarView: View {
                     .fixedSize()
                     .lineLimit(1)
                 if let keyCap {
+                    // 键帽要一眼读得出：字号和按钮文字一样大、用主文字色、底下垫一块更深的底
+                    // （第一版用最小号字 + 次要文字色，真机上看是一个空白的深色小块，2026-12-10）
                     Text(keyCap)
-                        .font(.themeCaptionSmall.monospaced())
-                        .foregroundColor(isPrimary ? .white : .themeTextSecondary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
+                        .font(.themeCaption.monospaced())
+                        .foregroundColor(.themeTextPrimary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                         .background(
                             RoundedRectangle(cornerRadius: ThemeRadius.sm.rawValue)
-                                .fill(Color.themeGray800)
+                                .fill(Color.themeGray900)
                         )
                 }
             }
