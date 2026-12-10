@@ -77,23 +77,6 @@ final class RecordingGeometryTests: XCTestCase {
         XCTAssertEqual(size.width, 2)
         XCTAssertEqual(size.height, 2)
     }
-
-    // MARK: - 码率
-
-    func testBitRate720p() {
-        // 1280×720×30 × 0.22 ≈ 6.08 Mbps
-        let rate = V2RecordingGeometry.recommendedBitRate(pixelWidth: 1280, pixelHeight: 720, fps: 30)
-        XCTAssertEqual(rate, 6_082_560)
-    }
-
-    func testBitRateClampedToMinimum() {
-        let rate = V2RecordingGeometry.recommendedBitRate(pixelWidth: 64, pixelHeight: 64, fps: 10)
-        XCTAssertEqual(rate, 2_000_000)
-    }
-
-    func testBitRateClampedToMaximum() {
-        // 6K 整屏会超过 H.264 硬编 4096×2304 上限——M1 靠选区尺寸天然规避，但码率钳制仍需兜底
-        let rate = V2RecordingGeometry.recommendedBitRate(pixelWidth: 6016, pixelHeight: 3384, fps: 60)
-        XCTAssertEqual(rate, 20_000_000)
-    }
+    // 码率那三个用例 2026-12-11 随规则一起删了（像素 × 帧率 × 0.22 的平均码率换成恒定质量，#223），
+    // 现在钉编码设置的是 RecordingVideoEncodingTests
 }

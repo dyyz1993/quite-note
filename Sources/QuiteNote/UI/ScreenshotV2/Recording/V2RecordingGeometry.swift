@@ -44,10 +44,5 @@ enum V2RecordingGeometry {
         let px = Int(value.rounded(.down))
         return max(2, px - px % 2)
     }
-
-    /// 估算码率并钳制到 2M–20M：720p30 ≈ 6 Mbps、1080p30 ≈ 13 Mbps（QuickTime 默认量级）
-    static func recommendedBitRate(pixelWidth: Int, pixelHeight: Int, fps: Int) -> Int {
-        let raw = Double(pixelWidth * pixelHeight * fps) * 0.22
-        return min(20_000_000, max(2_000_000, Int(raw)))
-    }
+    // 画面的码率规则（像素 × 帧率 × 0.22，钳 2M–20M）2026-12-11 起没有了：换成恒定质量，见 V2RecordingVideoEncoding（#223）
 }

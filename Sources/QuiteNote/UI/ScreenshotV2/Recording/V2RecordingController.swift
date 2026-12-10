@@ -196,8 +196,6 @@ final class V2RecordingController: ObservableObject {
                     pixelWidth: Int(pixels.width),
                     pixelHeight: Int(pixels.height),
                     fps: 30,
-                    averageBitRate: V2RecordingGeometry.recommendedBitRate(
-                        pixelWidth: Int(pixels.width), pixelHeight: Int(pixels.height), fps: 30),
                     outputURL: tempURL,
                     excludedApplications: selfApp.map { [$0] } ?? [],
                     captureSystemAudio: wantsSystemAudio,

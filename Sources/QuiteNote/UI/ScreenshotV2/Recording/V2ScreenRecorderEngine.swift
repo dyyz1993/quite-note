@@ -46,7 +46,6 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         let pixelWidth: Int
         let pixelHeight: Int
         let fps: Int
-        let averageBitRate: Int
         /// 临时文件路径（收尾后由 V2RecordingFileFinalizer 移入用户目录）
         let outputURL: URL
         /// 排除出画面的本应用，找不到时传空数组
@@ -146,14 +145,9 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
         let writer = try AVAssetWriter(outputURL: parameters.outputURL, fileType: .mp4)
 
-        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: parameters.pixelWidth,
-            AVVideoHeightKey: parameters.pixelHeight,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: parameters.averageBitRate,
-            ],
-        ])
+        // 恒定质量而不是平均码率（#223，来历和实测在 V2RecordingVideoEncoding）
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: V2RecordingVideoEncoding.outputSettings(
+            pixelWidth: parameters.pixelWidth, pixelHeight: parameters.pixelHeight))
         video.expectsMediaDataInRealTime = true
         writer.add(video)
 
