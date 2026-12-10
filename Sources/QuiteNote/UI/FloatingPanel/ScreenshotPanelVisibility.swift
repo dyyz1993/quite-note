@@ -62,4 +62,12 @@ struct ScreenshotPanelVisibility: Equatable {
         guard appIsActive, !ourWindowIsKey else { return .none }
         return hasPreviousApp ? .activatePreviousApp : .deactivate
     }
+
+    /// 录屏界面收起后，本 App 名下的键盘焦点算不算「用户正在用」。
+    /// 只有主面板是焦点、而会话开始前它并不是——那是快剪 / 控制条一关系统顺手给的，不算；
+    /// 会话前就在主面板里输入（或焦点在别的窗口上）才算。
+    static func recordingKeyWindowIsReal(keyWindowExists: Bool, keyIsMainPanel: Bool,
+                                         mainPanelWasKeyBeforeSession: Bool) -> Bool {
+        keyWindowExists && !(keyIsMainPanel && !mainPanelWasKeyBeforeSession)
+    }
 }

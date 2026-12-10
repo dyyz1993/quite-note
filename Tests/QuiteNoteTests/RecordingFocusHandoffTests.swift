@@ -41,6 +41,28 @@ final class RecordingFocusHandoffTests: XCTestCase {
             .none)
     }
 
+    // MARK: - 哪个焦点算数
+
+    /// 快剪一关，系统顺手让主面板成了焦点——用户会话前并不在主面板里，这个焦点不算数，前台要还回去
+    func testMainPanelMadeKeyOnlyByClosingEditorDoesNotCount() {
+        XCTAssertFalse(ScreenshotPanelVisibility.recordingKeyWindowIsReal(
+            keyWindowExists: true, keyIsMainPanel: true, mainPanelWasKeyBeforeSession: false),
+            "测试机上实红过：关掉快剪后前台留在本 App，就是因为把这个焦点当成了用户在用")
+    }
+
+    /// 会话开始前用户就在主面板里输入：焦点回到主面板是对的
+    func testMainPanelThatWasKeyBeforeSessionCounts() {
+        XCTAssertTrue(ScreenshotPanelVisibility.recordingKeyWindowIsReal(
+            keyWindowExists: true, keyIsMainPanel: true, mainPanelWasKeyBeforeSession: true))
+    }
+
+    func testOtherKeyWindowsAlwaysCount() {
+        XCTAssertTrue(ScreenshotPanelVisibility.recordingKeyWindowIsReal(
+            keyWindowExists: true, keyIsMainPanel: false, mainPanelWasKeyBeforeSession: false))
+        XCTAssertFalse(ScreenshotPanelVisibility.recordingKeyWindowIsReal(
+            keyWindowExists: false, keyIsMainPanel: false, mainPanelWasKeyBeforeSession: true))
+    }
+
     // MARK: - 接线（回归钉子：录屏界面的每个出口都要通知到）
 
     /// 快剪窗口关掉是这个钩子的出口之一
