@@ -285,6 +285,9 @@ final class V2RecordingController: ObservableObject {
 
     func stop() {
         guard active else { return }
+        // 结果条要落在控制条现在的位置（选区正下方）。控制条一进「正在保存…」就会缩成窄窄一条、
+        // 中线左移，所以先把它变窄之前的框架记下来（2026-12-10 测试机：晚一步取，结果条贴到了屏幕最左边）
+        let barFrameBeforeFinalizing = controlPanel?.frame
         active = false
         stopTicker()
         stopMicrophone()
@@ -307,7 +310,7 @@ final class V2RecordingController: ObservableObject {
                     } else {
                         // 默认：控制条原地变成结果条，不弹快剪、不抢前台（#197）
                         V2RecordingResultBarController.shared.show(
-                            fileURL: finalURL, on: sessionScreen, anchorFrame: controlPanel?.frame)
+                            fileURL: finalURL, on: sessionScreen, anchorFrame: barFrameBeforeFinalizing)
                     }
                     didProduceFile = true
                 } else {
