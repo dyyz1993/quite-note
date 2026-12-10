@@ -303,10 +303,10 @@ struct ScreenshotSettingsTab: View {
 
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("保存后复制文件路径")
+                    Text("保存后自动复制到剪贴板")
                         .font(.themeBody)
                         .foregroundColor(.themeTextSecondary)
-                    Text("保存成功后，自动把文件的绝对路径复制到剪贴板")
+                    Text("截图复制文件路径；录屏复制视频本身（聊天框里直接 ⌘V 就能发）")
                         .font(.themeCaption)
                         .foregroundColor(.themeTextTertiary)
                 }

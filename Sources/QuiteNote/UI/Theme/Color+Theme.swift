@@ -154,6 +154,12 @@ extension Color {
     static let themeOverlayIconMuted = Color.white.opacity(0.5)
     /// Overlay 分隔线色（工具栏竖线/横线）
     static let themeOverlayDivider = Color.white.opacity(0.2)
+    /// Overlay 主要文字色（带文字的按钮、状态行；压暗底上要全白才读得清。2026-12-10 录屏结果条起用）
+    static let themeOverlayText = Color.white
+    /// Overlay 次要文字色（文件名这类不抢眼的说明）
+    static let themeOverlayTextMuted = Color.white.opacity(0.72)
+    /// Overlay 未选中的文字按钮底色（比玻璃底再亮一层的 chip）
+    static let themeOverlayChip = Color.white.opacity(0.10)
 
     // MARK: - Status Indicators
 

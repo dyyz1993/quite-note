@@ -1,0 +1,103 @@
+import AppKit
+import XCTest
+@testable import QuiteNote
+
+/// 录完后的结果条（#197）：控制条原地变成结果条，不弹快剪、不抢前台；
+/// 成片（视频本体）在停止那一刻进剪贴板，回聊天框 ⌘V 就能发。
+final class RecordingResultBarTests: XCTestCase {
+
+    // MARK: - 什么时候自己收起
+
+    func testBarStaysUntilAutoDismissDeadline() {
+        var lifetime = RecordingResultBarLifetime()
+        lifetime.shown(now: 100)
+        XCTAssertFalse(lifetime.shouldAutoDismiss(now: 100 + RecordingResultBarLifetime.autoDismissAfter - 0.1))
+        XCTAssertTrue(lifetime.shouldAutoDismiss(now: 100 + RecordingResultBarLifetime.autoDismissAfter))
+    }
+
+    /// 指针停在条上（正在看、正要点）：不收
+    func testHoveringKeepsTheBar() {
+        var lifetime = RecordingResultBarLifetime()
+        lifetime.shown(now: 100)
+        lifetime.hoverChanged(entered: true, now: 103)
+        XCTAssertFalse(lifetime.shouldAutoDismiss(now: 100 + RecordingResultBarLifetime.autoDismissAfter + 30))
+    }
+
+    /// 指针移开时重新计时，给完整的一轮，而不是接着算停留前剩下的
+    func testLeavingRestartsTheFullWindow() {
+        var lifetime = RecordingResultBarLifetime()
+        lifetime.shown(now: 100)
+        lifetime.hoverChanged(entered: true, now: 103)
+        lifetime.hoverChanged(entered: false, now: 110)
+        XCTAssertFalse(lifetime.shouldAutoDismiss(now: 110 + RecordingResultBarLifetime.autoDismissAfter - 0.1),
+                       "刚移开就收走，用户会来不及点")
+        XCTAssertTrue(lifetime.shouldAutoDismiss(now: 110 + RecordingResultBarLifetime.autoDismissAfter))
+    }
+
+    // MARK: - 哪些动作做完就收
+
+    func testCopyActionsKeepTheBarAndOthersDismissIt() {
+        XCTAssertFalse(RecordingResultAction.copyVideo.dismissesBar, "复制完还要让人看到「已复制」，可能再点别的")
+        XCTAssertFalse(RecordingResultAction.copyPath.dismissesBar)
+        XCTAssertTrue(RecordingResultAction.openEditor.dismissesBar, "快剪窗口接着打开，结果条让位")
+        XCTAssertTrue(RecordingResultAction.saveToNotes.dismissesBar)
+        XCTAssertTrue(RecordingResultAction.showInFinder.dismissesBar)
+    }
+
+    // MARK: - 摆在哪
+
+    private let visible = CGRect(x: 0, y: 50, width: 1440, height: 850)   // 1440×900，底部 50 给 Dock
+
+    func testBarIsCenteredOnTheControlBar() {
+        let control = CGRect(x: 97, y: 742, width: 524, height: 46)
+        let bar = RecordingResultBarGeometry.frame(size: CGSize(width: 470, height: 54), anchor: control, visible: visible)
+        XCTAssertEqual(bar.midX, control.midX, accuracy: 0.01)
+        XCTAssertEqual(bar.midY, control.midY, accuracy: 0.01)
+    }
+
+    /// 控制条贴右缘时结果条比它宽：不能出屏，钳回可见区
+    func testWideBarIsClampedInsideTheVisibleArea() {
+        let control = CGRect(x: 900, y: 400, width: 524, height: 46)      // 右缘 1424，贴着屏幕右边
+        let bar = RecordingResultBarGeometry.frame(size: CGSize(width: 600, height: 54), anchor: control, visible: visible)
+        XCTAssertEqual(bar.maxX, visible.maxX - 8, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(bar.minX, visible.minX)
+    }
+
+    func testBarFallsBackToBottomCenterWithoutAnchor() {
+        let bar = RecordingResultBarGeometry.frame(size: CGSize(width: 470, height: 54), anchor: nil, visible: visible)
+        XCTAssertEqual(bar.midX, visible.midX, accuracy: 0.01)
+        XCTAssertEqual(bar.minY, visible.minY + 20, accuracy: 0.01)
+    }
+
+    // MARK: - 剪贴板里放的是什么
+
+    /// 用具名剪贴板，不碰用户的通用剪贴板
+    private var pasteboard: NSPasteboard {
+        NSPasteboard(name: NSPasteboard.Name("QuiteNoteTests.RecordingClipboard.\(UUID().uuidString)"))
+    }
+
+    func testCopyVideoPutsTheFileItselfOnThePasteboard() {
+        let url = URL(fileURLWithPath: "/tmp/录屏 2026-12-10 14.13.49.mp4")
+        XCTAssertTrue(RecordingClipboard.copyVideo(at: url, to: pasteboard))
+        XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: pasteboard),
+                      "「复制视频」放进去的必须是文件本身（file URL），聊天框才认得")
+    }
+
+    /// 以前自动放进剪贴板的是路径文本——这不是视频：holdsVideo 必须认不出来
+    func testPathTextIsNotMistakenForTheVideo() {
+        let url = URL(fileURLWithPath: "/tmp/录屏 2026-12-10 14.13.49.mp4")
+        let board = pasteboard
+        XCTAssertTrue(RecordingClipboard.copyPath(of: url, to: board))
+        XCTAssertEqual(board.string(forType: .string), url.path)
+        XCTAssertFalse(RecordingClipboard.holdsVideo(url, in: board))
+    }
+
+    func testCopyingSomethingElseClearsTheCopiedState() {
+        let url = URL(fileURLWithPath: "/tmp/录屏 A.mp4")
+        let board = pasteboard
+        RecordingClipboard.copyVideo(at: url, to: board)
+        XCTAssertTrue(RecordingClipboard.holdsVideo(url, in: board))
+        RecordingClipboard.copyPath(of: url, to: board)          // 用户接着点了「复制路径」
+        XCTAssertFalse(RecordingClipboard.holdsVideo(url, in: board))
+    }
+}

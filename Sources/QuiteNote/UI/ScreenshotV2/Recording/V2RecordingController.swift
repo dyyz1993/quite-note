@@ -296,12 +296,19 @@ final class V2RecordingController: ObservableObject {
             var didProduceFile = false
             do {
                 if let tempURL = try await engine.stop() {
-                    // 停止即落盘（文件安全），随后直接进入预览工作台
+                    // 停止即落盘（文件安全）
                     let finalURL = try await Self.landRecording(tempURL)
-                    // 路径会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
+                    // 成片（文件 URL）会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
-                    ScreenshotService.shared.announceRecordingSaved(path: finalURL.path)
-                    V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
+                    ScreenshotService.shared.announceRecordingSaved(fileURL: finalURL)
+                    if PreferencesManager.shared.recordingOpenEditorAfterStop {
+                        // 想一停就进快剪的人：设置里打开这个开关（默认关）
+                        V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
+                    } else {
+                        // 默认：控制条原地变成结果条，不弹快剪、不抢前台（#197）
+                        V2RecordingResultBarController.shared.show(
+                            fileURL: finalURL, on: sessionScreen, anchorFrame: controlPanel?.frame)
+                    }
                     didProduceFile = true
                 } else {
                     ScreenshotService.shared.announceRecordingError("录制时间太短，未生成文件")
@@ -486,7 +493,10 @@ final class V2RecordingController: ObservableObject {
         borderPanel = nil
         controlPanel?.close()
         controlPanel = nil
-        LightHintHUD.shared.setAnchor(nil, screen: nil)
+        // 结果条接着用控制条的位置当轻提示锚点（#197）；没有结果条才回到默认位
+        if !V2RecordingResultBarController.shared.isShown {
+            LightHintHUD.shared.setAnchor(nil, screen: nil)
+        }
         isFinalizing = false
         isStarting = false
         isPaused = false

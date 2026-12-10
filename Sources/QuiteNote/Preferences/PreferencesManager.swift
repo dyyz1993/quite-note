@@ -424,6 +424,16 @@ final class PreferencesManager: ObservableObject {
         objectWillChange.send()
     }
 
+    /// 录完直接打开快剪（默认关：控制条原地变成结果条，不抢前台——#197）
+    var recordingOpenEditorAfterStop: Bool {
+        d.object(forKey: "recordingOpenEditorAfterStop") == nil ? false : d.bool(forKey: "recordingOpenEditorAfterStop")
+    }
+
+    func setRecordingOpenEditorAfterStop(_ v: Bool) {
+        d.set(v, forKey: "recordingOpenEditorAfterStop")
+        objectWillChange.send()
+    }
+
     func setLastRecordingSelection(_ rect: CGRect, on screen: NSScreen) {
         guard rect.width > 0, rect.height > 0,
               screen.frame.width > 0, screen.frame.height > 0,
@@ -513,7 +523,7 @@ final class PreferencesManager: ObservableObject {
         "screenshotSaveDirectory", "openAIBaseURL", "openAIModel", "aiConnectionKind",
         "magpieBaseURL", "magpieModelID", "aiSystemPrompt", "aiUserPrompt",
         "preferredEditor", "preferredEditorBookmark", "recordingSystemAudio", "recordingMicrophone", "recordingCursorMode",
-        "recordingCountdownSeconds", "lastRecordingSelection",
+        "recordingCountdownSeconds", "recordingOpenEditorAfterStop", "lastRecordingSelection",
         "clipboardHistoryEnabled", "clipboardRecordText", "clipboardRecordImage", "clipboardRecordLink",
         "clipboardRecordFile", "clipboardRecordSourceApp", "clipboardEnableOCR", "clipboardOCRChinese",
         "clipboardOCREnglish", "clipboardOCRAutoRetry", "clipboardOpenShortcut", "clipboardOpenShortcutFlags",

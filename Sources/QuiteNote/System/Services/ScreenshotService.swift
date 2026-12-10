@@ -148,20 +148,22 @@ final class ScreenshotService {
         }
     }
 
-    // MARK: - 录屏收尾提示（M1：文件 + 剪贴板路径 + 轻提示；预览/闪记入档在后续里程碑）
+    // MARK: - 录屏收尾提示（成片 + 剪贴板 + 轻提示；快剪从结果条进）
 
-    /// 录屏保存成功：复制用户导出目录中的路径到剪贴板（跟随截图的开关）+ 轻提示 + 日志
-    func announceRecordingSaved(path: String) {
-        DiagnosticCenter.info("Save", "录屏已导出: \((path as NSString).lastPathComponent)")
-        var copiedPath = false
+    /// 录屏保存成功：把成片（视频本体）放进剪贴板（跟随「保存后复制」开关）+ 轻提示 + 日志。
+    /// 以前放的是路径文本——要发视频得去访达里翻（#197）；路径现在在结果条上按需复制。
+    func announceRecordingSaved(fileURL: URL) {
+        DiagnosticCenter.info("Save", "录屏已导出: \(fileURL.lastPathComponent)")
+        var copiedVideo = false
         if PreferencesManager.shared.screenshotCopyPathAfterSave {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(path, forType: .string)
-            copiedPath = true
-            print("[DEBUG ScreenshotService] 已复制录屏路径到剪贴板")
+            copiedVideo = RecordingClipboard.copyVideo(at: fileURL)
         }
-        recordStore?.postLightHint(copiedPath ? "录屏已保存 ✅ 路径已复制" : "录屏已保存 ✅")
+        recordStore?.postLightHint(copiedVideo ? "录屏已保存 ✅ 视频已复制" : "录屏已保存 ✅")
+    }
+
+    /// 结果条上点了「复制路径」
+    func announceRecordingPathCopied() {
+        recordStore?.postLightHint("路径已复制")
     }
 
     /// 录屏取消（用户主动丢弃）
