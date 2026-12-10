@@ -69,6 +69,24 @@ final class RecordingResultBarTests: XCTestCase {
         XCTAssertEqual(bar.minY, visible.minY + 20, accuracy: 0.01)
     }
 
+    // MARK: - 窗口尺寸
+
+    /// 结果条的窗口尺寸是量出来的。曾经先清掉宿主视图的 sizingOptions 再量——fittingSize 变成 0×0，
+    /// 面板建出来就看不见（2026-12-10 测试机上整个结果条没出现，别的单测全绿）。
+    @MainActor
+    func testResultBarWindowHasVisibleSize() {
+        let model = V2RecordingResultModel(fileURL: URL(fileURLWithPath: "/tmp/录屏 2026-12-10 20.43.24.mp4"))
+        let hosting = ResultBarHostingView(rootView: V2RecordingResultBarView(model: model))
+        let size = V2RecordingResultBarController.sizeOfContent(hosting)
+        XCTAssertGreaterThan(size.width, 200, "结果条宽度量成了 \(size.width)，窗口会看不见")
+        XCTAssertGreaterThan(size.height, 30, "结果条高度量成了 \(size.height)，窗口会看不见")
+        XCTAssertLessThan(size.height, 90, "结果条是一条窄条，不该比 90 高")
+        // 已知坏样本：先清再量是 0×0
+        let bad = ResultBarHostingView(rootView: V2RecordingResultBarView(model: model))
+        bad.sizingOptions = []
+        XCTAssertEqual(bad.fittingSize, CGSize(width: 0, height: 0), "这条是上面那条断言的依据：先清后量就是零")
+    }
+
     // MARK: - 剪贴板里放的是什么
 
     /// 用具名剪贴板，不碰用户的通用剪贴板。每个测试建一次——写成计算属性的话每访问一次就是一块新的空剪贴板

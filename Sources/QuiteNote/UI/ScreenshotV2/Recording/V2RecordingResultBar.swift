@@ -35,13 +35,10 @@ final class V2RecordingResultBarController {
         self.model = model
 
         let hosting = ResultBarHostingView(rootView: V2RecordingResultBarView(model: model))
-        // NSHostingView 崩溃红线：不让它反过来给窗口定尺寸；尺寸按 fittingSize 量一次
-        hosting.sizingOptions = []
         hosting.onHover = { [weak self] entered in self?.hoverChanged(entered) }
         self.hosting = hosting
 
-        let fitting = hosting.fittingSize
-        let size = CGSize(width: ceil(fitting.width), height: ceil(fitting.height))
+        let size = Self.sizeOfContent(hosting)
         let control = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -82,6 +79,17 @@ final class V2RecordingResultBarController {
         if wasShown {
             LightHintHUD.shared.setAnchor(nil, screen: nil)
         }
+    }
+
+    /// 结果条内容的自适应尺寸（取整）。**必须在清掉 `sizingOptions` 之前量**：清了之后 `fittingSize` 是 0×0，
+    /// 面板建出来就看不见（2026-12-10 测试机上结果条整个没出现，单测抓不到——这里量完把宿主视图的尺寸选项
+    /// 清掉，既拿到尺寸又不让它反过来驱动窗口尺寸）。量不到就给一个能看见的最小尺寸，别悄悄建一个 0×0 的窗口。
+    static func sizeOfContent(_ hosting: NSHostingView<V2RecordingResultBarView>) -> CGSize {
+        let fitting = hosting.fittingSize
+        hosting.sizingOptions = []                 // NSHostingView 崩溃红线：不让它反过来给窗口定尺寸
+        let width = fitting.width >= 1 ? ceil(fitting.width) : 320
+        let height = fitting.height >= 1 ? ceil(fitting.height) : 56
+        return CGSize(width: width, height: height)
     }
 
     /// 结果条摆在控制条原来的位置；算法在 `RecordingResultBarGeometry.frame`（纯函数，可单测）
@@ -241,7 +249,7 @@ struct V2RecordingResultBarView: View {
 
 /// 宿主视图自己带悬停检测：SwiftUI 的 onHover 在不可激活的面板里靠不住，
 /// 而「指针停在条上就不自动收起」得靠它。用 NSTrackingArea（activeAlways，App 不是前台也收得到）
-private final class ResultBarHostingView: NSHostingView<V2RecordingResultBarView> {
+final class ResultBarHostingView: NSHostingView<V2RecordingResultBarView> {
     var onHover: (@MainActor (Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
 
