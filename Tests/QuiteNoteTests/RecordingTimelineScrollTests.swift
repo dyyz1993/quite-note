@@ -113,4 +113,14 @@ final class RecordingTimelineScrollTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(p.playhead, 0)
         XCTAssertLessThanOrEqual(p.playhead, 40)
     }
+
+    // MARK: - 刻度尺上的文字
+
+    func testRulerLabelsAtEitherEndAreAlignedInwards() {
+        // 刻度在内容左沿 / 右沿上的那两格：居中画会有一半被裁掉（「0:00」只剩「00」）
+        XCTAssertEqual(RecordingTimelineScroll.labelAnchor(x: 0, contentWidth: 870), .leading)
+        XCTAssertEqual(RecordingTimelineScroll.labelAnchor(x: 870, contentWidth: 870), .trailing)
+        XCTAssertEqual(RecordingTimelineScroll.labelAnchor(x: 127, contentWidth: 870), .center)
+        XCTAssertEqual(RecordingTimelineScroll.labelAnchor(x: 743, contentWidth: 870), .center)
+    }
 }

@@ -1647,7 +1647,8 @@ private struct TrackContent: View {
                 if major {
                     let label = "\(Int(sec / 60)):\(String(format: "%02d", Int(sec.truncatingRemainder(dividingBy: 60))))"
                     context.draw(Text(label).font(.system(size: 9.5)).foregroundColor(Color(red: 139/255, green: 149/255, blue: 171/255)),
-                                 at: CGPoint(x: x, y: 6))
+                                 at: CGPoint(x: x, y: 6),
+                                 anchor: RecordingTimelineScroll.labelAnchor(x: x, contentWidth: size.width))
                 }
                 sec += minorStep
             }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 
 /// 快剪时间线的横向滚动（纯函数，`RecordingTimelineScrollTests`）
 ///
@@ -7,6 +8,14 @@ import CoreGraphics
 /// 以前不管内容多宽都按「播放头在正中」算：一打开左半边是空的，
 /// 自适应缩放想要的「整片刚好可见」只剩右半边（2026-12-11 测试机实锤：打开时空出 441pt）。
 enum RecordingTimelineScroll {
+
+    /// 刻度尺上时间文字的对齐。第一格的刻度在内容的左沿、最后一格在右沿上，按居中画会有一半画到内容外面
+    /// 被裁掉（内容只在自己的宽度内画）——内容贴着时间线左边摆之后，「0:00」看上去只剩「00」
+    static func labelAnchor(x: CGFloat, contentWidth: CGFloat) -> UnitPoint {
+        if x <= 0.5 { return .leading }
+        if x >= contentWidth - 0.5 { return .trailing }
+        return .center
+    }
 
     /// 内容和播放头在视口里的横向位置（pt）
     struct Placement: Equatable {
