@@ -22,12 +22,25 @@ final class AnnotationTextLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(wrapped.width, 210 + 0.5, "折行后内容宽不得超过容器宽")
     }
 
-    /// 单个中文行的内容高就是字面的行高（PingFang 一行 20pt），不被兜底值垫高——
-    /// 虚高的框会让编辑框上下留白不对称（2026-12-09 单测在 CI 上红过一次才发现）
+    /// 单个中文行的内容高就是 TextKit 给这一行排出来的高度，不被兜底值垫高——
+    /// 虚高的框会让编辑框上下留白不对称（2026-12-09 单测在 CI 上红过一次才发现）。
+    /// 行高本身跟系统的字体走：同一份代码，macOS 26 上中文一行 20pt、macOS 15 上 23pt。
+    /// 所以期望值当场用 TextKit 量，不写死数字——2026-12-10 v1.13.0 第一次发版就栽在
+    /// 写死的 20 上（发版的单测跑在托管的 macos-15，开发机的 CI 全绿）
     func testSingleChineseLineIsNotPaddedToFallbackHeight() {
-        let single = AnnotationTextLayout.contentSize(text: "你好世界", fontSize: fontSize, containerWidth: 10_000)
-        XCTAssertEqual(single.height, 20, accuracy: 1.0, "字号 20 的中文一行约 20pt")
-        XCTAssertLessThan(single.height, AnnotationTextLayout.lineHeight(fontSize: fontSize), "中文行比标注字体的默认行高还矮，不该被垫到 23+6")
+        let text = "你好世界"
+        let kit = AnnotationTextLayout.makeTextKit(text: text, fontSize: fontSize, color: .red, containerWidth: 10_000)
+        kit.layoutManager.ensureLayout(for: kit.container)
+        let typesetHeight = kit.layoutManager.usedRect(for: kit.container).height
+
+        let single = AnnotationTextLayout.contentSize(text: text, fontSize: fontSize, containerWidth: 10_000)
+        XCTAssertEqual(single.height, typesetHeight, accuracy: 0.01, "内容高就是这一行排出来的高度，不垫也不裁")
+
+        // 这一行比标注字体的默认行高矮的系统上（macOS 26：20 < 23）：不垫到默认行高
+        let fallback = AnnotationTextLayout.lineHeight(fontSize: fontSize)
+        if typesetHeight < fallback - 0.5 {
+            XCTAssertLessThan(single.height, fallback, "中文行比标注字体的默认行高还矮，不该被垫到 \(fallback)")
+        }
     }
 
     /// 宽容器：一行放得下，高度就是单行高
