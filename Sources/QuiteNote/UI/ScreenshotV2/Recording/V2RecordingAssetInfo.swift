@@ -50,6 +50,19 @@ final class V2RecordingAssetInfo: ObservableObject {
             }
             guard !Task.isCancelled else { return }
 
+            // 时长 / 分辨率 / 大小读到了就先发出去，不等后面的缩略图 / 波形 / 转场——那几步要把整段影片解码一遍
+            // （测试机上 5 秒的片子 3.4 秒，越长越慢）。快剪的片段长度、成片循环、「分割」能不能用都靠真实时长：
+            // 以前时长跟缩略图一起发，这期间时间线一直是 1 秒的占位片段，显示「0:01」、画面每播到 1 秒就跳回开头
+            let knownDuration = duration
+            let knownPixelText = pixelText
+            let knownSizeText = sizeText
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.duration = knownDuration
+                self.pixelText = knownPixelText
+                self.fileSizeText = knownSizeText
+            }
+
             // 缩略图：宽松容差 → 直接取最近关键帧，避免完整解码
             var thumbs: [NSImage] = []
             let thumbCount = 40 // 时间线放大后平铺仍清晰（就近取样复用）
@@ -103,9 +116,6 @@ final class V2RecordingAssetInfo: ObservableObject {
             }
 
             // 冻结后台计算结果，避免把仍可变的局部变量跨到 MainActor。
-            let loadedDuration = duration
-            let loadedPixelText = pixelText
-            let loadedSizeText = sizeText
             let loadedThumbs = thumbs
             let loadedWaves = waves
             let loadedSources = sources
@@ -113,9 +123,6 @@ final class V2RecordingAssetInfo: ObservableObject {
 
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                self.duration = loadedDuration
-                self.pixelText = loadedPixelText
-                self.fileSizeText = loadedSizeText
                 self.thumbnails = loadedThumbs
                 self.waveforms = loadedWaves
                 self.audioTracks = loadedSources
