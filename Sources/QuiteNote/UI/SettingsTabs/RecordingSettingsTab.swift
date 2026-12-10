@@ -78,37 +78,28 @@ struct RecordingSettingsTab: View {
 
             sectionHeader("GIF", icon: .image)
 
+            // 一个下拉选「帧率 × 宽度」：和「开始倒计时」那行同一个样子（两个分段控件并排会把说明挤成窄条）
             HStack(alignment: .top, spacing: ThemeSpacing.px3.rawValue) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("GIF 帧率 / 宽度")
+                    Text("GIF 画质")
                         .font(.themeBody)
                         .foregroundColor(.themeTextPrimary)
-                    Text("录完在结果条上点「GIF」就按这组档位转，转好自动进剪贴板。超过 60 秒的录屏不转，先在快剪里剪短")
+                    Text("结果条上点「GIF」就按这档转，转好自动进剪贴板")
                         .font(.themeCaption)
                         .foregroundColor(.themeTextTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Picker("", selection: Binding(
-                    get: { prefs.recordingGIFFrameRate },
-                    set: { prefs.setRecordingGIFFrameRate($0) })) {
-                    ForEach(V2GIFExporter.frameRates, id: \.self) { rate in
-                        Text("\(Int(rate)) 帧").tag(rate)
+                    get: { prefs.recordingGIFQuality },
+                    set: { prefs.setRecordingGIFQuality($0) })) {
+                    ForEach(V2GIFQuality.allCases, id: \.self) { quality in
+                        Text(quality.localizedName).tag(quality)
                     }
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 120)
+                .pickerStyle(.menu)
                 .controlSize(.small)
-                Picker("", selection: Binding(
-                    get: { prefs.recordingGIFMaxWidth },
-                    set: { prefs.setRecordingGIFMaxWidth($0) })) {
-                    ForEach(V2GIFExporter.maxWidths, id: \.self) { width in
-                        Text("\(width)px").tag(width)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 150)
-                .controlSize(.small)
+                .frame(width: 180)
             }
             .padding(.vertical, ThemeSpacing.px1.rawValue + 2)
 

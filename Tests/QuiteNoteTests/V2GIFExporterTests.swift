@@ -80,6 +80,18 @@ final class V2GIFExporterTests: XCTestCase {
         XCTAssertNil(second.flatMap { V2GIFExporter.reduced($0) }, "已经最低，没有再低的档")
     }
 
+    func testQualityCoversEveryFrameRateAndWidthCombination() {
+        XCTAssertEqual(V2GIFQuality.allCases.count, 4)
+        XCTAssertEqual(V2GIFQuality.smooth.options, .standard)
+        for quality in V2GIFQuality.allCases {
+            XCTAssertEqual(V2GIFQuality.matching(quality.options), quality, "\(quality) 要能从参数认回来")
+            XCTAssertTrue(V2GIFExporter.frameRates.contains(quality.options.framesPerSecond))
+            XCTAssertTrue(V2GIFExporter.maxWidths.contains(quality.options.maxWidth))
+        }
+        XCTAssertNil(V2GIFQuality.matching(.init(framesPerSecond: 12, maxWidth: 300)), "不认识的组合不当成一档")
+        XCTAssertEqual(V2GIFQuality.smooth.localizedName, "流畅 · 15 帧 / 640px")
+    }
+
     func testGIFIsNamedAfterTheMovieInTheGivenDirectory() {
         let movie = URL(fileURLWithPath: "/tmp/exports/录屏 2026-12-10 23.23.21.mp4")
         let gif = V2GIFExportController.gifURL(for: movie, in: URL(fileURLWithPath: "/tmp/gifs"))

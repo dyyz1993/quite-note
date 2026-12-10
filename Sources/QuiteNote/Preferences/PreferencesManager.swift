@@ -434,6 +434,16 @@ final class PreferencesManager: ObservableObject {
         return V2GIFExporter.maxWidths.contains(value) ? value : V2GIFExporter.Options.standard.maxWidth
     }
 
+    /// 设置页里的那一档（帧率 × 宽度一起选）；偏好里是两个分开的值，对不上任何一档就当默认档
+    var recordingGIFQuality: V2GIFQuality {
+        V2GIFQuality.matching(.init(framesPerSecond: recordingGIFFrameRate, maxWidth: recordingGIFMaxWidth)) ?? .smooth
+    }
+
+    func setRecordingGIFQuality(_ quality: V2GIFQuality) {
+        setRecordingGIFFrameRate(quality.options.framesPerSecond)
+        setRecordingGIFMaxWidth(quality.options.maxWidth)
+    }
+
     func setRecordingGIFFrameRate(_ v: Double) {
         d.set(V2GIFExporter.frameRates.contains(v) ? v : V2GIFExporter.Options.standard.framesPerSecond,
               forKey: "recordingGIFFrameRate")

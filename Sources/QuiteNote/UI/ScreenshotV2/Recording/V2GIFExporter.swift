@@ -137,6 +137,38 @@ enum V2GIFExporter {
     }
 }
 
+/// 设置页里给用户选的档位：帧率 × 最大宽度。一个下拉选完——第一版是两个分段控件并排，
+/// 在 520pt 宽的设置页里把说明文字挤成了一根每行五六个字的窄条（2026-12-11 测试机看帧）
+enum V2GIFQuality: CaseIterable, Equatable {
+    case smooth      // 默认
+    case standard
+    case compact
+    case smallest
+
+    var options: V2GIFExporter.Options {
+        switch self {
+        case .smooth: .init(framesPerSecond: 15, maxWidth: 640)
+        case .standard: .init(framesPerSecond: 10, maxWidth: 640)
+        case .compact: .init(framesPerSecond: 15, maxWidth: 480)
+        case .smallest: .init(framesPerSecond: 10, maxWidth: 480)
+        }
+    }
+
+    var localizedName: String {
+        switch self {
+        case .smooth: "流畅 · 15 帧 / 640px"
+        case .standard: "省体积 · 10 帧 / 640px"
+        case .compact: "小图 · 15 帧 / 480px"
+        case .smallest: "最小 · 10 帧 / 480px"
+        }
+    }
+
+    /// 哪一档对应这组参数；对不上（偏好被手改过）返回 nil，调用方退回默认档
+    static func matching(_ options: V2GIFExporter.Options) -> V2GIFQuality? {
+        allCases.first { $0.options == options }
+    }
+}
+
 /// 把一段成片转成 GIF 这件事（#202）：落盘 → 进剪贴板 → 用轻提示报进度和结果。一次只转一个。
 ///
 /// 进度和结果都走轻提示，不弹窗：转的时候用户可以接着在别的应用里干活，转完回聊天框 ⌘V 就能发。
