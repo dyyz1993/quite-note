@@ -383,14 +383,14 @@ final class DiagnosticCenter {
     }
 
     private func startWatchdog() {
-        // 主线程心跳：每 0.25s 打点（可感知 0.5s 级卡顿）；主线程被阻塞时打点自然停止
-        func beat() {
-            watchdogLock.lock()
-            lastHeartbeat = Date()
-            watchdogLock.unlock()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { beat() }
+        // 主线程心跳：每 0.25s 打点（可感知 0.5s 级卡顿）；主线程被阻塞时打点自然停止。
+        // 两个来源打同一个点（主队列 + 模态 / 跟踪模式里的 run loop 定时器），原因见 WatchdogHeartbeatSource（#196）
+        WatchdogHeartbeatSource.start { [weak self] in
+            guard let self else { return }
+            self.watchdogLock.lock()
+            self.lastHeartbeat = Date()
+            self.watchdogLock.unlock()
         }
-        DispatchQueue.main.async { beat() }
 
         // 看门狗线程：每 0.25s 监测心跳滞后，episode 状态机分级上报：
         //   滞后 > 卡死阈值（默认 5s，截图会话 1s）→ 立即 [Hang] ERROR（卡死，只报一次）
