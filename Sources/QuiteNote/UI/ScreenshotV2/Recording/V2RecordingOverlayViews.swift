@@ -131,20 +131,23 @@ struct V2RecordingControlBarView: View {
                     controlButton(label: controller.isPaused ? "继续" : "暂停",
                                   icon: controller.isPaused ? "play.fill" : "pause.fill",
                                   isPrimary: false,
-                                  help: controller.isPaused ? "继续录制" : "暂停（成片无暂停痕迹）") {
+                                  keyCap: V2RecordingHotkeys.Key.pause.keyCap,
+                                  help: controller.isPaused ? "继续录制（⌥⌘,）" : "暂停（⌥⌘,，成片无暂停痕迹）") {
                         controller.togglePause()
                     }
                     controlButton(label: "停止",
                                   icon: "stop.fill",
                                   isPrimary: true,
-                                  help: "停止并保存") {
+                                  keyCap: V2RecordingHotkeys.Key.stop.keyCap,
+                                  help: "停止并保存（⌥⌘.）") {
                         controller.stop()
                     }
                 }
                 controlButton(label: "取消",
                               icon: "xmark",
                               isPrimary: false,
-                              help: "取消（丢弃本次录制）") {
+                              keyCap: V2RecordingHotkeys.Key.cancel.keyCap,
+                              help: "取消（⌥⌘⌫ 连按两次，丢弃本次录制）") {
                     controller.cancel()
                 }
             }
@@ -206,7 +209,8 @@ struct V2RecordingControlBarView: View {
         .help(controller.isStarting ? "切换\(title)录制" : "本次录制音源已锁定")
     }
 
-    private func controlButton(label: String, icon: String, isPrimary: Bool,
+    /// 录制中的键位直接写在按钮上（#199）：以前只藏在悬停提示里，全局的 ⌥⌘. 更是界面上哪儿都看不到
+    private func controlButton(label: String, icon: String, isPrimary: Bool, keyCap: String? = nil,
                                help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: ThemeSpacing.px1.rawValue + 2) {
@@ -216,6 +220,17 @@ struct V2RecordingControlBarView: View {
                     .font(.themeCaption)
                     .fixedSize()
                     .lineLimit(1)
+                if let keyCap {
+                    Text(keyCap)
+                        .font(.themeCaptionSmall.monospaced())
+                        .foregroundColor(isPrimary ? .white : .themeTextSecondary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: ThemeRadius.sm.rawValue)
+                                .fill(Color.themeGray800)
+                        )
+                }
             }
             .foregroundColor(isPrimary ? .white : .themeTextSecondary)
             .padding(.horizontal, ThemeSpacing.px2.rawValue + 2)

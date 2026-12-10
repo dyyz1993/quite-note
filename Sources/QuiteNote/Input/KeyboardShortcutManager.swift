@@ -27,6 +27,10 @@ final class KeyboardShortcutManager {
     var onGlobalPaste: (() -> Void)?
     var onScreenshot: (() -> Void)?
     var onStopRecording: (() -> Void)?
+    /// ⌥⌘,：录制中暂停 / 继续（#199）
+    var onTogglePauseRecording: (() -> Void)?
+    /// ⌥⌘⌫：录制中取消（连按两次才算，判定在控制器里）（#199）
+    var onCancelRecording: (() -> Void)?
     var onOpenClipboardHistory: (() -> Void)?
     var onOpenAppLauncher: (() -> Void)?
     /// 便利贴：新建便利贴（默认 ⌥⇧⌘N，可配置；MainApp 接到 StickyNoteManager.shared.createNewNote）
@@ -328,6 +332,9 @@ final class KeyboardShortcutManager {
         manager.register(key: "d", modifiers: cmdOpt, id: 2005) { [weak self] in self?.onForceCenter?() }
         // ⌥⌘ .: Stop active screen recording
         manager.register(key: ".", modifiers: cmdOpt, id: 2006) { [weak self] in self?.onStopRecording?() }
+        // ⌥⌘ ,: 暂停 / 继续录制；⌥⌘⌫: 取消录制（连按两次）。都只在录制进行中生效（#199）
+        manager.register(key: ",", modifiers: cmdOpt, id: 2008) { [weak self] in self?.onTogglePauseRecording?() }
+        manager.register(key: "delete", modifiers: cmdOpt, id: 2009) { [weak self] in self?.onCancelRecording?() }
         
         // ⌥⌘⇧ R: Force Center (Backup)
         manager.register(key: "r", modifiers: cmdOptShift, id: 3001) { [weak self] in self?.onForceCenter?() }
@@ -367,6 +374,8 @@ final class KeyboardShortcutManager {
             case "e": self.onExport?(); return true
             case "d": self.onForceCenter?(); return true
             case ".": self.onStopRecording?(); return true
+            case ",": self.onTogglePauseRecording?(); return true
+            case "\u{7F}": self.onCancelRecording?(); return true        // delete 键
             default: break
             }
         }
