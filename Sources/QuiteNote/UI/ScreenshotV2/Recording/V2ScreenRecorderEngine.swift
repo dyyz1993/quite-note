@@ -365,8 +365,17 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     func stop() async throws -> URL? {
         guard let preparation = prepareToStop() else { return nil }
 
+        let began = Date()
         if let s = preparation.stream {
-            try? await s.stopCapture()
+            // 这两行是给「按了停止一直正在保存」定位用的（2026-12-11 测试机：开着麦克风停不下来）：
+            // stopCapture 不回调的话永远走不到写文件尾，日志里要能看到卡在哪一步
+            DiagnosticCenter.info("Recording", "停止：让采集流停下来")
+            do {
+                try await s.stopCapture()
+            } catch {
+                DiagnosticCenter.warning("Recording", "采集流停下时报错（照常写文件尾）：\(error.localizedDescription)")
+            }
+            DiagnosticCenter.info("Recording", String(format: "采集流已停：%.0f 毫秒", Date().timeIntervalSince(began) * 1000))
         }
 
         guard preparation.hadSession, let writer = preparation.writer, let url = preparation.url else {
@@ -378,7 +387,18 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             return nil
         }
 
+        DiagnosticCenter.info("Recording", String(format: "写文件尾：录了 %.1f 秒", preparation.recordedSeconds))
+        // 看门狗：写文件尾 5 秒还没返回就落一条错误（主线程不卡，卡死看门狗抓不到它）
+        let finished = FinishFlag()
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !finished.isSet else { return }
+            DiagnosticCenter.error("Recording", "写文件尾 5 秒还没返回：writer 状态 \(writer.status.rawValue)")
+        }
         await writer.finishWriting()
+        finished.set()
+        DiagnosticCenter.info("Recording", String(
+            format: "文件尾写完：%.0f 毫秒，状态 %ld", Date().timeIntervalSince(began) * 1000, writer.status.rawValue))
 
         guard writer.status == .completed else {
             let error = writer.error
@@ -390,6 +410,22 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
         DiagnosticCenter.info("Recording", String(format: "录制收尾完成：%.1f 秒 → %@", preparation.recordedSeconds, url.lastPathComponent))
         return url
+    }
+
+    /// 跨线程的「做完了」标记（写文件尾的看门狗用）
+    private final class FinishFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+        func set() {
+            lock.lock()
+            value = true
+            lock.unlock()
+        }
     }
 
     private struct StopPreparation {
