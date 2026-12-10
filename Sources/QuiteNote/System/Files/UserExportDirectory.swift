@@ -51,9 +51,35 @@ enum UserExportDirectory {
     /// 获取目录；自动导出用（录完、截完就落盘，不是用户点了「导出」）。
     ///
     /// 已选的目录 → 非沙盒构建的「下载」文件夹 → 都没有才弹面板问一次（#198）。
-    /// 来源于 `ExportDirectoryPolicy.automaticSource`；默认目录只在本函数里当场解析，不写进偏好——
-    /// 设置页照旧显示「未选择」，用户想改随时去改。
+    /// 给事件回调里的调用方用（截图保存）；主线程并发任务里的调用方用 `resolveForAutomaticExportInTask`。
     static func resolveForAutomaticExport() -> Result<URL, ResolutionError> {
+        if let resolved = automaticDirectoryWithoutAsking() { return resolved }
+        return resolveForUserInitiatedExport()
+    }
+
+    /// 同上，给主线程上的并发任务用（录屏收尾、快剪辑辑导出）。在任务里直接 `runModal()`，嵌套的模态循环
+    /// 排不进主队列：看门狗会把它记成卡死（#196），任务里排到主队列的活也跟着停摆。
+    /// 所以要弹面板时先跳到主 run loop 的回调里再弹（2026-12-10 在 macOS 13 上实测：这样心跳照常）。
+    static func resolveForAutomaticExportInTask() async -> Result<URL, ResolutionError> {
+        if let resolved = automaticDirectoryWithoutAsking() { return resolved }
+        return await resolveForUserInitiatedExportInTask()
+    }
+
+    /// 明确要求用户选一个目录的并发版（原因同上）
+    static func resolveForUserInitiatedExportInTask() async -> Result<URL, ResolutionError> {
+        await withCheckedContinuation { continuation in
+            let resolve = { continuation.resume(returning: resolveForUserInitiatedExport()) }
+            if Thread.isMainThread {
+                RunLoop.main.perform(resolve)
+            } else {
+                DispatchQueue.main.async { RunLoop.main.perform(resolve) }
+            }
+        }
+    }
+
+    /// 不弹面板就能定的目录；要问用户时返回 nil。默认目录只在这里当场解析，不写进偏好——
+    /// 设置页照旧显示「未选择」，用户想改随时去改。来源决策在 `ExportDirectoryPolicy.automaticSource`。
+    private static func automaticDirectoryWithoutAsking() -> Result<URL, ResolutionError>? {
         let hasSelectedDirectory = !PreferencesManager.shared.screenshotSaveDirectory.isEmpty
         let bookmark = SecurityScopedBookmarkStore.shared.resolve(forKey: bookmarkKey)
         switch ExportDirectoryPolicy.automaticSource(
@@ -61,13 +87,11 @@ enum UserExportDirectory {
             authorizationValid: bookmark != nil,
             isSandboxed: ExportDirectoryPolicy.isSandboxed) {
         case .configured:
-            if let bookmark { return .success(bookmark) }
-            return .failure(.authorizationUnavailable)
+            return bookmark.map(Result.success)
         case .defaultDownloads:
-            if let downloads = downloadsDirectoryIfUsable() { return .success(downloads) }
-            return resolveForUserInitiatedExport()
+            return downloadsDirectoryIfUsable().map(Result.success)
         case .askUser:
-            return resolveForUserInitiatedExport()
+            return nil
         }
     }
 
