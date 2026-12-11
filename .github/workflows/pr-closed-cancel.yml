@@ -1,0 +1,67 @@
+name: Cancel runs for closed PRs
+
+# PR 合并 / 关掉以后，它还没开跑的 run 没人取消。三个 workflow 的 concurrency 只管「同一个 ref 来了新 run 就取消旧的」，
+# PR 关掉不触发任何东西。构建机 runner 离线一阵（交换区吃紧、重启）再回来，队列里排的全是已经合并的 PR——
+# 2026-12-11 排了 38 条，main 上真正要跑的 3 条排在最后（issue #231）。
+#
+# 只取消「还没开跑」的 run：状态既不是 completed、也不是 in_progress。正在跑的让它跑完——证据照常上传，
+# 测试机上也不会留半截。代价：刚推上去几分钟内就关掉的 PR，它已经开跑的那一轮照旧跑完（最多一轮）。
+#
+# 跑在托管的 ubuntu 上，不占自托管 runner。令牌事实（项目里探针 run 47545787642 实测）：GITHUB_TOKEN 不在
+# run: 步骤的默认环境里，要用 env: 显式传。来自 fork 的 PR 令牌只读、取消不了，直接跳过并在日志里写明。
+# 改这个文件：推送前跑 python3 tools/validate_pr_closed_cancel.py（解析 + 把 run 段原样在本地演一遍）。
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write       # 取消 run
+  pull-requests: read  # 查这个 head 分支是不是还被别的开着的 PR 用着
+
+jobs:
+  cancel:
+    name: Cancel runs of the closed PR that have not started
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel runs that have not started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}     # 一定走 env：分支名里可以有引号和空格，写进脚本正文就是注入
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_FORK" = "true" ]; then
+            echo "PR #$PR_NUMBER 来自 fork：令牌只读，取消不了它的 run（要手动取消）"
+            exit 0
+          fi
+          # 同一个 head 分支对两个 base 开了两个 PR 时，关掉一个不能动另一个的 run
+          others="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq 'length')"
+          if [ "$others" != "0" ]; then
+            echo "「$BRANCH」还被 $others 个开着的 PR 用着：不取消任何 run"
+            exit 0
+          fi
+          # event + branch 两个筛选都写在请求里：只看这个分支上由 PR 触发的 run，push / 手动派发的不碰
+          ids="$(gh api --paginate -X GET "repos/$REPO/actions/runs" \
+            -f event=pull_request -f branch="$BRANCH" -f per_page=100 \
+            --jq '.workflow_runs[] | select(.status != "completed" and .status != "in_progress") | "\(.id)\t\(.status)\t\(.name)"')"
+          if [ -z "$ids" ]; then
+            echo "PR #$PR_NUMBER（$BRANCH）没有还没开跑的 run"
+            exit 0
+          fi
+          echo "PR #$PR_NUMBER（$BRANCH）还没开跑的 run："
+          echo "$ids"
+          failed=0
+          while IFS=$'\t' read -r id status name; do
+            [ -n "$id" ] || continue
+            if gh api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null; then
+              echo "已取消 run $id（$name，$status）"
+            else
+              echo "::warning title=取消失败::run $id（$name，$status）——要手动取消"
+              failed=$((failed + 1))
+            fi
+          done <<< "$ids"
+          [ "$failed" -eq 0 ] || { echo "有 $failed 个 run 没取消掉"; exit 1; }
+          echo "取消了 $(printf '%s\n' "$ids" | wc -l | tr -d ' ') 个 run"
