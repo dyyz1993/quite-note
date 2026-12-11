@@ -51,6 +51,11 @@ final class V2RecordingPreviewPanel: NSPanel {
 @MainActor
 final class V2RecordingPreviewController: NSObject, NSWindowDelegate {
     static let shared = V2RecordingPreviewController()
+
+    /// 快剪窗口的层级：压在主悬浮面板（`.mainMenu + 2`）和便利贴（`.mainMenu + 1`）上面。
+    /// 以前是 `.floating`（3）——主面板展开着的时候正好盖住快剪的右半边，小屏上必现（#215，2026-12-10 测试机看帧）
+    static let windowLevel: NSWindow.Level = .mainMenu + 3
+
     private var panel: NSPanel?
     private var player: AVPlayer?
 
@@ -66,8 +71,9 @@ final class V2RecordingPreviewController: NSObject, NSWindowDelegate {
                 defer: false
             )
             p.title = "快剪"
-            p.level = .floating
+            // 先设 isFloatingPanel 再设 level：它会把它重置回 .floating
             p.isFloatingPanel = true
+            p.level = Self.windowLevel
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
             p.delegate = self
