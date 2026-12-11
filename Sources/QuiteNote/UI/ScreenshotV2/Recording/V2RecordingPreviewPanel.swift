@@ -110,10 +110,15 @@ final class V2RecordingPreviewController: NSObject, NSWindowDelegate {
         return false
     }
 
+    /// 快剪窗口现在在屏幕上吗（录屏收尾时用它判断「有没有别的窗口接手前台」，#195）
+    var isShown: Bool { panel?.isVisible == true }
+
     func close() {
         player?.pause()
         player = nil
         panel?.orderOut(nil)
+        // 快剪是本 App 在录屏期间唯一取 key 的窗口：它一关，前台要还给录屏前的应用（#195）
+        ScreenshotService.shared.onRecordingUIDidClose?()
     }
 }
 

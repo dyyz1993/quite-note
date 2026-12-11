@@ -147,6 +147,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[DEBUG AppDelegate] 截图已结束，放回悬浮窗")
             self?.floatingPanelController?.restoreAfterScreenshot()
         }
+        // 录屏收尾（#195）：录屏界面收掉后前台要是还留在本 App，还给录屏前用户正在用的应用
+        ScreenshotService.shared.onRecordingUIDidClose = { [weak self] in
+            self?.floatingPanelController?.handFocusBackAfterRecording()
+        }
 
         // Discover the SwiftPM resource bundle without calling load(): this is
         // a resource-only bundle, so Bundle.load() logs "Cannot find executable".

@@ -100,6 +100,9 @@ final class FloatingPanelController {
     /// 收起那一刻前台常常还是本 App（菜单刚收起、系统还没把前台还回去），只看当时的
     /// frontmost 会以为没有"上一个应用"，所以平时就跟着系统的应用激活通知记
     private var lastForeignActiveApp: NSRunningApplication?
+    /// 最近一次截图 / 录屏会话开始时主面板是不是键盘焦点（用户正在里面输入）。录屏收尾时用它分辨
+    /// 「主面板的焦点是用户在用的」还是「别的窗口一关、系统顺手让主面板成了焦点」（#195）
+    private var panelWasKeyBeforeSession = false
     private var foreignActivationObserver: NSObjectProtocol?
 
     var isVisible: Bool { panel.isVisible }
@@ -466,6 +469,8 @@ final class FloatingPanelController {
     /// restoreAfterScreenshot() 原样放回。此前这条"放回"的线在 2026-01-03 的截图重构
     /// （9b891d1）里断了：每次截图完浮球都不回来，只能靠 ⌥⌘R 再叫出来。
     func hideForScreenshot() {
+        // 每次截图 / 录屏会话开始都会走到这里（不管收不收起）：先记下主面板当时是不是焦点
+        panelWasKeyBeforeSession = panel.isKeyWindow
         // 默认不收起（用户 2026-12-06 拍板「默认展示出来」——有时候就是要截浮球 / 面板）；
         // 在设置里打开「截图时隐藏悬浮窗」才收起。不进 suspended 状态时
         // restoreAfterScreenshot 自然是空操作。
@@ -513,18 +518,55 @@ final class FloatingPanelController {
             case .makePanelKey:
                 self.panel.makeKey()
             case .activatePreviousApp:
-                // macOS 14 起是"协作激活"：先声明让出，对方 activate() 才稳；
-                // 旧系统的 activate(options:) 在新系统上已被忽略
-                if let app = previousApp, #available(macOS 14.0, *) {
-                    NSApp.yieldActivation(to: app)
-                    app.activate()
-                } else {
-                    previousApp?.activate(options: .activateIgnoringOtherApps)
-                }
+                FloatingPanelController.activatePrevious(previousApp)
             case .deactivate:
                 NSApp.deactivate()
             }
             DiagnosticCenter.info("Panel", "截图会话结束，前台处理 \(handoff) → \(previousApp?.bundleIdentifier ?? "nil")")
+        }
+    }
+
+    /// 录屏收尾（#195）：录屏界面收掉后，前台要是还留在本 App，还给录屏前用户正在用的应用。
+    /// 接 ScreenshotService.onRecordingUIDidClose——停止后快剪关掉、取消、太短、起流失败，每个出口都调。
+    /// 同样延后一拍：接着要开的窗口（快剪）这时已经是 key，决策自然是「不动」。
+    /// 决策在 ScreenshotPanelVisibility.recordingFocusHandoff（纯函数，可单测）。
+    func handFocusBackAfterRecording() {
+        let previousApp = lastForeignActiveApp
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // 快剪一关，系统会顺手让主面板成为焦点。用户会话开始前并不在主面板里的话，这个焦点不算数
+            let panelIsKey = self.panel.isKeyWindow
+            let keyIsOursForReal = ScreenshotPanelVisibility.recordingKeyWindowIsReal(
+                keyWindowExists: NSApp.keyWindow != nil,
+                keyIsMainPanel: panelIsKey,
+                mainPanelWasKeyBeforeSession: self.panelWasKeyBeforeSession)
+            let handoff = ScreenshotPanelVisibility.recordingFocusHandoff(
+                ourWindowIsKey: keyIsOursForReal,
+                appIsActive: NSApp.isActive,
+                hasPreviousApp: previousApp?.isTerminated == false)
+            switch handoff {
+            case .none:
+                DiagnosticCenter.info("Panel", "录屏界面收起，前台不动：active=\(NSApp.isActive) key=\(Self.keyWindowName()) 主面板是焦点=\(panelIsKey) 会话前主面板是焦点=\(self.panelWasKeyBeforeSession)")
+                return
+            case .makePanelKey:
+                self.panel.makeKey()
+            case .activatePreviousApp:
+                FloatingPanelController.activatePrevious(previousApp)
+            case .deactivate:
+                NSApp.deactivate()
+            }
+            DiagnosticCenter.info("Panel", "录屏界面收起，前台处理 \(handoff) → \(previousApp?.bundleIdentifier ?? "nil")")
+        }
+    }
+
+    /// 把前台交给之前的应用：macOS 14 起是"协作激活"——先声明让出，对方 activate() 才稳；
+    /// 旧系统的 activate(options:) 在新系统上已被忽略
+    private static func activatePrevious(_ app: NSRunningApplication?) {
+        if let app, #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: app)
+            app.activate()
+        } else {
+            app?.activate(options: .activateIgnoringOtherApps)
         }
     }
 

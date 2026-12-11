@@ -53,4 +53,21 @@ struct ScreenshotPanelVisibility: Equatable {
         if wasKey && !panelIsBall { return .makePanelKey }
         return hasPreviousApp ? .activatePreviousApp : .deactivate
     }
+
+    /// 录屏收尾后前台怎么还（#195）：快剪窗口关掉，或者取消 / 太短 / 起流失败——录屏界面
+    /// （红框、控制条、快剪）收掉之后。录屏期间本 App 一直是前台（截图会话带过来的），界面全是
+    /// 不可激活的面板，收掉后本 App 没有任何 key 窗口——"录完打字没反应"，和截图会话结束是同一个坑。
+    /// 本 App 已有别的窗口是 key（快剪还开着、设置页、主面板），或前台已经是别的应用时不抢。
+    static func recordingFocusHandoff(ourWindowIsKey: Bool, appIsActive: Bool, hasPreviousApp: Bool) -> FocusHandoff {
+        guard appIsActive, !ourWindowIsKey else { return .none }
+        return hasPreviousApp ? .activatePreviousApp : .deactivate
+    }
+
+    /// 录屏界面收起后，本 App 名下的键盘焦点算不算「用户正在用」。
+    /// 只有主面板是焦点、而会话开始前它并不是——那是快剪 / 控制条一关系统顺手给的，不算；
+    /// 会话前就在主面板里输入（或焦点在别的窗口上）才算。
+    static func recordingKeyWindowIsReal(keyWindowExists: Bool, keyIsMainPanel: Bool,
+                                         mainPanelWasKeyBeforeSession: Bool) -> Bool {
+        keyWindowExists && !(keyIsMainPanel && !mainPanelWasKeyBeforeSession)
+    }
 }
