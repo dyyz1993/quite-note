@@ -3,6 +3,8 @@ import Foundation
 /// 录完后的结果条上能做的事（#197）
 enum RecordingResultAction: Equatable {
     case copyVideo
+    /// 转成 GIF 并放进剪贴板（#202）。转的时候条不收：按钮上显示进度
+    case makeGIF
     case openEditor
     case saveToNotes
     case showInFinder
@@ -12,7 +14,7 @@ enum RecordingResultAction: Equatable {
     /// 其余的会把用户带走（快剪 / 访达），或者事情已经办完（存入闪记）
     var dismissesBar: Bool {
         switch self {
-        case .copyVideo, .copyPath:
+        case .copyVideo, .makeGIF, .copyPath:
             return false
         case .openEditor, .saveToNotes, .showInFinder:
             return true

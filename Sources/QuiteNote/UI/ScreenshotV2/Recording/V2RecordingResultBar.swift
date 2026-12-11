@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import SwiftUI
 
 /// 录完后的结果条（#197）：控制条原地变成结果条——不弹快剪、不抢前台。
@@ -19,6 +20,7 @@ final class V2RecordingResultBarController {
     private var ticker: Timer?
     private var clickOutsideMonitor: Any?
     private var screen: NSScreen?
+    private var progressCancellable: AnyCancellable?
 
     var isShown: Bool { panel != nil }
 
@@ -33,6 +35,20 @@ final class V2RecordingResultBarController {
         model.copied = RecordingClipboard.holdsVideo(fileURL)
         model.onAction = { [weak self] action in self?.perform(action) }
         self.model = model
+        // GIF 按钮跟着转换进度走：转完或失败了，结果条的「已复制」要改成说 GIF
+        progressCancellable = V2GIFExportController.shared.$progress
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] value in
+                guard let self else { return }
+                self.model?.gifProgress = value
+                if value == nil {
+                    self.model?.refreshGifCopied()
+                }
+            }
+        model.gifProgress = V2GIFExportController.shared.progress
+        // 这段成片对应的 GIF（同名、同一个目录）。上一次转的 GIF 还在剪贴板里的话，状态行要说 GIF
+        model.gifURL = V2GIFExportController.gifURL(for: fileURL, in: fileURL.deletingLastPathComponent())
+        model.refreshGifCopied()
 
         let hosting = ResultBarHostingView(rootView: V2RecordingResultBarView(model: model))
         hosting.onHover = { [weak self] entered in self?.hoverChanged(entered) }
@@ -67,6 +83,8 @@ final class V2RecordingResultBarController {
     func dismiss() {
         ticker?.invalidate()
         ticker = nil
+        progressCancellable?.cancel()
+        progressCancellable = nil
         if let clickOutsideMonitor {
             NSEvent.removeMonitor(clickOutsideMonitor)
         }
@@ -123,6 +141,7 @@ final class V2RecordingResultBarController {
     private func tick() {
         if let model {
             model.copied = RecordingClipboard.holdsVideo(model.fileURL)
+            model.refreshGifCopied()
         }
         if lifetime.shouldAutoDismiss(now: Date().timeIntervalSinceReferenceDate) {
             dismiss()
@@ -142,6 +161,12 @@ final class V2RecordingResultBarController {
         case .copyPath:
             RecordingClipboard.copyPath(of: model.fileURL)
             ScreenshotService.shared.announceRecordingPathCopied()
+        case .makeGIF:
+            // 条上自己显示进度（按钮上的「GIF 45%」）和结果（状态行），不要再叠轻提示
+            V2GIFExportController.shared.start(
+                movieURL: model.fileURL,
+                outputURL: V2GIFExportController.gifURL(for: model.fileURL, in: model.fileURL.deletingLastPathComponent()),
+                announces: false)
         case .openEditor:
             V2RecordingPreviewController.shared.show(fileURL: model.fileURL, on: screen)
         case .saveToNotes:
@@ -166,6 +191,12 @@ final class V2RecordingResultModel: ObservableObject {
     let fileURL: URL
     /// 剪贴板里现在放的就是这段视频（中间复制过别的东西就变回 false）
     @Published var copied: Bool
+    /// GIF 转换进度（0...1；nil = 没在转）和转好的那个 GIF（#202）
+    @Published var gifProgress: Double?
+    @Published var gifCopied: Bool = false
+    /// 转好的 GIF 有多大（字节）；状态行要报体积，不知道就是 0
+    @Published var gifBytes: Int = 0
+    var gifURL: URL?
     var onAction: (@MainActor (RecordingResultAction) -> Void)?
 
     init(fileURL: URL) {
@@ -175,6 +206,64 @@ final class V2RecordingResultModel: ObservableObject {
 
     func tap(_ action: RecordingResultAction) {
         onAction?(action)
+    }
+
+    /// 剪贴板里现在放的是不是这个 GIF（中间复制过别的东西就变回 false）；是的话顺手记下它多大
+    func refreshGifCopied() {
+        guard let gifURL else {
+            gifCopied = false
+            return
+        }
+        gifCopied = RecordingClipboard.holdsVideo(gifURL)
+        if gifCopied, gifBytes == 0,
+           let size = try? FileManager.default.attributesOfItem(atPath: gifURL.path)[.size] as? Int64 {
+            gifBytes = Int(size)
+        }
+    }
+}
+
+// MARK: - 状态行
+
+/// 结果条第一行说什么（#197 / #202）。转 GIF 的时候条上自己报进度和结果（不再叠一条轻提示），
+/// 所以顺序是：正在转 → GIF 已复制 → 已复制 → 文件名。
+enum RecordingResultStatus: Equatable {
+    case convertingGIF(progress: Double)
+    case gifCopied(megabytes: Double)
+    case copied
+    case fileName
+
+    static func current(copied: Bool, gifCopied: Bool, gifProgress: Double?, gifBytes: Int) -> RecordingResultStatus {
+        if let gifProgress { return .convertingGIF(progress: gifProgress) }
+        if gifCopied { return .gifCopied(megabytes: Double(gifBytes) / 1_048_576) }
+        if copied { return .copied }
+        return .fileName
+    }
+
+    var text: String {
+        switch self {
+        case .convertingGIF(let progress):
+            return "正在转 GIF… \(Int(progress * 100))%"
+        case .gifCopied(let megabytes):
+            let size = megabytes > 0.05 ? "（\(String(format: "%.1f", megabytes)) MB）" : ""
+            return "GIF 已复制\(size)，去聊天框 ⌘V 就能发"
+        case .copied:
+            return "已复制到剪贴板，去聊天框 ⌘V 就能发"
+        case .fileName:
+            return ""
+        }
+    }
+
+    /// 状态行前面画什么：转着是转圈，复制好了是对勾，只剩文件名时什么都不画
+    var showsSpinner: Bool {
+        if case .convertingGIF = self { return true }
+        return false
+    }
+
+    var showsCheckmark: Bool {
+        switch self {
+        case .gifCopied, .copied: return true
+        case .convertingGIF, .fileName: return false
+        }
     }
 }
 
@@ -188,16 +277,15 @@ struct V2RecordingResultBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ThemeSpacing.px1.rawValue + 2) {
             HStack(spacing: 5) {
-                if model.copied {
+                if status.showsSpinner {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if status.showsCheckmark {
                     LucideView(name: .check, size: 12, color: .themeStatusSuccess)
-                    Text("已复制到剪贴板，去聊天框 ⌘V 就能发")
-                        .font(.themeCaption)
-                        .foregroundColor(.themeOverlayText)
-                } else {
-                    Text(model.fileURL.lastPathComponent)
-                        .font(.themeCaption)
-                        .foregroundColor(.themeOverlayTextMuted)
                 }
+                Text(status == .fileName ? model.fileURL.lastPathComponent : status.text)
+                    .font(.themeCaption)
+                    .foregroundColor(status == .fileName ? .themeOverlayTextMuted : .themeOverlayText)
             }
             .lineLimit(1)
             .truncationMode(.middle)
@@ -205,6 +293,7 @@ struct V2RecordingResultBarView: View {
             HStack(spacing: ThemeSpacing.px1.rawValue + 2) {
                 pill(.copyVideo, title: "复制视频", icon: .copy, prominent: true)
                 pill(.openEditor, title: "快剪", icon: .video)
+                gifPill
                 pill(.saveToNotes, title: "存入闪记", icon: .save)
                 pill(.showInFinder, title: "Finder", icon: .folderOpen)
                 pill(.copyPath, title: "复制路径", icon: .link)
@@ -222,19 +311,42 @@ struct V2RecordingResultBarView: View {
         )
     }
 
+    private var status: RecordingResultStatus {
+        .current(copied: model.copied, gifCopied: model.gifCopied,
+                 gifProgress: model.gifProgress, gifBytes: model.gifBytes)
+    }
+
+    /// GIF 按钮：转的时候显示进度。「GIF 100%」给宽度占位，进度数字变宽时整条不跳
+    private var gifPill: some View {
+        pill(.makeGIF, title: "GIF", icon: .image, prominent: false,
+             placeholder: "GIF 100%",
+             detail: model.gifProgress.map { "\(Int($0 * 100))%" })
+            .disabled(model.gifProgress != nil)
+    }
+
     private func pill(_ action: RecordingResultAction, title: String, icon: IconName,
-                      prominent: Bool = false) -> some View {
+                      prominent: Bool = false, placeholder: String? = nil, detail: String? = nil) -> some View {
         Button {
             model.tap(action)
         } label: {
             HStack(spacing: 4) {
                 LucideView(name: icon, size: 12,
                            color: prominent ? .themeOverlayText : .themeOverlayIconMuted)
-                Text(title)
-                    .font(.themeCaptionSmall)
-                    .foregroundColor(prominent ? .themeOverlayText : .themeOverlayIconMuted)
-                    .fixedSize()
-                    .lineLimit(1)
+                ZStack(alignment: .leading) {
+                    if let placeholder {
+                        Text(placeholder).font(.themeCaptionSmall).hidden()
+                    }
+                    HStack(spacing: 3) {
+                        Text(title)
+                        if let detail {
+                            Text(detail)
+                        }
+                    }
+                }
+                .font(.themeCaptionSmall)
+                .foregroundColor(prominent ? .themeOverlayText : .themeOverlayIconMuted)
+                .fixedSize()
+                .lineLimit(1)
             }
             .padding(.horizontal, ThemeSpacing.px2.rawValue)
             .padding(.vertical, ThemeSpacing.px1.rawValue + 2)

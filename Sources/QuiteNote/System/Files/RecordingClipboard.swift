@@ -11,6 +11,12 @@ enum RecordingClipboard {
     /// 把视频文件放进剪贴板。返回是否写成功
     @discardableResult
     static func copyVideo(at fileURL: URL, to pasteboard: NSPasteboard = .general) -> Bool {
+        copyFile(at: fileURL, to: pasteboard)
+    }
+
+    /// 把任意文件放进剪贴板（GIF 导出也走这里，#202）。返回是否写成功
+    @discardableResult
+    static func copyFile(at fileURL: URL, to pasteboard: NSPasteboard = .general) -> Bool {
         pasteboard.clearContents()
         return pasteboard.writeObjects([fileURL as NSURL])
     }

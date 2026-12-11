@@ -76,6 +76,33 @@ struct RecordingSettingsTab: View {
             }
             .padding(.vertical, ThemeSpacing.px1.rawValue + 2)
 
+            sectionHeader("GIF", icon: .image)
+
+            // 一个下拉选「帧率 × 宽度」：和「开始倒计时」那行同一个样子（两个分段控件并排会把说明挤成窄条）
+            HStack(alignment: .top, spacing: ThemeSpacing.px3.rawValue) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GIF 画质")
+                        .font(.themeBody)
+                        .foregroundColor(.themeTextPrimary)
+                    Text("结果条上点「GIF」就按这档转，转好自动进剪贴板")
+                        .font(.themeCaption)
+                        .foregroundColor(.themeTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { prefs.recordingGIFQuality },
+                    set: { prefs.setRecordingGIFQuality($0) })) {
+                    ForEach(V2GIFQuality.allCases, id: \.self) { quality in
+                        Text(quality.localizedName).tag(quality)
+                    }
+                }
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(width: 180)
+            }
+            .padding(.vertical, ThemeSpacing.px1.rawValue + 2)
+
             settingRow(
                 title: "录完直接打开快剪",
                 subtitle: "默认录完只在原位出一条结果条（视频已进剪贴板，不抢前台），要剪再点「快剪」；打开后一停就弹出快剪窗口",
@@ -84,6 +111,8 @@ struct RecordingSettingsTab: View {
                     set: { prefs.setRecordingOpenEditorAfterStop($0) }))
 
             hintCard("两个开关独立组合：口播=只开麦克风 · 会议解说=都开 · 操作演示=只开系统声 · 都关=无声录制。截图工具栏 ⏺ 旁的 ▾ 可在每次录制前临时切换（会被记住）；录制中也能在控制条上随时开关，关着的那段是静音、成片不缺帧。")
+
+            hintCard("GIF 发聊天框 / 文档插图最常用，但体积大：15 帧、640px 时一段 10 秒的录屏大约 1 MB；嫌大就降到 10 帧 / 480px。转出来超过 20 MB 会自动降一档重转。")
 
             hintCard("录制中的热键（也写在控制条的按钮上）：⌥⌘. 停止 · ⌥⌘, 暂停 / 继续 · ⌥⌘⌫ 连按两次取消。只在录制进行中生效。控制条挡住要演示的画面时，拖左边的抓手挪开（位置会记住；连按两下抓手回到自动位置）。")
         }
