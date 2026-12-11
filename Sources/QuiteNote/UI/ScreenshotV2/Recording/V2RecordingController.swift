@@ -357,6 +357,8 @@ final class V2RecordingController: ObservableObject {
         positionControlPanel(control, selection: globalRect, barSize: barSize, screen: screen)
         control.orderFrontRegardless()
         controlPanel = control
+        // 轻提示贴条（#191 / #188 格③）：会话期间 hint 出在控制条正上方，收尾回到默认位
+        LightHintHUD.shared.setAnchor(control.frame, screen: screen)
     }
 
     private func showCountdown(selection localRect: CGRect, screen: NSScreen) {
@@ -431,6 +433,7 @@ final class V2RecordingController: ObservableObject {
         borderPanel = nil
         controlPanel?.close()
         controlPanel = nil
+        LightHintHUD.shared.setAnchor(nil, screen: nil)
         isFinalizing = false
         isStarting = false
         isPaused = false

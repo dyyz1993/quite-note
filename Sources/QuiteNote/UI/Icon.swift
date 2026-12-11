@@ -9,6 +9,7 @@ import LucideIconsSwift
 enum IconName: String {
     case activity = "activity"
     case clipboard = "clipboard"
+    case info = "info"
     case settings = "settings"
     case arrowLeft = "arrow-left"
     case sparkles = "sparkles"
