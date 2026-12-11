@@ -23,9 +23,10 @@ final class V2RecordingController: ObservableObject {
     @Published private(set) var micLevel: Float = 0
     /// 系统声实时电平（0...1）
     @Published private(set) var systemAudioLevel: Float = 0
-    /// 录制启动阶段可调整的音频来源。真正起流前会读取最新值。
-    @Published private(set) var pendingSystemAudio: Bool = PreferencesManager.shared.recordingSystemAudio
-    @Published private(set) var pendingMicrophone: Bool = PreferencesManager.shared.recordingMicrophone
+    /// 本次录制录不录系统声 / 麦克风：起流前是「打算」，起流后是现状，随时可以切（#201）。
+    /// 控制条上的按钮亮不亮、电平柱动不动都看它
+    @Published private(set) var systemAudioOn: Bool = PreferencesManager.shared.recordingSystemAudio
+    @Published private(set) var microphoneOn: Bool = PreferencesManager.shared.recordingMicrophone
     /// 已点击录制但采集流还在启动中；用于立即显示红框和底部控制条。
     @Published private(set) var isStarting = false
     /// 录制前倒计时剩余秒数；倒计时期间尚未启动采集
@@ -53,8 +54,16 @@ final class V2RecordingController: ObservableObject {
     private var cancelArming = DoublePressArming()
     /// 录制期间本 App 收到的 Esc：给一条提示（Esc 不停止录制，以前按了没任何反应）（#199）
     private var escapeMonitor: Any?
+    /// 录制中打开电脑声 / 麦克风是分几步走的（让系统开始送、等权限、起采集），各自一个任务，关掉或收尾时作废（#201）
+    private var systemAudioTask: Task<Void, Never>?
+    private var microphoneTask: Task<Void, Never>?
+    /// 控制条：自动定位算出来的位置（抓手上连按两下回到这里）、按下抓手那一刻的位置
+    private var controlBarAutoFrame: CGRect?
+    private var controlBarPressOrigin: CGPoint?
     /// 起流多久没回调算失败。正常 0.5 秒上下（含 250ms 稳定延迟），机器很忙时也给足余量
     static let startTimeoutSeconds: TimeInterval = 10
+    /// 用户按下录制（start() 被调用）的时刻：起流那一刻拿它算「等了多久」，落进诊断日志
+    private var requestedAt: Date?
     /// 本次录制所在屏（停止后快剪窗口居中到该屏，避免 panel.center() 在多屏下甩屏）
     private var sessionScreen: NSScreen?
 
@@ -83,6 +92,7 @@ final class V2RecordingController: ObservableObject {
             return
         }
         sessionScreen = screen
+        requestedAt = Date()
 
         let sourceRect = V2RecordingGeometry.clampedSourceRect(
             local: localRect, screenPointSize: screen.frame.size)
@@ -97,16 +107,16 @@ final class V2RecordingController: ObservableObject {
 
         PreferencesManager.shared.setLastRecordingSelection(localRect, on: screen)
 
-        // 音频两路独立开关（设置页/工具栏 ▾ 快选共用同一存储）
-        pendingSystemAudio = PreferencesManager.shared.recordingSystemAudio
-        pendingMicrophone = PreferencesManager.shared.recordingMicrophone
+        // 音频两路独立开关（设置页 / 控制条共用同一存储）
+        systemAudioOn = PreferencesManager.shared.recordingSystemAudio
+        microphoneOn = PreferencesManager.shared.recordingMicrophone
 
         DiagnosticCenter.info("Recording", String(format: "开始区域录屏：%.0f×%.0fpt @ %@ → %d×%dpx，系统声 %@ 麦克风 %@",
                                                   sourceRect.width, sourceRect.height,
                                                   screen.localizedName,
                                                   Int(pixels.width), Int(pixels.height),
-                                                  pendingSystemAudio ? "开" : "关",
-                                                  pendingMicrophone ? "开" : "关"))
+                                                  systemAudioOn ? "开" : "关",
+                                                  microphoneOn ? "开" : "关"))
 
         let countdownSeconds = PreferencesManager.shared.recordingCountdownSeconds
         // 开始音要在采集起流前放完：Morse 的有声段约 0.11s，起流前固定还有 250ms 的稳定延迟，
@@ -150,13 +160,17 @@ final class V2RecordingController: ObservableObject {
                 try await Task.sleep(nanoseconds: 250_000_000)
 
                 // 麦克风需要独立 TCC 授权：先请求，拒绝则本次降级为不开麦（不阻断录制）
-                let wantsSystemAudio = self.pendingSystemAudio
-                var wantsMicrophone = self.pendingMicrophone
+                let wantsSystemAudio = self.systemAudioOn
+                var wantsMicrophone = self.microphoneOn
                 if wantsMicrophone {
+                    let asked = Date()
+                    DiagnosticCenter.info("Recording", "麦克风：等权限")
                     let granted = await Self.requestMicrophonePermission()
+                    DiagnosticCenter.info("Recording", String(format: "麦克风：权限 %@（%.0f 毫秒）",
+                                                              granted ? "允许" : "拒绝", Date().timeIntervalSince(asked) * 1000))
                     if !granted {
                         wantsMicrophone = false
-                        self.pendingMicrophone = false
+                        self.microphoneOn = false
                         DiagnosticCenter.warning("Recording", "麦克风权限未授予，本次录制不含麦克风")
                         ScreenshotService.shared.announceRecordingError("麦克风权限未授予，本次录制不含麦克风")
                     }
@@ -180,6 +194,7 @@ final class V2RecordingController: ObservableObject {
                 // 这一轮要是已经作废（等权限 / 等内容枚举的时候超时或被取消），就别再去起流了
                 guard self.startGate.isCurrent(token) else { return }
 
+                DiagnosticCenter.info("Recording", "起流：开始起采集流")
                 try await engine.start(parameters: .init(
                     display: display,
                     sourceRect: sourceRect,
@@ -202,9 +217,12 @@ final class V2RecordingController: ObservableObject {
                     return
                 }
 
+                DiagnosticCenter.info("Recording", "起流：采集流已起")
                 // 麦克风采集器在引擎就绪后再启动（拿到 TCC 授权的时机也更自然）
                 if wantsMicrophone {
                     let mic = V2MicrophoneRecorder()
+                    let micBegan = Date()
+                    DiagnosticCenter.info("Recording", "麦克风：开始采集")
                     mic.onBuffer = { [weak self] sample in
                         self?.engine.ingestMicrophone(sample)
                     }
@@ -214,6 +232,7 @@ final class V2RecordingController: ObservableObject {
                     do {
                         try mic.start()
                         micRecorder = mic
+                        DiagnosticCenter.info("Recording", String(format: "麦克风：已开始采集（%.0f 毫秒）", Date().timeIntervalSince(micBegan) * 1000))
                     } catch {
                         DiagnosticCenter.warning("Recording", "麦克风启动失败（无设备/被占用）：\(error.localizedDescription)")
                         ScreenshotService.shared.announceRecordingError("麦克风启动失败，本次录制不含麦克风")
@@ -229,11 +248,16 @@ final class V2RecordingController: ObservableObject {
                 self.elapsed = 0
                 self.pausedSeconds = 0
                 self.isPaused = false
-                self.pendingSystemAudio = wantsSystemAudio
-                self.pendingMicrophone = micRecorder != nil
+                self.systemAudioOn = wantsSystemAudio
+                self.microphoneOn = micRecorder != nil
                 self.isStarting = false
                 self.startTicker()
                 self.startLevelTicker()
+                // 起流耗时落日志（带毫秒时间戳）：用户觉得「点了录制半天没开始」时，诊断里要能看到等在哪
+                if let requestedAt {
+                    DiagnosticCenter.info("Recording", String(
+                        format: "采集已起流：按下录制后 %.2f 秒", Date().timeIntervalSince(requestedAt)))
+                }
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
                 self.hideCountdown()
@@ -325,6 +349,8 @@ final class V2RecordingController: ObservableObject {
         active = false
         stopTicker()
         stopMicrophone()
+        systemAudioTask?.cancel()
+        microphoneTask?.cancel()
         // 控制条观察 isFinalizing 自动切换为「正在保存…」状态
         isFinalizing = true
 
@@ -392,12 +418,16 @@ final class V2RecordingController: ObservableObject {
         guard active || isStarting else { return }
         if isStarting && !active {
             startTask?.cancel()
+            systemAudioTask?.cancel()
+            microphoneTask?.cancel()
             teardown()
             return
         }
         active = false
         stopTicker()
         stopMicrophone()
+        systemAudioTask?.cancel()
+        microphoneTask?.cancel()
         isFinalizing = true
 
         Task {
@@ -436,12 +466,13 @@ final class V2RecordingController: ObservableObject {
         border.orderFrontRegardless()
         borderPanel = border
 
-        // 控制条：先量内容实际尺寸再定面板大小（写死宽度会把文字压成 "…"），
-        // 三级动态定位（与截图工具栏同策略），visibleFrame 避开 Dock 与菜单栏
-        let barView = V2RecordingControlBarView(controller: self)
-        let barHosting = NSHostingView(rootView: barView)
+        // 控制条：先量内容实际尺寸再定面板大小（写死宽度会把文字压成 "…"）。量完就清掉宿主视图的尺寸选项——
+        // **必须先量后清**（清了 fittingSize 是 0×0）。之后面板尺寸不再变：内容在各状态间等宽，
+        // 起流、切换音源时整条不跳，结果条也稳稳落在同一个位置
+        let barHosting = NSHostingView(rootView: V2RecordingControlBarView(controller: self))
         let fitting = barHosting.fittingSize
-        let barSize = CGSize(width: max(340, ceil(fitting.width) + 4),
+        barHosting.sizingOptions = []
+        let barSize = CGSize(width: max(340, ceil(fitting.width)),
                              height: max(44, ceil(fitting.height)))
         let control = NSPanel(
             contentRect: NSRect(origin: .zero, size: barSize),
@@ -449,7 +480,10 @@ final class V2RecordingController: ObservableObject {
             backing: .buffered, defer: false)
         configureFloatingPanel(control, ignoresMouse: false)
         control.contentView = barHosting
-        positionControlPanel(control, selection: globalRect, barSize: barSize, screen: screen)
+        let autoFrame = V2RecordingControlBarPlacement.automaticFrame(
+            selection: globalRect, barSize: barSize, visible: screen.visibleFrame)
+        controlBarAutoFrame = autoFrame
+        control.setFrame(controlBarFrame(auto: autoFrame, screen: screen), display: false)
         control.orderFrontRegardless()
         controlPanel = control
         // 轻提示贴条（#191 / #188 格③）：会话期间 hint 出在控制条正上方，收尾回到默认位
@@ -491,33 +525,59 @@ final class V2RecordingController: ObservableObject {
         panel.isReleasedWhenClosed = false
     }
 
-    /// 三级动态定位（复用截图工具栏 V2FloatingToolbar 的策略，换算到 AppKit 全局坐标）：
-    /// ① 选区下方 → ② 选区上方 → ③ 选区内部底部（全屏选区兜底）；
-    /// X 方向钳制在可见区内，保证控制条任何情况下都完整可见、不压 Dock
-    private func positionControlPanel(_ panel: NSPanel, selection globalRect: CGRect,
-                                      barSize: CGSize, screen: NSScreen) {
-        let visible = screen.visibleFrame
-        let spacing: CGFloat = 12
+    /// 控制条的位置：用户在这块屏上拖过的位置优先，没拖过用自动定位（三级定位的算法在 V2RecordingControlBarPlacement）
+    private func controlBarFrame(auto: CGRect, screen: NSScreen) -> CGRect {
+        guard let displayID = Self.displayID(of: screen) else { return auto }
+        return V2RecordingControlBarPlacement.rememberedFrame(
+            PreferencesManager.shared.recordingControlBarPosition(displayID: displayID),
+            barSize: auto.size, screenFrame: screen.frame, visible: screen.visibleFrame) ?? auto
+    }
 
-        var x = globalRect.midX - barSize.width / 2
-        x = max(visible.minX + 8, min(x, visible.maxX - barSize.width - 8))
+    private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
 
-        var y: CGFloat
-        let below = globalRect.minY - spacing - barSize.height
-        let above = globalRect.maxY + spacing
-        if below >= visible.minY {
-            y = below
-        } else if above + barSize.height <= visible.maxY {
-            y = above
-        } else {
-            // 全屏/贴边选区：放进选区内部底部；选区本身贴可见区底部时抬到中部
-            y = globalRect.minY + spacing
-            if y < visible.minY {
-                y = globalRect.midY - barSize.height / 2
-            }
+    // MARK: - 控制条拖动（#201）
+
+    func controlBarDragBegan() {
+        controlBarPressOrigin = controlPanel?.frame.origin
+    }
+
+    /// 位移是相对按下那一刻的。整条留在可见区内——按控制条中线所在的那块屏算，拖到副屏也不会被主屏的可见区框住
+    func controlBarDragged(by delta: CGPoint) {
+        guard let panel = controlPanel, let pressOrigin = controlBarPressOrigin else { return }
+        let wanted = CGPoint(x: pressOrigin.x + delta.x, y: pressOrigin.y + delta.y)
+        let center = CGPoint(x: wanted.x + panel.frame.width / 2, y: wanted.y + panel.frame.height / 2)
+        let targetScreen = NSScreen.screens.first { $0.frame.contains(center) } ?? panel.screen ?? sessionScreen
+        panel.setFrameOrigin(V2RecordingControlBarPlacement.draggedOrigin(
+            pressOrigin: pressOrigin, delta: delta, barSize: panel.frame.size,
+            visible: targetScreen?.visibleFrame ?? panel.frame))
+        // 轻提示和结果条都以控制条为准，跟着走
+        if let targetScreen {
+            LightHintHUD.shared.setAnchor(panel.frame, screen: targetScreen)
         }
+    }
 
-        panel.setFrame(NSRect(origin: CGPoint(x: x, y: y), size: barSize), display: true)
+    /// 松手才记：按控制条中线所在的屏存归一化坐标
+    func controlBarDragEnded() {
+        controlBarPressOrigin = nil
+        guard let panel = controlPanel else { return }
+        let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? panel.screen
+        guard let screen, let displayID = Self.displayID(of: screen) else { return }
+        PreferencesManager.shared.setRecordingControlBarPosition(
+            V2RecordingControlBarPlacement.remembered(origin: panel.frame.origin, screenFrame: screen.frame),
+            displayID: displayID)
+    }
+
+    /// 抓手上连按两下：忘掉记下的位置，回到自动定位
+    func controlBarPositionReset() {
+        guard let panel = controlPanel, let auto = controlBarAutoFrame, let screen = sessionScreen,
+              let displayID = Self.displayID(of: screen) else { return }
+        PreferencesManager.shared.setRecordingControlBarPosition(nil, displayID: displayID)
+        panel.setFrameOrigin(auto.origin)
+        LightHintHUD.shared.setAnchor(panel.frame, screen: screen)
+        ScreenshotService.shared.announceRecordingHint("控制条回到自动位置")
     }
 
     private func teardown() {
@@ -550,6 +610,9 @@ final class V2RecordingController: ObservableObject {
         isPaused = false
         elapsed = 0
         startedAt = nil
+        requestedAt = nil
+        controlBarAutoFrame = nil
+        controlBarPressOrigin = nil
         pauseStartedAt = nil
         pausedSeconds = 0
         // 取消 / 太短 / 起流失败：录屏界面收掉后没有别的窗口接手，前台还给录屏前的应用（#195）。
@@ -559,17 +622,104 @@ final class V2RecordingController: ObservableObject {
         }
     }
 
-    /// 录制真正起流前切换音频来源。录制开始后音轨结构已锁定，按钮会自动变为只读。
-    func setPendingSystemAudio(_ enabled: Bool) {
-        guard isStarting else { return }
-        pendingSystemAudio = enabled
-        PreferencesManager.shared.setRecordingSystemAudio(enabled)
+    // MARK: - 音源开关（起流前、录制中都能切，#201）
+
+    /// 以前只有起流前能切：起流后按钮变灰，想中途开电脑声 / 开麦只能停了重录
+    func setSystemAudio(_ on: Bool) {
+        guard isRunning, !isFinalizing, on != systemAudioOn else { return }
+        systemAudioOn = on
+        PreferencesManager.shared.setRecordingSystemAudio(on)
+        // 起流前只改「打算」，起流那一刻读最新值
+        guard active else { return }
+        systemAudioTask?.cancel()
+        engine.setSystemAudioEnabled(on)
+        guard on else { return }
+        systemAudioTask = Task { [weak self] in
+            await self?.beginSystemAudioLive()
+        }
     }
 
-    func setPendingMicrophone(_ enabled: Bool) {
-        guard isStarting else { return }
-        pendingMicrophone = enabled
-        PreferencesManager.shared.setRecordingMicrophone(enabled)
+    func setMicrophone(_ on: Bool) {
+        guard isRunning, !isFinalizing, on != microphoneOn else { return }
+        microphoneOn = on
+        PreferencesManager.shared.setRecordingMicrophone(on)
+        guard active else { return }
+        microphoneTask?.cancel()
+        if on {
+            startMicrophoneLive()
+        } else {
+            engine.setMicrophoneEnabled(false)
+            stopMicrophone()
+        }
+    }
+
+    /// 录制中打开电脑声：这条流起录时没采系统声的话，让系统从现在开始送；并确认它真的送了
+    private func beginSystemAudioLive() async {
+        let samplesBefore = engine.systemAudioSampleCount
+        do {
+            try await engine.beginSystemAudioCapture()
+        } catch {
+            liveSystemAudioFailed("系统录屏服务没有响应")
+            return
+        }
+        // 有的系统版本收下了配置却一包都不送：等一下看计数涨没涨（暂停期间本来就不写，那时判不了）
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        guard !Task.isCancelled, active, systemAudioOn, !isPaused else { return }
+        if engine.systemAudioSampleCount == samplesBefore {
+            liveSystemAudioFailed("这台系统不支持录制中途打开电脑声")
+        }
+    }
+
+    private func liveSystemAudioFailed(_ reason: String) {
+        guard active, systemAudioOn else { return }
+        systemAudioOn = false
+        engine.setSystemAudioEnabled(false)
+        DiagnosticCenter.warning("Recording", "录制中打开电脑声失败：\(reason)")
+        ScreenshotService.shared.announceRecordingHint("电脑声没能打开：\(reason)")
+    }
+
+    /// 录制中打开麦克风：请求权限 → 起采集 → 通知引擎开始写。麦克风轨起录时就建好了，前面的时段引擎补静音
+    private func startMicrophoneLive() {
+        microphoneTask = Task { [weak self] in
+            guard let self else { return }
+            let granted = await Self.requestMicrophonePermission()
+            // 等权限的时候，用户可能又关掉了、或者录制已经停了
+            guard !Task.isCancelled, active, microphoneOn else { return }
+            guard granted else {
+                microphoneLiveFailed("麦克风权限未授予")
+                return
+            }
+            let mic = V2MicrophoneRecorder()
+            let micBegan = Date()
+            DiagnosticCenter.info("Recording", "麦克风：录制中打开，开始采集")
+            mic.onBuffer = { [weak self] sample in
+                self?.engine.ingestMicrophone(sample)
+            }
+            mic.onLevel = { [levelBox] level in
+                levelBox.mic = level
+            }
+            do {
+                try mic.start()
+                DiagnosticCenter.info("Recording", String(format: "麦克风：录制中已开始采集（%.0f 毫秒）", Date().timeIntervalSince(micBegan) * 1000))
+            } catch {
+                microphoneLiveFailed("麦克风启动失败（无设备 / 被占用）")
+                return
+            }
+            guard !Task.isCancelled, active, microphoneOn else {
+                mic.stop()
+                return
+            }
+            engine.setMicrophoneEnabled(true)
+            micRecorder = mic
+            DiagnosticCenter.info("Recording", String(format: "录制中打开麦克风（第 %.0f 秒）", elapsed))
+        }
+    }
+
+    private func microphoneLiveFailed(_ reason: String) {
+        guard active, microphoneOn else { return }
+        microphoneOn = false
+        DiagnosticCenter.warning("Recording", "录制中打开麦克风失败：\(reason)")
+        ScreenshotService.shared.announceRecordingHint("\(reason)，本次录制不含麦克风")
     }
 
     // MARK: - 计时（扣除暂停段）
@@ -596,8 +746,9 @@ final class V2RecordingController: ObservableObject {
                     self.micLevel = 0
                     self.systemAudioLevel = 0
                 } else {
-                    self.micLevel = self.levelBox.mic
-                    self.systemAudioLevel = self.levelBox.system
+                    // 关着的音源没有新的电平回调，中转盒里是上一次的值——这里按开关归零
+                    self.micLevel = self.microphoneOn ? self.levelBox.mic : 0
+                    self.systemAudioLevel = self.systemAudioOn ? self.levelBox.system : 0
                 }
             }
         }
