@@ -2186,11 +2186,25 @@ def _cua_px_per_pt() -> float:
     return _CUA_PX_PER_PT
 
 
+def _cua_check(out: str, tool: str) -> None:
+    """看一眼 cua 的回执。守护进程不在 = 环境坏了，判 BLOCKED；别的 error / pending = 这一步没做成。
+
+    `_drag_overlay` / `_click_overlay` 以前只调用不查回执：cua-driver 守护进程一退，所有点击 / 拖拽静默空转，
+    冒烟不报环境坏、只是依赖鼠标的用例变红（2026-12-12 实锤：82 秒跑完、三个用例全红；issue #235）。
+    `run_ui_smoke.sh` 开头的探活是第一道，这里是兜底。"""
+    text = out.lower()
+    if "is not running" in text or "daemon is not" in text:
+        raise BlockedError(f"cua {tool} 没执行：{out.strip()[:160]}（真鼠标守护进程 cua-driver 不在）")
+    if "error" in text or "pending" in text:
+        raise RuntimeError(f"cua {tool} failed: {out.strip()[:160]}")
+
+
 def _click_overlay(lx, ly):
     """cua desktop foreground 点击（入参是逻辑 pt）"""
     k = _cua_px_per_pt()
     out = _cua_call("click", json.dumps({"scope": "desktop", "delivery_mode": "foreground",
                                          "x": round(lx * k), "y": round(ly * k)}))
+    _cua_check(out, "click")
     time.sleep(1.3)
 
 
@@ -2201,7 +2215,8 @@ def _drag_overlay(lx1, ly1, lx2, ly2):
             "from_x": round(lx1 * k), "from_y": round(ly1 * k),
             "to_x": round(lx2 * k), "to_y": round(ly2 * k),
             "duration_ms": 500, "steps": 14}
-    _cua_call("drag", json.dumps(args))
+    out = _cua_call("drag", json.dumps(args))
+    _cua_check(out, "drag")
     time.sleep(1.4)
 
 
@@ -2723,11 +2738,24 @@ def _key_event(code: int, flags: int = 0, chars: str | None = None) -> None:
         time.sleep(0.02)
 
 
+# 两次单击之间隔多久（不含 cliclick 自己的启动时间）：要在系统的双击间隔（NSEvent.doubleClickInterval，默认 0.5 秒）之内
+DOUBLE_CLICK_GAP_SECONDS = 0.12
+
+
 def _double_click_overlay(lx: float, ly: float) -> None:
-    """真双击：cliclick 的 dc（逻辑 pt）在同一进程里发两组按下 / 抬起，带正确的 clickCount。
-    别用两次 cua click 凑：每次调用约 0.9 秒，两下隔了 1.9 秒（2026-12-09 实测），App 不认成双击。"""
-    subprocess.run(["/usr/local/bin/cliclick", f"dc:{round(lx)},{round(ly)}"], check=False, timeout=20,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """真双击 = 两次独立的单击，中间隔 DOUBLE_CLICK_GAP_SECONDS（逻辑 pt）。
+
+    别用两次 cua click 凑：每次调用约 0.9 秒，两下隔了 1.9 秒（2026-12-09 实测），App 不认成双击。
+    也别用 cliclick 的 dc（2026-12-11 之前是它）：dc 一次调用里连发两下，第二下带系统的「第 2 下」标记，
+    按下和抬起落在同一毫秒——测试机上实测，Dev 包的 Sparkle 处在「已发现新版本」状态时，这种第 2 下的
+    「抬起」会在系统层丢掉（任何 App 的收事件关口都见不到它，系统眼里鼠标一直按着；130 次双击丢 4～24 次），
+    App 就只收到一下单击、重新编辑打不开（issue #233）。App 自己的双击判定只看两次点击的时间和距离、不看
+    系统标记，所以两次单击照样是双击：同一个干扰条件下 130 次、260 个按下 / 抬起一个不丢。"""
+    for click in (1, 2):
+        subprocess.run(["/usr/local/bin/cliclick", f"c:{round(lx)},{round(ly)}"], check=False, timeout=20,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if click == 1:
+            time.sleep(DOUBLE_CLICK_GAP_SECONDS)
     time.sleep(0.7)
 
 
@@ -2886,7 +2914,7 @@ def smoke_screenshot_text(run: Run, driver: AXDriver) -> str:
       你好X世界 且插入点变成 (3,0)
     - ⌘A 全选 = (0,5)；⌘C 复制的是文字（public.utf8-plain-text）且截图会话不结束
     - Esc 只结束编辑：编辑框消失、会话还在、AX 树里没有旧实现的「再按一次退出」提示
-    - 切回光标工具，双击那条文字（cliclick dc）→ 编辑框重新出现，里面是落稿的文字
+    - 切回光标工具，双击那条文字（两次单击，隔 DOUBLE_CLICK_GAP_SECONDS）→ 编辑框重新出现，里面是落稿的文字
     最后点绿色「复制」钮结束会话（收尾走鼠标，同 screenshot-toolbar）。
     剪贴板先存后恢复：⌘C 会覆盖 General pasteboard，finally 里原样写回。
     """

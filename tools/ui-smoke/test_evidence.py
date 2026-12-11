@@ -1078,9 +1078,9 @@ class ShortcutsActionsAssertionTests(unittest.TestCase):
         self.assertIn("quick-entry shortcuts-actions screenshot-toolbar", shell)
         self.assertEqual(shell.count("quick-entry shortcuts-actions screenshot-toolbar"), 2)
         # 套件版本三处同步
-        self.assertEqual(shell.count('SUITE_VERSION="1.11.0"'), 1)
-        self.assertEqual(operations["suite_version"], "1.11.0")
-        self.assertEqual(selectors["suite_version"], "1.11.0")
+        self.assertEqual(shell.count('SUITE_VERSION="1.12.0"'), 1)
+        self.assertEqual(operations["suite_version"], "1.12.0")
+        self.assertEqual(selectors["suite_version"], "1.12.0")
         knowledge = (ROOT.parent.parent / "docs/ui-test-knowledge.md").read_text(encoding="utf-8")
         self.assertIn("shortcuts-actions", knowledge)
 
@@ -1112,7 +1112,8 @@ class ScreenshotTextHarnessTests(unittest.TestCase):
         pinned = json.dumps(flow, ensure_ascii=False)
         self.assertIn("CGEventKeyboardSetUnicodeString", pinned,
                       "打字为什么能不经输入法直接落字（按键事件挂 Unicode 串）要写在夹具里")
-        self.assertIn("cliclick dc", pinned, "双击为什么走 cliclick dc（两次 cua click 隔 1.9 秒不算双击）要写在夹具里")
+        self.assertIn("two single cliclick clicks", pinned,
+                      "双击为什么是两次单击（cliclick dc 的第 2 下「抬起」在测试机上会丢；两次 cua click 隔 1.9 秒也不算）要写在夹具里")
         self.assertIn("再按一次退出", pinned, "Esc 断言针对旧实现弹的退出提示，这段文案要钉在夹具里")
         info = operations["suite_info"]["screenshot-text"]
         self.assertIn("Sources/QuiteNote/UI/ScreenshotV2/", info["area"], "改文字工具源码时增量回归要自动带上这个用例")
