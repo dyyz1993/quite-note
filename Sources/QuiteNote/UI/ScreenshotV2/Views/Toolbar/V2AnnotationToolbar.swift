@@ -540,7 +540,7 @@ struct V2AnnotationToolbar: View {
 
             Divider().frame(height: 1).background(Color.themeBorderSubtle)
 
-            // 鼠标模式：保留 / 隐藏 / 点击高亮（14.2+）
+            // 鼠标模式：保留 / 隐藏 / 点击高亮（高亮 macOS 15+）
             HStack(spacing: ThemeSpacing.px2.rawValue) {
                 Text("鼠标")
                     .font(.themeBody)
