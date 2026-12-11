@@ -243,5 +243,60 @@
         <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.13.0</sparkle:releaseNotesLink>
         <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.13.0/QuiteNote-1.13.0.dmg" length="12557570" type="application/x-bzip2" sparkle:edSignature="b5BWREEnunuUs7rGxvSag8d2EkvFFlDkmvhfk8TJlquHsiZx9Ts6NT9SOPZ2grtsy0x0khXkEK/rrlSINQdJDg=="/>
     </item>
+    <item>
+        <title>Version 1.14.0</title>
+        <description><![CDATA[
+### 变更
+
+- **录完不再自动弹快剪**：控制条原地变成结果条——「已复制到剪贴板，去聊天框 ⌘V 就能发」+ 一排次要动作
+  （复制视频 / 快剪 / 存入闪记 / 在 Finder 中显示 / 复制路径），点到别处或 8 秒不动自己收。录之前在哪个应用、
+  停完还在那个应用。想一停就进快剪的，在设置页「录屏」里打开「录完直接打开快剪」
+- **录完直接落盘**：已选的目录 → 「下载」→ 都没有才弹面板（截图导出同一条规矩）。以前第一次录制先弹「选文件夹」，
+  选完才见结果
+- **录制中可以随时开关电脑声 / 麦克风**（以前起录前就锁定）：关着的时段是静音，成片不缺帧、声画始终对得上；
+  起录时没开电脑声的，录到一半也能打开
+- **控制条可以拖**：拖左边的抓手挪位置，按屏记住；抓手上连按两下回到自动位置
+- **快剪的时间线贴着左边开始画**：整段放得下时整片可见、开头和结尾的两个修剪把手都在屏幕里；放不下时播放头先从
+  左边走到正中、内容再开始滑。拖动 / 滚轮的时间方向不变（往左 = 往后）；整段放得下时动的是播放头
+- 快剪窗口压在主悬浮面板和便利贴上面，不再被盖住右半边
+- **录屏文件小了一半多**：平均码率上限从 20 Mbps 降到 8 Mbps，大选区从每分钟约 120 MB 降到约 57 MB；
+  文字、图标 1:1 看不出差别。720p 的录屏不受影响
+
+### 新增
+
+- **录屏导出 GIF**：结果条上点「GIF」一键转，转好自动进剪贴板（提示「GIF 已复制，去聊天框 ⌘V 就能发」）；快剪底栏
+  也能「导出 GIF」，剪过的叫「原名 - 剪辑版.gif」。画质在设置页「录屏」里选（流畅 / 省体积 / 小图 / 最小）；
+  超过 60 秒不转，转出来超过 20 MB 自动降一档重转
+- **录制热键**：暂停 / 继续 ⌥⌘,、停止 ⌥⌘.、取消 ⌥⌘⌫（连按两次才丢，第一下只提示）；键位写在控制条的按钮上，
+  只在录制进行中生效
+- 录屏这一路的提示现在会显示：取消 → 「已取消录制，未产生文件」；录得太短、没框选区域就按 ⌘R、录制中按 Esc，
+  各有一句对应的提示
+- **再录一次（⌥⌘⇧S）**：沿用上次录的区域直接开录，不用重新框选（菜单栏里也有）。还没录过时按它直接进截图；
+  开了倒计时的，倒计时期间按 Esc 反悔、回截图重新框选
+
+### 修复
+
+- **快剪一打开总长就是真实时长**：以前头几秒总长显示 0:01、画面每播到 1 秒跳回开头、「分割」按不动
+  （时长要等缩略图全部算完才发出来）
+- **快剪里按 Esc 能关了**：以前被主面板的按键监听吃掉（⌘. 能关、Esc 不能）
+- **录屏界面收掉之后前台还给原来的应用**：以前本 App 还占着前台、又没有 key 窗口，打字没反应；快剪开着的时候
+  由它接手，等快剪关掉再还
+- **录屏启动不再有「准备中卡住」**：起流 10 秒没回调就判失败并提示「录屏启动失败，请重试」；取消 / 超时之后系统
+  才回调成功的话，把刚起的采集立刻停掉，不再留一段没有界面、停不掉的录制
+- **第一次录屏弹出「选文件夹」面板不再被记成卡死**（看门狗的心跳在系统面板开着时照常走）；卡顿采样里带主线程调用栈
+- 录屏的提示贴着控制条 / 结果条出，不再掉到屏幕底部；连着发不会被腰斩
+- **开着麦克风能录了**：设备的采样率不是 48 kHz 时（不少内置麦克风是 44.1 kHz），以前开着麦克风起录会永远停在
+  「准备录制…」、录到一半点「麦克风」也没声音。现在按设备的格式采集、再转成成片要的格式
+- 设置页「录屏」里点击高亮的说明改对：需要 macOS 15 及以上（不是 14.2）；旧系统自动回退「保留鼠标」
+- 诊断日志新增「采集已起流：按下录制后 0.xx 秒」，起录慢时排查用
+]]></description>
+        <pubDate>Fri, 11 Dec 2026 01:15:04 +0000</pubDate>
+        <pubDate>Fri, 11 Dec 2026 01:15:04 +0000</pubDate>
+        <sparkle:version>1.14.0</sparkle:version>
+        <sparkle:shortVersionString>1.14.0</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+        <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.14.0</sparkle:releaseNotesLink>
+        <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.14.0/QuiteNote-1.14.0.dmg" length="12709096" type="application/x-bzip2" sparkle:edSignature="RQ5xmCOcYmDAS2f7LVemCUNLpNv0crKeW3Fgu2oeXebwDzKyYdHmnLQ5ycZ9UzdytRS7Fo+d/pUQTRfAjVRGDQ=="/>
+    </item>
 </channel>
 </rss>
