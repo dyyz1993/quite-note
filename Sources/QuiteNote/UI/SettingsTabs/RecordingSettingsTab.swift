@@ -76,6 +76,13 @@ struct RecordingSettingsTab: View {
             }
             .padding(.vertical, ThemeSpacing.px1.rawValue + 2)
 
+            settingRow(
+                title: "录完直接打开快剪",
+                subtitle: "默认录完只在原位出一条结果条（视频已进剪贴板，不抢前台），要剪再点「快剪」；打开后一停就弹出快剪窗口",
+                isOn: Binding(
+                    get: { prefs.recordingOpenEditorAfterStop },
+                    set: { prefs.setRecordingOpenEditorAfterStop($0) }))
+
             hintCard("两个开关独立组合：口播=只开麦克风 · 会议解说=都开 · 操作演示=只开系统声 · 都关=无声录制。截图工具栏 ⏺ 旁的 ▾ 可在每次录制前临时切换（会被记住）。")
         }
         .padding(ThemeSpacing.px4.rawValue)

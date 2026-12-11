@@ -285,6 +285,9 @@ final class V2RecordingController: ObservableObject {
 
     func stop() {
         guard active else { return }
+        // 结果条要落在控制条现在的位置（选区正下方）。控制条一进「正在保存…」就会缩成窄窄一条、
+        // 中线左移，所以先把它变窄之前的框架记下来（2026-12-10 测试机：晚一步取，结果条贴到了屏幕最左边）
+        let barFrameBeforeFinalizing = controlPanel?.frame
         active = false
         stopTicker()
         stopMicrophone()
@@ -296,12 +299,20 @@ final class V2RecordingController: ObservableObject {
             var didProduceFile = false
             do {
                 if let tempURL = try await engine.stop() {
-                    // 停止即落盘（文件安全），随后直接进入预览工作台
+                    // 停止即落盘（文件安全）
                     let finalURL = try await Self.landRecording(tempURL)
-                    // 路径会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
+                    // 成片（文件 URL）会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
-                    ScreenshotService.shared.announceRecordingSaved(path: finalURL.path)
-                    V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
+                    let opensEditor = PreferencesManager.shared.recordingOpenEditorAfterStop
+                    ScreenshotService.shared.announceRecordingSaved(fileURL: finalURL, resultBarFollows: !opensEditor)
+                    if opensEditor {
+                        // 想一停就进快剪的人：设置里打开这个开关（默认关）
+                        V2RecordingPreviewController.shared.show(fileURL: finalURL, on: sessionScreen)
+                    } else {
+                        // 默认：控制条原地变成结果条，不弹快剪、不抢前台（#197）
+                        V2RecordingResultBarController.shared.show(
+                            fileURL: finalURL, on: sessionScreen, anchorFrame: barFrameBeforeFinalizing)
+                    }
                     didProduceFile = true
                 } else {
                     ScreenshotService.shared.announceRecordingError("录制时间太短，未生成文件")
@@ -486,7 +497,18 @@ final class V2RecordingController: ObservableObject {
         borderPanel = nil
         controlPanel?.close()
         controlPanel = nil
-        LightHintHUD.shared.setAnchor(nil, screen: nil)
+        // 结果条接着用控制条的位置当轻提示锚点（#197）；没有结果条才回到默认位
+        if !V2RecordingResultBarController.shared.isShown {
+            // 收尾时的提示（已取消 / 太短 / 起流失败）是紧接着发出来的，但要晚一拍才送到浮层；
+            // 这里的锚点也得晚一拍再清，不然那条提示会掉到屏幕底部（2026-12-10 测试机：取消的提示
+            // 出现在屏幕底部居中）。期间又开始录了就不清，那是新一轮的锚点
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isRunning else { return }
+                if !V2RecordingResultBarController.shared.isShown {
+                    LightHintHUD.shared.setAnchor(nil, screen: nil)
+                }
+            }
+        }
         isFinalizing = false
         isStarting = false
         isPaused = false
