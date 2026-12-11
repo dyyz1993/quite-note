@@ -579,3 +579,13 @@
 - Prevention: pages.yml 这种「上传产物 → 部署」的 workflow 失败了**别 rerun，重新 `workflow_dispatch`**；release.yml 的结论要看是哪一步红——只有 Pages 那一步红时不用重发版本
 - Evidence: release run 48687446777 第 13 步日志；pages run 48688580660 / 48689237097；`look-2026-12-11/verify-release-1.14.0.log`
 - Status: fixed
+
+## 2026-12-11 · 冒烟 `screenshot-text` 间歇挂：编辑框没拿到键盘焦点，会话层没成为 key 窗口（主面板压在遮罩上）
+
+- Version / Commit / Run: main `9b852f34`（v1.14.0 tag）的 tag 轮冒烟 run 48687430123，两次执行（13:43 / 14:24）都挂在 `screenshot-text`；同一棵树上午 3 轮全过、v1.13.0（`b3e7d35a`）13:49 一轮全过
+- Symptom: 两次红法不同——第 1 次探针报「3 秒内编辑框没出现」（App 日志里文字 23 秒后真落稿了，是判定没等到）；第 2 次编辑框在 AX 树里但 `focused=False`，App 日志全程没有「文字落稿」、会话以 0 元素结束（真没打进字）
+- Root cause（指向性证据，未定案）: 两次失败的证据帧里，**主面板完整亮在遮罩上面、搜索框还持有 quick-entry 留下的选中态**——会话层没成为 key 窗口，键盘进不了编辑框。焦点看门狗「已有会话面板是 key 就不再动 key」的反面 = 它若跑在会话面板成为 key 之前，会把主面板重新拉到前面；时间窗对得上（失败前恰好有别的面板持过焦点）。Sparkle 更新弹窗的嫌疑排除（launch 帧无弹窗，每次 Dev 启动都「发现新版本」但与挂不挂无关）
+- Fix: 未修——issue #233（带两次失败的完整签名、标注帧、排查入口建议：会话开始后把 keyWindow 落诊断日志）
+- Prevention: **冒烟用例红了先分「判定没等到」还是「真没发生」**：拿 App 自己的日志对照（第 1 次 = 判定窗口太紧，第 2 次 = 产品真没拿到焦点），两种红法要分开定性；「冒烟失败 + 同树多轮全绿」先查窗口状态（key / 第一响应者）再怀疑代码
+- Evidence: run 48687430123 产物 16491470986 / 16493852044；测试机 `/tmp/quitenote-ui-smoke/ui-20261211-054405-9b852f34`（keep_data）；issue-assets `screenshot-text-focus-issue-2026-12-11.jpg`
+- Status: open（issue #233）
