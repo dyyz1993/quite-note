@@ -529,3 +529,53 @@
 - Prevention: 远端 zsh 里调系统工具一律写全路径（`log` 这类有内建同名的）；排查用的查询命令不要把 stderr 丢掉——"查到 0 行"和"命令没跑成"要分得开
 - Evidence: 同一条命令换成 `/usr/bin/log` 后正常返回（`process == "QuiteNoteDev"` + `subsystem == "com.quitenote.app"`）
 - Status: fixed
+
+## 2026-12-10 · 别的会话跑批结束后测试机「没人却被占」：Chrome 更新器的「已损坏」警告框关不完，加两条通知权限提示
+
+- Version / Commit / Run: v1.13.0 发版后补跑冒烟时（main `127063e` 的 UI Smoke、发版轮的派发都被占用闸门拒）
+- Symptom: `check_host_idle.py` 一直报「屏幕上有别的应用的窗口：通知中心的通知横幅（1 个）、CoreServicesUIAgent（1 个）」，可机器上键鼠空闲 11 个小时、别的会话的脚本进程全都退了。等待器 11:29 抓到闸门一次短暂放行去重跑冒烟，落到测试机时又被拒
+- Root cause: 两样残留。① Chrome 当天 10:20 自动更新了 `GoogleUpdater`，系统在它拉起 `Helpers/launcher` 时弹「“GoogleUpdater”已损坏，无法打开」，十来个 Chrome 实例各排着一次请求——警告框点掉一个立刻来下一个（包的签名和公证其实是好的）；② 那个会话跑的带界面 App（`ego lite`）留下两条通知权限提示（允许 / 不允许）和一条「后台项目已添加」提醒，App 退出后不会自己收
+- Fix: 用户批准后——把 `~/Library/Application Support/Google/GoogleUpdater` 挪到桌面备份，Chrome 两分钟后自己重建、不再弹；三条通知只做「关闭」（没有替它选允许或不允许）
+- Prevention: 闸门报「有别的窗口」又明明没人时，先跑只读的 `~/.agents/projects/quite-note/e2e-sticky/dump_foreign_windows.py` 看清是什么，再分「谁的 / 是不是权限提示 / 会不会自己消失」；带允许 / 不允许的问用户，不替点。警告框点掉一个来一个时别硬点：`/usr/bin/log show --last 10m --predicate 'eventMessage CONTAINS "Security policy would not allow process"'` 看被拒绝的是哪个文件、谁在排队，把源头挪走再点。等待脚本要求闸门连续 2 分钟放行才触发
+- Evidence: issue #192；清理前后 `check_host_idle.py` 的输出；`dump_foreign_windows.py` 的两份窗口清单
+- Status: fixed
+
+## 2026-12-11 · 验「默认下载目录」时探针 driver 去列 ~/Downloads：系统给 launcher 弹授权框，launcher 整个卡死
+
+- Version / Commit / Run: 录屏改造最终树的 Dev 包（`app-d84a54a1`），批 b12（`firstrun`）
+- Symptom: driver 停在「clock window shown」之后不再输出，launcher（所有冒烟和探针的执行器）6 分钟不接活；屏幕上有一个 `UserNotificationCenter` 的 260×212 弹窗（被主面板挡住大半）
+- Root cause: driver 跑在 launcher 的 Python 进程里，这个进程没有「下载文件夹」的权限——`Path.glob("~/Downloads/*.mp4")` 一 `opendir()` 系统就弹授权框，调用一直等到有人点。事先只给被测的 Dev 包写了授权，没想过「核对文件在不在」的 driver 自己也要权限
+- Fix: cua 点了「不允许」（不授任何权限、收自己的副作用；没有替用户点「允许」），按 PID 结束被测 App，driver 走 AppDied 正常退出；被清掉的导出目录偏好用 `lab_prefs.sh import-domain` 整个域导入回去。探针 `files_in` 遇到 `~/Downloads`、`~/Desktop`、`~/Documents` 直接当空的，那几个目录里的文件由开发机经 ssh 核对
+- Prevention: 自动化 driver 不要去列系统的受保护目录；给某个 App 授权隐私项时先问「核对的那个进程有没有权限」。launcher 卡住先 `sample <launcher pid>` 看主线程停在哪（这次停在 `__opendir2 → open`），再用 cua 截一帧看是什么框
+- Evidence: 账本 ERR-20261211-011；`sample-launcher-stuck.txt`；`look-2026-12-11/peek-dialog.png`
+- Status: fixed
+
+## 2026-12-11 · 开着麦克风录屏：界面能动、按钮能点、热键能触发，但「准备录制…」永远不变成计时
+
+- Version / Commit / Run: main `127063e`（v1.13.0）和录屏改造的包都复现；测试机 macOS 13.7.8，内置麦克风 44.1 kHz 双声道；批 b11 / b14
+- Symptom: 起录时麦克风就开着 → 红框和控制条出来了，一直「准备录制…」，「采集已起流」永远不来、起流超时也不报；录到一半点「麦克风」→ 按钮亮了没声音；再按停止 → 一直「正在保存…」。`sample` 里主线程闲在 run loop、采集流还在送帧——看着不像卡死
+- Root cause: `V2MicrophoneRecorder` 在输入节点上装 tap 时写死 48k 单声道；AVAudioEngine 要求 tap 的采样率和设备一致，不一样 `installTap` 就抛 ObjC 异常（`required condition is false: format.sampleRate == hwFormat.sampleRate`）。异常出在主 actor 的 `Task` 里，Swift 接不住：任务没按正常路径结束，执行器一直认为它还在跑，之后主 actor 上的 `Task` / `async` 全部排队不动；AppKit 事件、定时器、SwiftUI 刷新走 run loop 照常工作。起流超时的看门狗也是主 actor 任务，一样轮不到
+- Fix: PR #228——tap 按设备的硬件格式装，在内部队列上用 `AVAudioConverter` 转成 48k 单声道（issue #227）
+- Prevention: **「按了没反应 / 收不了尾，但界面还能动」先想「主 actor 被堵」，不是「主线程卡死」**：给每一步落日志（起录：等权限 → 起流 → 开麦 → 已起流；停止：让采集流停 → 已停 → 写文件尾 → 写完），看缺哪一行；主 actor 上的 `Task` 里调会抛 ObjC 异常的 API（AVFAudio / AVFoundation 的 `installTap`、`AVAssetWriter` 的 `add` 等）之前先核对前置条件。依赖设备的能力（麦克风、摄像头）开发机上能跑不算数，要在采样率不一样的机器上真录一段
+- Evidence: issue #227（三种写法的对照小程序）；账本 ERR-20261211-013；`look-2026-12-11/lab-records/`（卡住时的线程采样：主线程在 `mach_msg` 等事件）
+- Status: fixed
+
+## 2026-12-11 · 修完麦克风录进去的还是静音：launcher 拉起的 App，麦克风权限被算在 launcher 的 Python 头上
+
+- Version / Commit / Run: 带 PR #228 的包（`app-micfix-12cae31`），批 b11
+- Symptom: 起录、开麦、停止全通了，成片里麦克风轨是 48k 单声道、长度也对，但整条是数字静音（最大 −91 dB）；同一个 ssh 会话里跑的独立小程序却能采到环境噪声
+- Root cause: launcher（`gui_smoke_launcher.py`）用 `Popen` 拉起 Dev 包，系统把麦克风权限判给责任进程——launcher 的 Python（`com.apple.python3`），它在隐私库里的那一行是「拒绝」→ coreaudiod 不报错、直接给静音。tccd 的日志写得很清楚：`Handling access request to kTCCServiceMicrophone, from Sub:{com.apple.python3}Resp:{…} ReqResult(Auth Right: Denied (User Consent))`
+- Fix: 验证时把那一行临时改成允许（`mic_for_runner_remote.sh on`），验完改回拒绝（`off`），两次都按 PID 重启 tccd。改完麦克风轨里开麦后的提示音落在原时间点（偏移 +0.31 秒 = afplay 的起播延迟）
+- Prevention: 在测试机上验「App 真的用到了某个隐私权限」时，查 `/usr/bin/log show --predicate 'process == "tccd"'` 里那一条请求的 `Sub / Resp` 是谁——不一定是被测的 App。另外给 App 写授权行要带 csreq（App 的 designated requirement 编出来），只写三列有的项不认
+- Evidence: 账本 ERR-20261211-013；`look-2026-12-11/b11-micfix-real.log`
+- Status: fixed（验证方法）；launcher 的拉起方式没动
+
+## 2026-12-11 · v1.14.0 发版：release.yml 派发的 pages.yml 部署失败，`gh run rerun` 又撞上自己的旧产物
+
+- Version / Commit / Run: release run 48687446777 → pages.yml 48688580660（第 1、2 次尝试都失败）→ 新派发 48689237097 成功
+- Symptom: 发版 job 走到「部署 GitHub Pages」失败（DMG、Release、appcast 推送都已成功），手机收到一条「发布失败」；`gh run rerun 48688580660 --failed` 之后还是失败
+- Root cause: 第 1 次 `actions/deploy-pages` 报 `No artifacts named "github-pages" were found for this workflow run`（上一步明明刚上传成功——GitHub 那边取产物元数据抽了一下，githubstatus 全绿）；第 2 次是 rerun 自己的锅：重跑会再上传一份同名产物，deploy-pages 报 `Multiple artifacts named "github-pages" … Artifact count is 2`
+- Fix: `gh workflow run pages.yml --ref main` 新派发一次（成功）；`verify-release.sh 1.14.0` 36 项全过；补推一条手机通知说明刚才的「失败」是误报
+- Prevention: pages.yml 这种「上传产物 → 部署」的 workflow 失败了**别 rerun，重新 `workflow_dispatch`**；release.yml 的结论要看是哪一步红——只有 Pages 那一步红时不用重发版本
+- Evidence: release run 48687446777 第 13 步日志；pages run 48688580660 / 48689237097；`look-2026-12-11/verify-release-1.14.0.log`
+- Status: fixed
