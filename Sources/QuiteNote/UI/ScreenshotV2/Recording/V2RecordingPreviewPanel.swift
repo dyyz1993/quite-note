@@ -702,10 +702,12 @@ struct V2RecordingEditorView: View {
             gutter
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
+                let scroll = RecordingTimelineScroll.placement(
+                    playhead: displayOriginal, zoom: zoom, duration: duration, viewportWidth: width)
                 ZStack(alignment: .topLeading) {
                     // 半透明底（被删区域由 gap 覆盖层表达）
                     Color.themeGray900.opacity(0.25)
-                    // 轨道内容（随播放头平移）
+                    // 轨道内容（随播放头平移；不滚出自己的两头，见 RecordingTimelineScroll）
                     TrackContent(
                         segments: segments,
                         selectedID: selectedSegmentID,
@@ -745,25 +747,25 @@ struct V2RecordingEditorView: View {
                             playback.seek(to: timelineTime(fromOriginal: original))
                         })
                     .frame(width: duration * zoom, alignment: .topLeading)
-                    .offset(x: centerX(width: width) - displayOriginal * zoom)
+                    .offset(x: scroll.content)
                     .gesture(panGesture(width: width))
 
-                    // 播放头（中央固定，可拖动）
+                    // 播放头（可拖动）：内容比视口宽时停在视口中央，没走到 / 整段放得下时跟着内容走
                     Rectangle()
                         .fill(Color.white)
                         .frame(width: 1.5)
-                        .offset(x: centerX(width: width))
+                        .offset(x: scroll.playhead)
                         .allowsHitTesting(false)
                     Circle()
                         .fill(Color.white)
                         .frame(width: 7, height: 7)
-                        .offset(x: centerX(width: width) - 3.5)
+                        .offset(x: scroll.playhead - 3.5)
                         .allowsHitTesting(false)
                     Rectangle()
                         .fill(Color.clear)
                         .frame(width: 24, height: timelineHeight)
                         .contentShape(Rectangle())
-                        .offset(x: centerX(width: width) - 12)
+                        .offset(x: scroll.playhead - 12)
                         .gesture(playheadDrag(width: width))
                 }
                 .onAppear {
@@ -795,12 +797,11 @@ struct V2RecordingEditorView: View {
         )
     }
 
-    private func centerX(width: CGFloat) -> CGFloat { width / 2 }
-
-    /// 剪映式自动适配：打开时缩放到整片刚好可见（短视频放大、长视频缩小到下限）
+    /// 剪映式自动适配：打开时缩放到整片刚好可见（短视频放大、长视频缩小到下限）。
+    /// 留白和时间线的滚动用同一个数：放完正好贴着两边、不用滚。
     private func fitZoomIfNeeded(duration: Double) {
         guard !zoomFitted, duration > 0.2, viewportWidth > 100 else { return }
-        zoom = min(400, max(10, Double(viewportWidth - 24) / duration))
+        zoom = min(400, max(10, Double(viewportWidth - RecordingTimelineScroll.inset * 2) / duration))
         zoomFitted = true
     }
 
@@ -1710,7 +1711,8 @@ private struct TrackContent: View {
                 if major {
                     let label = "\(Int(sec / 60)):\(String(format: "%02d", Int(sec.truncatingRemainder(dividingBy: 60))))"
                     context.draw(Text(label).font(.system(size: 9.5)).foregroundColor(Color(red: 139/255, green: 149/255, blue: 171/255)),
-                                 at: CGPoint(x: x, y: 6))
+                                 at: CGPoint(x: x, y: 6),
+                                 anchor: RecordingTimelineScroll.labelAnchor(x: x, contentWidth: size.width))
                 }
                 sec += minorStep
             }
