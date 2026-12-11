@@ -80,6 +80,11 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     /// 保留最近一帧用于停止时补尾帧；只持有一帧，surface 池（queueDepth 3–8）可承受
     private var lastVideoFrame: CMSampleBuffer?
 
+    /// 起流这一轮的编号和作废标记（#193）：startCapture 的回调可能很晚才到，
+    /// 期间控制器可能已经超时或被取消，甚至已经开了新一轮
+    private var startGeneration = 0
+    private var startAbandoned = false
+
     // 暂停状态（PTS 前移法）
     private var paused = false
     private var pauseStartedAt = CMTime.invalid
@@ -164,7 +169,9 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             mic = input
         }
 
-        withStateLock {
+        let generation: Int = withStateLock {
+            startGeneration += 1
+            startAbandoned = false
             self.writer = writer
             self.videoInput = video
             self.systemAudioInput = systemAudio
@@ -180,6 +187,7 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             self.isPaused = false
             self.pauseStartedAt = .invalid
             self.pausedDuration = .zero
+            return startGeneration
         }
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
@@ -191,19 +199,47 @@ final class V2ScreenRecorderEngine: NSObject, SCStreamOutput, SCStreamDelegate {
             try await stream.startCapture()
         } catch {
             withStateLock {
-                self.writer = nil
-                self.videoInput = nil
-                self.systemAudioInput = nil
-                self.micInput = nil
-                self.outputURL = nil
+                // 期间又开了新一轮的话，状态是新一轮的，不清
+                if generation == startGeneration {
+                    self.writer = nil
+                    self.videoInput = nil
+                    self.systemAudioInput = nil
+                    self.micInput = nil
+                    self.outputURL = nil
+                }
             }
             throw error
+        }
+
+        // 回调到达时这一轮已经作废（控制器超时 / 用户取消，#193）：不留一段没人管的采集。
+        // 期间又开了新一轮的话，上面的状态是新一轮的——这里一个字段都不碰，只停自己这条流、清自己的临时文件
+        let stale: Bool = withStateLock { startAbandoned || generation != startGeneration }
+        if stale {
+            try? await stream.stopCapture()
+            withStateLock {
+                if generation == startGeneration {
+                    writer.cancelWriting()
+                    self.writer = nil
+                    self.videoInput = nil
+                    self.systemAudioInput = nil
+                    self.micInput = nil
+                    self.outputURL = nil
+                }
+            }
+            try? FileManager.default.removeItem(at: parameters.outputURL)
+            throw CancellationError()
         }
 
         withStateLock {
             self.stream = stream
             self.isRecording = true
         }
+    }
+
+    /// 在等的起流这一轮作废（超时 / 取消 / 收尾，#193）：startCapture 现在才回调成功的话，
+    /// 把刚起的采集立刻停掉、清掉自己的临时文件，不让它变成一段没人管的录制。
+    func abandonPendingStart() {
+        withStateLock { startAbandoned = true }
     }
 
     // MARK: - 暂停 / 恢复（PTS 前移法，见 V2RecordingTiming）

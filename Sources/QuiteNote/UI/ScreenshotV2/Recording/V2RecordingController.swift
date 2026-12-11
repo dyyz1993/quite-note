@@ -47,6 +47,10 @@ final class V2RecordingController: ObservableObject {
     /// 引擎正在运行（含启动中）；active=false 且 isFinalizing=true 是收尾窗口期
     private var active = false
     private var startTask: Task<Void, Never>?
+    /// 起流这一轮的凭证（#193）：超时 / 取消之后系统才回调的话，不许再动状态
+    private var startGate = RecordingStartGate()
+    /// 起流多久没回调算失败。正常 0.5 秒上下（含 250ms 稳定延迟），机器很忙时也给足余量
+    static let startTimeoutSeconds: TimeInterval = 10
     /// 本次录制所在屏（停止后快剪窗口居中到该屏，避免 panel.center() 在多屏下甩屏）
     private var sessionScreen: NSScreen?
 
@@ -113,9 +117,17 @@ final class V2RecordingController: ObservableObject {
             showCountdown(selection: localRect, screen: screen)
         }
 
+        let token = startGate.begin()
         startTask = Task { [weak self] in
             guard let self else { return }
+            // 起流看门狗（#193）：系统的回调可能永远不来，以前界面会永远停在「准备录制…」
+            let timeoutWatch = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.startTimeoutSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.handleStartTimeout(token: token)
+            }
             do {
+                defer { timeoutWatch.cancel() }
                 if countdownSeconds > 0 {
                     for remaining in stride(from: countdownSeconds, through: 1, by: -1) {
                         guard !Task.isCancelled else {
@@ -160,6 +172,9 @@ final class V2RecordingController: ObservableObject {
                     DiagnosticCenter.warning("Recording", "未能在 SCShareableContent 中定位本应用（bundleID=\(Bundle.main.bundleIdentifier ?? "nil")），窗口排除未生效")
                 }
 
+                // 这一轮要是已经作废（等权限 / 等内容枚举的时候超时或被取消），就别再去起流了
+                guard self.startGate.isCurrent(token) else { return }
+
                 try await engine.start(parameters: .init(
                     display: display,
                     sourceRect: sourceRect,
@@ -174,6 +189,13 @@ final class V2RecordingController: ObservableObject {
                     captureMicrophone: wantsMicrophone,
                     cursorMode: V2RecordingCursorMode(rawValue: PreferencesManager.shared.recordingCursorMode) ?? .keep
                 ))
+
+                // 这一轮已经作废（超时 / 取消）而系统现在才回调成功：把刚起的采集停掉，
+                // 别留一段没有界面、停不掉的录制
+                guard self.startGate.isCurrent(token) else {
+                    await engine.cancel()
+                    return
+                }
 
                 // 麦克风采集器在引擎就绪后再启动（拿到 TCC 授权的时机也更自然）
                 if wantsMicrophone {
@@ -210,11 +232,24 @@ final class V2RecordingController: ObservableObject {
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
                 self.hideCountdown()
+                // 已经作废的那一轮不再报错：超时 / 取消那条路已经处理过（#193）
+                guard self.startGate.isCurrent(token) else { return }
                 DiagnosticCenter.error("Recording", "录屏启动失败：\(error.localizedDescription)")
                 ScreenshotService.shared.announceRecordingError("录屏启动失败：\(error.localizedDescription)")
                 self.teardown()
             }
         }
+    }
+
+    /// 起流超时（#193）：系统采集服务一直不回调。以前界面会永远停在「准备录制…」，没有超时、
+    /// 没有报错、诊断日志也是空白，用户只能点取消（病例：测试机的 replayd 沙盒内存耗尽）。
+    private func handleStartTimeout(token: Int) {
+        guard startGate.isCurrent(token), isStarting, !active else { return }
+        DiagnosticCenter.error("Recording", "录屏启动超时：\(Int(Self.startTimeoutSeconds)) 秒内采集没有起流（系统录屏服务没有响应）")
+        // 引擎那一轮作废：它之后才回调成功的话，要把刚起的采集立刻停掉
+        engine.abandonPendingStart()
+        teardown()
+        ScreenshotService.shared.announceRecordingError("录屏启动失败：系统录屏服务没有响应，请重试")
     }
 
     /// 麦克风 TCC 授权（macOS 14+ 显式请求；13 上启动采集时系统自动弹窗，默认放行）
@@ -429,6 +464,9 @@ final class V2RecordingController: ObservableObject {
         stopTicker()
         startTask = nil
         hideCountdown()
+        // 在等的起流这一轮作废（取消 / 超时 / 收尾）：系统之后才回调也不许再动状态（#193）
+        startGate.invalidate()
+        engine.abandonPendingStart()
         borderPanel?.close()
         borderPanel = nil
         controlPanel?.close()
