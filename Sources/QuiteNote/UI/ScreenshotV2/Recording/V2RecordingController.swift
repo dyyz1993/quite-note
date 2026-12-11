@@ -49,6 +49,10 @@ final class V2RecordingController: ObservableObject {
     private var startTask: Task<Void, Never>?
     /// 起流这一轮的凭证（#193）：超时 / 取消之后系统才回调的话，不许再动状态
     private var startGate = RecordingStartGate()
+    /// 取消热键的「连按两次」状态（#199）
+    private var cancelArming = DoublePressArming()
+    /// 录制期间本 App 收到的 Esc：给一条提示（Esc 不停止录制，以前按了没任何反应）（#199）
+    private var escapeMonitor: Any?
     /// 起流多久没回调算失败。正常 0.5 秒上下（含 250ms 稳定延迟），机器很忙时也给足余量
     static let startTimeoutSeconds: TimeInterval = 10
     /// 本次录制所在屏（停止后快剪窗口居中到该屏，避免 panel.center() 在多屏下甩屏）
@@ -112,6 +116,7 @@ final class V2RecordingController: ObservableObject {
         // 先把反馈 UI 放出来，再做 SCK 内容枚举、音频权限和起流。
         // 这样点击录制后马上能看到选区边界，也能在真正起流前切换音频来源。
         showOverlay(selection: localRect, screen: screen)
+        installEscapeHint()
         if countdownSeconds > 0 {
             countdownRemaining = countdownSeconds
             showCountdown(selection: localRect, screen: screen)
@@ -239,6 +244,35 @@ final class V2RecordingController: ObservableObject {
                 self.teardown()
             }
         }
+    }
+
+    /// ⌥⌘⌫：连按两次才取消——第一下只提示，窗口期内第二下才丢（#199）。准备中和录制中都能取消。
+    func requestCancel() {
+        guard isRunning, !isFinalizing else { return }
+        if cancelArming.press(now: Date().timeIntervalSinceReferenceDate) {
+            DiagnosticCenter.info("Recording", "取消快捷键触发（⌥⌘⌫ 连按两次）")
+            cancel()
+        } else {
+            ScreenshotService.shared.announceRecordingHint(V2RecordingHotkeys.cancelArmedHint)
+        }
+    }
+
+    /// 录制期间（含准备中）本 App 收到 Esc 就提示怎么停。只看得到发到本 App 的按键——
+    /// 用户在别的应用里干活时按的 Esc 不归我们管，也不会被拦。
+    private func installEscapeHint() {
+        removeEscapeHint()
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            ScreenshotService.shared.announceRecordingHint(V2RecordingHotkeys.escapeHint)
+            return nil
+        }
+    }
+
+    private func removeEscapeHint() {
+        if let escapeMonitor {
+            NSEvent.removeMonitor(escapeMonitor)
+        }
+        escapeMonitor = nil
     }
 
     /// 起流超时（#193）：系统采集服务一直不回调。以前界面会永远停在「准备录制…」，没有超时、
@@ -492,6 +526,8 @@ final class V2RecordingController: ObservableObject {
         hideCountdown()
         // 在等的起流这一轮作废（取消 / 超时 / 收尾）：系统之后才回调也不许再动状态（#193）
         startGate.invalidate()
+        removeEscapeHint()
+        cancelArming.disarm()
         engine.abandonPendingStart()
         borderPanel?.close()
         borderPanel = nil

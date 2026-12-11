@@ -84,6 +84,8 @@ struct RecordingSettingsTab: View {
                     set: { prefs.setRecordingOpenEditorAfterStop($0) }))
 
             hintCard("两个开关独立组合：口播=只开麦克风 · 会议解说=都开 · 操作演示=只开系统声 · 都关=无声录制。截图工具栏 ⏺ 旁的 ▾ 可在每次录制前临时切换（会被记住）。")
+
+            hintCard("录制中的热键（也写在控制条的按钮上）：⌥⌘. 停止 · ⌥⌘, 暂停 / 继续 · ⌥⌘⌫ 连按两次取消。只在录制进行中生效。")
         }
         .padding(ThemeSpacing.px4.rawValue)
         .background(Color.themeCard)

@@ -249,6 +249,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DiagnosticCenter.info("Recording", "全局停止快捷键触发（⌥⌘.）")
             V2RecordingController.shared.stop()
         }
+        shortcuts?.onTogglePauseRecording = {
+            V2RecordingController.shared.togglePause()          // 只在录制中有效（内部有判断）
+        }
+        shortcuts?.onCancelRecording = {
+            guard V2RecordingController.shared.isRunning else { return }
+            V2RecordingController.shared.requestCancel()        // 连按两次才算
+        }
         shortcuts?.onOpenClipboardHistory = {
             ClipboardHistoryPanelController.shared.toggle()
         }

@@ -8,8 +8,11 @@ extension KeyboardInterceptView {
     /// `cancelOperation` 却能关（#194，2026-12-10 测试机对照实锤）。
     static func shouldTakeEscape(keyCode: UInt16, inOwnWindow: Bool,
                                  symbolSuggestionVisible: Bool, symbolBrowserVisible: Bool,
-                                 screenshotPanelsVisible: Bool) -> Bool {
+                                 screenshotPanelsVisible: Bool, recordingActive: Bool = false) -> Bool {
         guard keyCode == 53, inOwnWindow else { return false }
+        // 录制 / 准备录制期间主面板也不接管：截图遮罩一关，系统会让主面板成为键盘焦点，
+        // Esc 就会被这里吃掉——录制控制器要拿它给「怎么停止」的提示（#199，2026-12-10 测试机）
+        if recordingActive { return false }
         if symbolSuggestionVisible || symbolBrowserVisible { return false }
         return !screenshotPanelsVisible
     }

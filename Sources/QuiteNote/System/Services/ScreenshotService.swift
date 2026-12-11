@@ -169,6 +169,11 @@ final class ScreenshotService {
         recordStore?.postLightHint("路径已复制")
     }
 
+    /// 录屏过程中的一条轻提示（不算错误，不进 error 日志）
+    func announceRecordingHint(_ message: String) {
+        recordStore?.postLightHint(message)
+    }
+
     /// 录屏取消（用户主动丢弃）
     func announceRecordingCancelled() {
         recordStore?.postLightHint("已取消录制，未产生文件")
