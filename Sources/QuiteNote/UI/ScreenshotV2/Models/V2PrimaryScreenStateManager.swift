@@ -267,13 +267,15 @@ class V2PrimaryScreenStateManager: ObservableObject {
     private init() {}
 
     /// 发送 Toast 消息
-    func postToast(_ message: String, type: String = "info") {
+    /// - Parameter duration: 停多久（默认 3 秒）。带进会话的那条停 6 秒：它是这一整个会话的来由，
+    ///   而且遮罩要等截屏完成才画得出内容，3 秒里有一小半是在等
+    func postToast(_ message: String, type: String = "info", duration: TimeInterval = 3) {
         self.toastMessage = message
         self.toastType = type
         
-        // 3秒后自动清除
+        // duration 秒后自动清除
         Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
             if self.toastMessage == message {
                 self.toastMessage = nil
             }

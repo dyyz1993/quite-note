@@ -21,7 +21,7 @@ final class ShortcutModifierRouteTests: XCTestCase {
         TestStorageIsolation.activate
         manager = KeyboardShortcutManager()
         counters = [:]
-        for key in ["togglePanel", "toggleAI", "forceCenter", "bulkSummarize", "capture", "stopRecording"] {
+        for key in ["togglePanel", "toggleAI", "forceCenter", "bulkSummarize", "capture", "stopRecording", "rerecord"] {
             counters[key] = 0
         }
         manager.onTogglePanel = { self.counters["togglePanel"]! += 1 }
@@ -30,6 +30,7 @@ final class ShortcutModifierRouteTests: XCTestCase {
         manager.onBulkSummarize = { self.counters["bulkSummarize"]! += 1 }
         manager.onCaptureClipboard = { self.counters["capture"]! += 1 }
         manager.onStopRecording = { self.counters["stopRecording"]! += 1 }
+        manager.onRerecordLastSelection = { self.counters["rerecord"]! += 1 }
     }
 
     override func tearDown() {
@@ -92,6 +93,14 @@ final class ShortcutModifierRouteTests: XCTestCase {
         XCTAssertFalse(fire("c", modifiers: [.command, .option, .shift], keyCode: 8), "⌥⌘⇧C 没有注册动作，不得吞键")
         XCTAssertEqual(counters["capture"], 0)
         XCTAssertFalse(fire("e", modifiers: [.command, .option, .shift], keyCode: 14))
+    }
+
+    /// ⌥⌘⇧S = 再录一次（#200）；少按一个 ⌥ 的 ⌥⌘S 没有动作，不得误触发
+    func testOptionCommandShiftS触发再录一次() {
+        XCTAssertTrue(fire("s", modifiers: [.command, .option, .shift], keyCode: 1), "⌥⌘⇧S 应被消费")
+        XCTAssertEqual(counters["rerecord"], 1)
+        XCTAssertFalse(fire("s", modifiers: [.command, .option], keyCode: 1), "⌥⌘S 没有注册动作，不得吞键")
+        XCTAssertEqual(counters["rerecord"], 1, "⌥⌘S 不得触发再录一次")
     }
 
     /// ⌥⌘ 组合的其他动作不受影响（⌥⌘C 捕获 / ⌥⌘. 停止录屏）

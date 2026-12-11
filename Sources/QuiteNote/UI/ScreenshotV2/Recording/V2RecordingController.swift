@@ -66,6 +66,28 @@ final class V2RecordingController: ObservableObject {
     private var requestedAt: Date?
     /// 本次录制所在屏（停止后快剪窗口居中到该屏，避免 panel.center() 在多屏下甩屏）
     private var sessionScreen: NSScreen?
+    /// 录屏会话期间的 App Nap 断言（start 持有、teardown 释放）。「再录一次」不激活本 App、全程在后台跑，
+    /// 控制条的计时和电平靠主线程定时器（#200）
+    private var sessionActivity: NSObjectProtocol?
+    /// 倒计时里按 Esc 改去框选：录屏界面收掉后前台直接交给马上立起来的截图会话，不先还给上一个应用（#200）
+    private var skipsFocusHandoff = false
+
+    /// 倒计时期间 Esc 热键的 id（6002 是新号：6001 是截图文字编辑的 Esc，登记前 grep 过）
+    static let countdownEscapeHotkeyID: UInt32 = 6002
+
+    /// 倒计时期间 Esc 热键的装卸（注入点，单测不真注册 Carbon——全系统独占，会撞正在运行的正式版）。
+    /// 必须是全局热键：「再录一次」从别的应用里按下、本 App 不在前台，截图流程带过来的前台又没有 key 窗口，
+    /// 这两种情况下本地监听都收不到 Esc
+    static var countdownEscapeHotkey: (install: () -> Bool, remove: () -> Void) = (
+        install: {
+            GlobalHotkeyManager.shared.register(key: "esc", modifiers: [], id: countdownEscapeHotkeyID) {
+                V2RecordingController.shared.abortCountdownAndReselect()
+            }
+        },
+        remove: {
+            GlobalHotkeyManager.shared.unregister(id: countdownEscapeHotkeyID)
+        }
+    )
 
     private init() {
         engine.onForcedStop = { [weak self] in
@@ -110,6 +132,7 @@ final class V2RecordingController: ObservableObject {
         // 音频两路独立开关（设置页 / 控制条共用同一存储）
         systemAudioOn = PreferencesManager.shared.recordingSystemAudio
         microphoneOn = PreferencesManager.shared.recordingMicrophone
+        beginSessionActivity()
 
         DiagnosticCenter.info("Recording", String(format: "开始区域录屏：%.0f×%.0fpt @ %@ → %d×%dpx，系统声 %@ 麦克风 %@",
                                                   sourceRect.width, sourceRect.height,
@@ -130,6 +153,8 @@ final class V2RecordingController: ObservableObject {
         if countdownSeconds > 0 {
             countdownRemaining = countdownSeconds
             showCountdown(selection: localRect, screen: screen)
+            // 倒计时期间 Esc = 反悔（#200）。注册失败不致命：本 App 在前台时本地监听兜底
+            Self.countdownEscapeHotkey.install()
         }
 
         let token = startGate.begin()
@@ -146,13 +171,14 @@ final class V2RecordingController: ObservableObject {
                 if countdownSeconds > 0 {
                     for remaining in stride(from: countdownSeconds, through: 1, by: -1) {
                         guard !Task.isCancelled else {
-                            self.hideCountdown()
+                            // 已经收尾的那一轮不碰倒计时：teardown 收过了，这时可能已经是新一轮的在数
+                            if self.startGate.isCurrent(token) { self.hideCountdown() }
                             return
                         }
                         self.countdownRemaining = remaining
                         try await Task.sleep(nanoseconds: 1_000_000_000)
                     }
-                    self.hideCountdown()
+                    if self.startGate.isCurrent(token) { self.hideCountdown() }
                 }
 
                 // 起录稳定延迟：截图遮罩刚关闭时画面合成器可能还有残影，
@@ -260,9 +286,9 @@ final class V2RecordingController: ObservableObject {
                 }
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
-                self.hideCountdown()
-                // 已经作废的那一轮不再报错：超时 / 取消那条路已经处理过（#193）
+                // 已经作废的那一轮不再报错、也不再碰倒计时（面板可能已经是新一轮的）：超时 / 取消那条路已经处理过（#193）
                 guard self.startGate.isCurrent(token) else { return }
+                self.hideCountdown()
                 DiagnosticCenter.error("Recording", "录屏启动失败：\(error.localizedDescription)")
                 ScreenshotService.shared.announceRecordingError("录屏启动失败：\(error.localizedDescription)")
                 self.teardown()
@@ -281,12 +307,78 @@ final class V2RecordingController: ObservableObject {
         }
     }
 
+    /// ⌥⌘⇧S「再录一次」：沿用上次录的选区直接开录，省掉「发起截图 → 重新拖选区 → ⌘R」（#200）。
+    /// 没有可沿用的选区（还没录过 / 那块屏不在了）时不让人再按一次：直接进截图流程框选，原因写在截图界面里
+    func startWithLastSelection() {
+        guard !isRunning else {
+            ScreenshotService.shared.announceRecordingHint("已有录制在进行：⌥⌘. 停止 · ⌥⌘, 暂停")
+            return
+        }
+        // 截图 / 框选正在进行：不替用户做主丢掉他正在框的东西。要录当前框选的区域按 ⌘R
+        guard !V2ScreenshotController.isShowingSession else {
+            V2PrimaryScreenStateManager.shared.postToast("正在框选：按 ⌘R 录制框选的区域；\(V2RecordingRerecord.keyCap) 要先退出截图")
+            return
+        }
+        let screens = NSScreen.screens
+        let last = PreferencesManager.shared.lastRecordingSelection
+        let plan = V2RecordingRerecord.plan(
+            normalizedRect: last?.normalizedRect, displayID: last?.displayID,
+            screens: screens.compactMap { screen in
+                Self.displayID(of: screen).map { (id: $0, pointSize: screen.frame.size) }
+            })
+        switch plan {
+        case .record(let displayID, let selection):
+            guard let screen = screens.first(where: { Self.displayID(of: $0) == displayID }) else {
+                openSelectionForRerecord(hint: V2RecordingRerecord.selectionUnavailableHint)
+                return
+            }
+            DiagnosticCenter.info("Recording", String(
+                format: "再录一次（%@）：沿用上次选区 %.0f×%.0fpt @ %@",
+                V2RecordingRerecord.keyCap, selection.width, selection.height, screen.localizedName))
+            start(selection: selection, screen: screen)
+        case .neverRecorded:
+            openSelectionForRerecord(hint: V2RecordingRerecord.neverRecordedHint)
+        case .selectionUnavailable:
+            openSelectionForRerecord(hint: V2RecordingRerecord.selectionUnavailableHint)
+        }
+    }
+
+    private func openSelectionForRerecord(hint: String) {
+        DiagnosticCenter.info("Recording", "再录一次：\(hint)")
+        V2ScreenshotController.pendingSessionToast = hint
+        ScreenshotService.shared.startScreenshot()
+    }
+
+    /// 倒计时期间按 Esc：这次不录了，回截图流程重新框选（#200）
+    /// - Returns: 这次调用是不是真的取消了倒计时
+    @discardableResult
+    func abortCountdownAndReselect() -> Bool {
+        guard countdownRemaining != nil, isStarting, !active else { return false }
+        DiagnosticCenter.info("Recording", "倒计时期间取消，回截图流程重新框选")
+        skipsFocusHandoff = true
+        cancel()
+        // 那一下 Esc 可能还按着：全局热键一卸，自动重复的 keyDown 就进了截图会话，别让它们把刚立起来的会话关掉
+        V2ScreenshotController.ignoreEscRepeatsUntil = .now() + .seconds(2)
+        V2ScreenshotController.pendingSessionToast = "重新框选，按 ⌘R 录制"
+        ScreenshotService.shared.startScreenshot()
+        return true
+    }
+
+    private func beginSessionActivity() {
+        guard sessionActivity == nil else { return }
+        sessionActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "录屏会话进行中（控制条计时与电平刷新）")
+    }
+
     /// 录制期间（含准备中）本 App 收到 Esc 就提示怎么停。只看得到发到本 App 的按键——
     /// 用户在别的应用里干活时按的 Esc 不归我们管，也不会被拦。
     private func installEscapeHint() {
         removeEscapeHint()
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return event }
+            // 倒计时期间 Esc = 反悔（#200）。全局热键注册成功时轮不到这里，它注册失败时兜底
+            if self?.abortCountdownAndReselect() == true { return nil }
             ScreenshotService.shared.announceRecordingHint(V2RecordingHotkeys.escapeHint)
             return nil
         }
@@ -501,6 +593,7 @@ final class V2RecordingController: ObservableObject {
             contentRect: NSRect(origin: CGPoint(x: x, y: y), size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
+        // 不收鼠标：倒计时就是让人去点到要演示的画面的，面板正好压在选区中间（取消走 Esc，#200）
         configureFloatingPanel(panel, ignoresMouse: true)
         panel.contentView = NSHostingView(rootView: V2RecordingCountdownView(controller: self))
         panel.orderFrontRegardless()
@@ -511,6 +604,7 @@ final class V2RecordingController: ObservableObject {
         countdownPanel?.close()
         countdownPanel = nil
         countdownRemaining = nil
+        Self.countdownEscapeHotkey.remove()
     }
 
     private func configureFloatingPanel(_ panel: NSPanel, ignoresMouse: Bool) {
@@ -617,8 +711,14 @@ final class V2RecordingController: ObservableObject {
         pausedSeconds = 0
         // 取消 / 太短 / 起流失败：录屏界面收掉后没有别的窗口接手，前台还给录屏前的应用（#195）。
         // 停止后快剪窗口已经打开的情况由它接手，等它关掉时再还（V2RecordingPreviewController.close）
-        if !V2RecordingPreviewController.shared.isShown {
+        // 倒计时里按 Esc 改去框选的除外：截图会话马上立起来接手前台（#200）
+        if !V2RecordingPreviewController.shared.isShown, !skipsFocusHandoff {
             ScreenshotService.shared.onRecordingUIDidClose?()
+        }
+        skipsFocusHandoff = false
+        if let activity = sessionActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            sessionActivity = nil
         }
     }
 

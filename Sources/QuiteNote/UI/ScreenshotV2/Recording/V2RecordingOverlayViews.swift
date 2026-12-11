@@ -16,6 +16,10 @@ struct V2RecordingCountdownView: View {
             Text("切换到需要演示的画面")
                 .font(.themeCaptionSmall)
                 .foregroundColor(.themeTextTertiary)
+            // 倒计时期间 Esc 是全局热键：取消这次开录、回截图流程重新框选（#200）
+            Text("按 Esc 取消")
+                .font(.themeCaptionSmall)
+                .foregroundColor(.themeTextTertiary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(

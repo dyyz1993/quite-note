@@ -31,6 +31,8 @@ final class KeyboardShortcutManager {
     var onTogglePauseRecording: (() -> Void)?
     /// ⌥⌘⌫：录制中取消（连按两次才算，判定在控制器里）（#199）
     var onCancelRecording: (() -> Void)?
+    /// ⌥⌘⇧S：沿用上次录的区域直接再录一次（#200）
+    var onRerecordLastSelection: (() -> Void)?
     var onOpenClipboardHistory: (() -> Void)?
     var onOpenAppLauncher: (() -> Void)?
     /// 便利贴：新建便利贴（默认 ⌥⇧⌘N，可配置；MainApp 接到 StickyNoteManager.shared.createNewNote）
@@ -340,6 +342,9 @@ final class KeyboardShortcutManager {
         manager.register(key: "r", modifiers: cmdOptShift, id: 3001) { [weak self] in self?.onForceCenter?() }
         // ⌥⌘⇧ A: Bulk Summarize
         manager.register(key: "a", modifiers: cmdOptShift, id: 3002) { [weak self] in self?.onBulkSummarize?() }
+        // ⌥⌘⇧ S: 再录一次——截图热键（默认 ⌘⇧S）多按一个 ⌥，沿用上次录的区域直接开录（#200）。
+        // 2010 是新号（2008 / 2009 是录制中的暂停、取消），登记前 grep 过
+        manager.register(key: "s", modifiers: cmdOptShift, id: 2010) { [weak self] in self?.onRerecordLastSelection?() }
     }
 
     /// 统一处理按键事件
@@ -385,6 +390,7 @@ final class KeyboardShortcutManager {
             switch char {
             case "r": self.onForceCenter?(); return true
             case "a": self.onBulkSummarize?(); return true
+            case "s": self.onRerecordLastSelection?(); return true
             default: break
             }
         }
@@ -478,6 +484,10 @@ final class KeyboardShortcutManager {
         GlobalHotkeyManager.shared.unregister(id: 2006)
         GlobalHotkeyManager.shared.unregister(id: 3001)
         GlobalHotkeyManager.shared.unregister(id: 3002)
+        // 录制中的暂停 / 取消、再录一次（2008 / 2009 / 2010）——以前漏在注销表外
+        GlobalHotkeyManager.shared.unregister(id: 2008)
+        GlobalHotkeyManager.shared.unregister(id: 2009)
+        GlobalHotkeyManager.shared.unregister(id: 2010)
         GlobalHotkeyManager.shared.unregister(id: 2007)
         GlobalHotkeyManager.shared.unregister(id: 4001)
         // 便利贴两个热键：只注销本实例登记过的（见 registeredStickyHotkeyIDs），

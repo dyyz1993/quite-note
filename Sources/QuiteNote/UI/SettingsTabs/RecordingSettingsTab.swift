@@ -115,6 +115,8 @@ struct RecordingSettingsTab: View {
             hintCard("GIF 发聊天框 / 文档插图最常用，但体积大：15 帧、640px 时一段 10 秒的录屏大约 1 MB；嫌大就降到 10 帧 / 480px。转出来超过 20 MB 会自动降一档重转。")
 
             hintCard("录制中的热键（也写在控制条的按钮上）：⌥⌘. 停止 · ⌥⌘, 暂停 / 继续 · ⌥⌘⌫ 连按两次取消。只在录制进行中生效。控制条挡住要演示的画面时，拖左边的抓手挪开（位置会记住；连按两下抓手回到自动位置）。")
+
+            hintCard("\(V2RecordingRerecord.keyCap) 再录一次：沿用上次录的区域直接开录，不用重新框选（菜单栏里也有）。还没录过时按它直接进截图；倒计时跟着上面的设置，倒计时期间按 Esc 反悔、回截图重新框选。")
         }
         .padding(ThemeSpacing.px4.rawValue)
         .background(Color.themeCard)
