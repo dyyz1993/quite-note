@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+/// 编辑器的首次聚焦（issue #236）：把编辑框设成它所在窗口的第一响应者，插入点放到末尾。
+/// 不在窗口里 / 窗口不肯 = 不成，返回 false，留给下一个时机
+enum AnnotationTextFirstFocus {
+    @MainActor
+    @discardableResult
+    static func focus(_ view: NSTextView, in window: NSWindow?) -> Bool {
+        guard let window, window.makeFirstResponder(view) else { return false }
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        return true
+    }
+}
+
 /// 文字标注编辑器 - 真 NSTextView（TextKit 1）
 ///
 /// 为什么不用 SwiftUI TextField + Text 重画：旧实现是「透明 TextField 接键盘 + Text 展示 + 估算假光标」，
@@ -113,15 +125,28 @@ struct AnnotationTextEditorView: NSViewRepresentable {
             coordinator.finish()
         })
 
-        // 光标放到末尾（重新编辑已有文字时从尾部继续打是最常见动作）。
-        // 这一刻视图可能还没进窗口，聚焦在 updateNSView 里还有一次补偿（见 hasFocusedOnce）
-        DispatchQueue.main.async {
-            if let window = view.window, window.makeFirstResponder(view) {
-                coordinator.hasFocusedOnce = true
-                view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
-            }
-        }
+        // 光标放到末尾（重新编辑已有文字时从尾部继续打是最常见动作）。首次聚焦见 attachFirstFocus
+        Self.attachFirstFocus(view, coordinator: coordinator)
         return view
+    }
+
+    /// 首次聚焦（issue #236：编辑框在、却打不进字）。独立成静态入口，makeNSView 和单测共用。
+    /// 两个时机：下一个消息循环（多数时候那时视图已经在窗口里）+ 视图被放进窗口的那一刻。
+    /// 后者是必须的：那一下可能赶在进窗口之前，而编辑框建好之后不一定再有视图刷新——
+    /// 以前兜底只在 updateNSView 里，测试机上实测过 14 秒都不聚焦（直接打字打不进去）
+    static func attachFirstFocus(_ view: AnnotationTextView, coordinator: Coordinator) {
+        view.onMovedToWindow = { [weak view, weak coordinator] in
+            Self.focusOnNextLoop(view, coordinator)
+        }
+        Self.focusOnNextLoop(view, coordinator)
+    }
+
+    /// 下一个消息循环聚焦一次（多数时候那时视图已经在窗口里）。成了就不再抢
+    private static func focusOnNextLoop(_ view: AnnotationTextView?, _ coordinator: Coordinator?) {
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            guard let view, let coordinator, !coordinator.hasFocusedOnce else { return }
+            coordinator.hasFocusedOnce = AnnotationTextFirstFocus.focus(view, in: view.window)
+        }
     }
 
     func updateNSView(_ view: AnnotationTextView, context: Context) {
@@ -178,6 +203,7 @@ struct AnnotationTextEditorView: NSViewRepresentable {
         view.onFinish = nil
         view.onSizeChange = nil
         view.onCompositionChanged = nil
+        view.onMovedToWindow = nil
         view.delegate = nil
         coordinator.textView = nil
     }
@@ -261,6 +287,14 @@ final class AnnotationTextView: NSTextView {
 
     /// Esc 正在转发给输入法（此间冒到 responder 的 cancelOperation 只吞掉，见 Coordinator 的 doCommandBy）
     private(set) var isForwardingEscape = false
+
+    /// 进窗口时要做的事（首次聚焦的兜底，见 AnnotationTextEditorView.attachFirstFocus）
+    var onMovedToWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onMovedToWindow?()
+    }
 
     /// 内容尺寸（不含内边距）：落稿时随文本一起交给容器写回模型
     var contentSizeValue: CGSize {
