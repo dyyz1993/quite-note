@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-SUITE_VERSION="1.11.0"
+SUITE_VERSION="1.12.0"
 DEFAULT_BASELINE="v1.3.0"
 MODE="full"
 REF=""
@@ -92,6 +92,42 @@ fi
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
+# 被测包启动时关掉「检查更新」和「自动下载安装」（NSUserDefaults 的参数域：-键 值 写进启动参数就盖过偏好域）。
+# 被测的是 Dev 包（版本号 0.0.0-dev），线上永远有「更新版本」：一检查就去下正式版的包，还把测试机的状态
+# 搅乱——2026-12-12 实测，Dev 包处在「Sparkle 已发现新版本」状态时，这台测试机上 cliclick 双击的第 2 下
+# 「抬起」会在系统层丢（issue #233）。冒烟不该依赖线上有没有新版本、也不该每轮去下 12 MB。
+SMOKE_LAUNCH_DEFAULTS="-SUEnableAutomaticChecks NO -SUAutomaticallyUpdate NO"
+
+
+# （2026-12-12 实锤：三个用例全红、整轮 82 秒跑完；issue #235）。它没有 LaunchAgent、会自己退——开跑前探活，
+# 不在就按 LaunchServices 方式拉起来再探，还不在就判 BLOCKED（不截屏、不合成输入，不给出一轮假结论）。
+# 探活命令会往标准输出吐 1.7 MB（带整屏截图）：只收它的报错输出；别接 `| grep -q`（pipefail 下会把它判成死的）。
+# 只在测试机上跑得到它：--remote / --dry-run 这几种不在本机发鼠标事件的用法不探。
+CUA_CLI="/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+cua_daemon_missing() {  # 守护进程不在 → 打印「missing」并以 0 退出（非 0 留给别的故障）
+  local message
+  message="$(if [[ -x "$CUA_CLI" ]]; then "$CUA_CLI" call get_desktop_state '{}' 2>&1 >/dev/null || true; fi)"
+  [[ "$message" == *"is not running"* ]] && echo missing
+}
+cua_preflight() {
+  [[ -x "$CUA_CLI" ]] || { echo "BLOCKED: 找不到真鼠标守护进程的命令行 $CUA_CLI" >&2; exit 3; }
+  if [[ -n "$(cua_daemon_missing)" ]]; then
+    echo "cua-driver 守护进程不在，拉起（LaunchServices）"
+    open -a CuaDriver || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 2
+      [[ -z "$(cua_daemon_missing)" ]] && break
+    done
+  fi
+  if [[ -n "$(cua_daemon_missing)" ]]; then
+    echo "BLOCKED: 真鼠标守护进程 cua-driver 不在，拉不起来——冒烟不运行（跑下去依赖鼠标的用例会静默变红）" >&2
+    exit 3
+  fi
+}
+# 只在测试机上发鼠标事件的用法才探：--dry-run 不跑用例，--remote 是在别的机器上跑
+if [[ "$DRY_RUN" != true && -z "$REMOTE_HOST" ]]; then
+  cua_preflight
+fi
 # 测试机有人在用就不跑（CI 和手工都走这一道；判据见 check_host_idle.py 头注释）。写在脚本里而不只是
 # workflow 的一步：2026-12-03 把微信聊天窗口拍进证据的正是手工跑的那次。拿不到键鼠空闲时间 /
 # 枚举不了窗口（--ui-python 没给带 PyObjC 的解释器）一律按占用处理。刚跑过一轮冒烟时键鼠空闲不足
@@ -380,7 +416,7 @@ PY
   # The remote host is dedicated to UI testing; suppress one-time onboarding so
   # deterministic panel assertions can run without mutating application data.
   ssh "$REMOTE_HOST" "defaults write com.quitenote.app.dev clipboardOnboarded -bool true"
-  ssh "$REMOTE_HOST" "QN_TEST_STORAGE_ROOT='$STORAGE_ROOT' open -n '$REMOTE_APP_DIR/Contents/MacOS/QuiteNoteDev' --args --ui-smoke-run '$RUN_ID'"
+  ssh "$REMOTE_HOST" "QN_TEST_STORAGE_ROOT='$STORAGE_ROOT' open -n '$REMOTE_APP_DIR/Contents/MacOS/QuiteNoteDev' --args --ui-smoke-run '$RUN_ID' $SMOKE_LAUNCH_DEFAULTS"
   sleep 4
   set +e
   ssh "$REMOTE_HOST" "python3 '$REMOTE_ROOT/tools/computer_use_smoke.py' --run-dir '$REMOTE_RUN_DIR' --app-path '$REMOTE_APP_DIR' --suites ${SUITES[*]} --evidence '$EVIDENCE'"
@@ -552,7 +588,7 @@ else
   # The LaunchAgent runner creates its own audit session. A direct child app is
   # registered with WindowServer but remains invisible to that session; ask
   # LaunchServices to place the app in the interactive login session instead.
-  QN_TEST_STORAGE_ROOT="$STORAGE_ROOT" open -n "$APP_PATH" --args --ui-smoke-run "$RUN_ID"
+  QN_TEST_STORAGE_ROOT="$STORAGE_ROOT" open -n "$APP_PATH" --args --ui-smoke-run "$RUN_ID" $SMOKE_LAUNCH_DEFAULTS
   GUI_STATUS=100
 fi
 

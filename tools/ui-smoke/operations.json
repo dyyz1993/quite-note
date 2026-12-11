@@ -1,5 +1,5 @@
 {
- "suite_version": "1.11.0",
+ "suite_version": "1.12.0",
  "strategy": "Use this cached operation sequence; do not rediscover UI paths when AX succeeds.",
  "operations": {
   "launch": [
@@ -714,7 +714,7 @@
    {
     "action": "click",
     "selector": "screenshot_text.double_click",
-    "value": "cliclick dc: at the text spot +8pt down-right — a REAL double click; two cua clicks are ~1.9 s apart and do not count as one (measured 2026-12-09)"
+    "value": "two single cliclick clicks 0.12 s apart at the text spot +8pt down-right — a real double click for the app (it judges by time and distance). cliclick dc was dropped 2026-12-12: its 2nd mouse-up gets lost system-wide on the test Mac while the Dev app's Sparkle has found an update (issue #233); two cua clicks are ~1.9 s apart and do not count either (measured 2026-12-09)"
    },
    {
     "action": "wait",

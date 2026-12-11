@@ -580,12 +580,25 @@
 - Evidence: release run 48687446777 第 13 步日志；pages run 48688580660 / 48689237097；`look-2026-12-11/verify-release-1.14.0.log`
 - Status: fixed
 
-## 2026-12-11 · 冒烟 `screenshot-text` 间歇挂：编辑框没拿到键盘焦点，会话层没成为 key 窗口（主面板压在遮罩上）
+## 2026-12-11 · 冒烟 `screenshot-text` 间歇挂：其实是两件事——合成的双击丢了「抬起」（测试环境），编辑框首次聚焦落空（产品）
 
 - Version / Commit / Run: main `9b852f34`（v1.14.0 tag）的 tag 轮冒烟 run 48687430123，两次执行（13:43 / 14:24）都挂在 `screenshot-text`；同一棵树上午 3 轮全过、v1.13.0（`b3e7d35a`）13:49 一轮全过
-- Symptom: 两次红法不同——第 1 次探针报「3 秒内编辑框没出现」（App 日志里文字 23 秒后真落稿了，是判定没等到）；第 2 次编辑框在 AX 树里但 `focused=False`，App 日志全程没有「文字落稿」、会话以 0 元素结束（真没打进字）
-- Root cause（指向性证据，未定案）: 两次失败的证据帧里，**主面板完整亮在遮罩上面、搜索框还持有 quick-entry 留下的选中态**——会话层没成为 key 窗口，键盘进不了编辑框。焦点看门狗「已有会话面板是 key 就不再动 key」的反面 = 它若跑在会话面板成为 key 之前，会把主面板重新拉到前面；时间窗对得上（失败前恰好有别的面板持过焦点）。Sparkle 更新弹窗的嫌疑排除（launch 帧无弹窗，每次 Dev 启动都「发现新版本」但与挂不挂无关）
-- Fix: 未修——issue #233（带两次失败的完整签名、标注帧、排查入口建议：会话开始后把 keyWindow 落诊断日志）
-- Prevention: **冒烟用例红了先分「判定没等到」还是「真没发生」**：拿 App 自己的日志对照（第 1 次 = 判定窗口太紧，第 2 次 = 产品真没拿到焦点），两种红法要分开定性；「冒烟失败 + 同树多轮全绿」先查窗口状态（key / 第一响应者）再怀疑代码
-- Evidence: run 48687430123 产物 16491470986 / 16493852044；测试机 `/tmp/quitenote-ui-smoke/ui-20261211-054405-9b852f34`（keep_data）；issue-assets `screenshot-text-focus-issue-2026-12-11.jpg`
-- Status: open（issue #233）
+- Symptom: 两种红法。**①** 打字、⌘C、Esc 落稿都正常，落稿后「切回光标工具 → 双击文字重新编辑」没打开（App 日志只有一次落稿，前后四张整屏截图逐字节相同）。**②** 新建文字框后编辑框在辅助功能树里，但 3 秒多一直 `focused=False`
+- Root cause（2026-12-12 在测试机上循环复现 + 带诊断日志的包，实测）:
+  - **① 是合成输入在系统层丢了事件**：`cliclick dc` 第 2 下的「鼠标抬起」没到任何 App——App 级的本地事件监视器（`NSApp.sendEvent` 之前）只见到了第 2 下的「按下」；0.3 秒后读 `NSEvent.pressedMouseButtons` 仍是 1。和被点击的是哪个 App 无关（对一个无关的 AppKit 小窗连发双击，130 次丢 4～24 次）。触发条件是被测的 Dev 包处在「Sparkle 已发现新版本」的状态：不触发更新检查 260 个按下 0 丢；只让 `curl` 下载同一个包 0 丢；下载期间被测 App 主线程采样 84%～93% 空闲。**机制没查清**。App 自己的双击判定要等第二次手势结束（靠「抬起」），所以只当成了单击
+  - **② 是产品缺陷**：首次聚焦那一下跑在编辑框被放进窗口之前，兜底又要等 SwiftUI 再刷新一次（issue #236）
+  - 更正：本条第一版写的「会话层没成为 key 窗口、主面板压在遮罩上」不成立——主面板层级 26 在遮罩（1000）下面；观测里 App 一直活跃、会话面板一直是 key
+- Fix: ① 冒烟里的双击改成两次独立的 `cliclick c:`（隔 0.12 秒；同一干扰条件下 260 个按下 / 抬起一个不丢），同时被测包启动时关掉检查更新（套件 1.12.0）。② 见 issue #236
+- Prevention: **间歇性的冒烟失败先在测试机上循环复现、逐层加观测**（探针侧的焦点状态 → App 里的点击处理 → App 级 / 面板级的鼠标事件），拿数字分清是测试环境、探针判定还是产品；不要凭一帧截图就写根因（本条第一版就是这么错的）。冒烟里被测的 Dev 包不去检查更新：线上永远有比 `0.0.0-dev` 新的版本，一检查就去下正式版的包，还给测试机引入和被测功能无关的干扰
+- Evidence: issue #233、#236 的评论（每个数字标了实测 / 未定）；探针与实验脚本在本机 `~/.agents/projects/quite-note/e2e-release/focus-233/`
+- Status: ① fixed（套件 1.12.0）；② fixed（issue #236）
+
+## 2026-12-12 · 真鼠标的守护进程（cua-driver）不在：冒烟不报环境坏，三个靠鼠标的用例静默变红
+
+- Version / Commit / Run: v1.14.0 的 Dev 包（`9b852f34`）在测试机手工跑整套用例，2026-12-12 00:46（守护进程不在）与 00:52（拉起来之后）
+- Symptom: `flash-notes`、`screenshot-toolbar`、`screenshot-text` 全红，其余全过，整轮 82 秒跑完（正常约 3 分钟）；占用闸门放行，run 的结论是 FAIL 而不是 BLOCKED。拉起守护进程后同一套命令 12/12 全过
+- Root cause: `cua-driver` 守护进程自己退了（`cua-driver call get_desktop_state` 报 `Cua Driver daemon is not running on …/cua-driver.sock`）。`_drag_overlay` / `_click_overlay` 只调用不查回执，点击和拖拽静默空转，后面的断言才红；工具链里没有任何地方检查它活着，它也没有 LaunchAgent
+- Fix: `run_ui_smoke.sh` 开跑前探活，不在就 `open -a CuaDriver` 拉起来再探，还不在判 BLOCKED；driver 里 `_cua_check` 查回执，守护进程不在抛 `BlockedError`（套件 1.12.0，issue #235）
+- Prevention: 依赖的守护进程开跑前探活，**探活别写成 `… | grep -q`**（这条命令吐 1.7 MB，`grep -q` 一匹配就关管道，命令吃 SIGPIPE，`pipefail` 下活着也判成死的）；回执要查，别让工具坏了变成产品用例变红。守护进程不在时跑出来的那几轮不作数
+- Evidence: issue #235（两轮对照的逐项耗时）；账本 ERR-20261210-004 的复发记录
+- Status: fixed（套件 1.12.0）
