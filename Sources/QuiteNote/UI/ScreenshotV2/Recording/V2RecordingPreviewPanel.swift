@@ -1451,7 +1451,9 @@ struct V2RecordingEditorView: View {
 
         do {
             let directory: URL
-            switch UserExportDirectory.resolveForUserInitiatedExport() {
+            // 成片和原片落到同一个导出目录：已选的目录 → 「下载」→ 都没有才弹面板（#198）。
+            // 跑在主线程的并发任务里，面板走 InTask 版本（#196）
+            switch await UserExportDirectory.resolveForAutomaticExportInTask() {
             case .success(let resolved):
                 directory = resolved
             case .failure(let error):
