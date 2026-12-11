@@ -470,8 +470,10 @@ struct V2RecordingEditorView: View {
         t = original
         if dubbing {
             dubTake?.end = min(duration, original)
-        } else if playback.isPlaying, current >= keepDuration - 0.05, keepDuration > 0.1 {
-            playback.seek(to: 0)   // 成片循环
+        } else if playback.isPlaying,
+                  RecordingEditLoop.shouldRestart(currentTime: current, keepDuration: keepDuration,
+                                                  duration: assetInfo.duration) {
+            playback.seek(to: 0)   // 成片循环（真实时长没读到就不循环，见 RecordingEditLoop）
         }
     }
 
