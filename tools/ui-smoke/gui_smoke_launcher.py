@@ -23,6 +23,9 @@ QUEUE_ROOT = Path("/tmp/quitenote-ui-smoke-launcher")
 REQUEST_ROOT = QUEUE_ROOT / "requests"
 RESPONSE_ROOT = QUEUE_ROOT / "responses"
 LOG_ROOT = QUEUE_ROOT / "logs"
+# 被测 Dev 包版本号是 0.0.0-dev，线上永远有新版；关掉自动检查与自动下载安装，避免每轮下 12 MB
+# 且把测试机带进 Sparkle「发现新版本」态（2026-12-12 实测该状态下 cliclick dc 丢第 2 下抬起，issue #233）。
+DEFAULT_APP_ARGS = ["-SUEnableAutomaticChecks", "NO", "-SUAutomaticallyUpdate", "NO"]
 
 
 def atomic_write(path: Path, value: dict) -> None:
@@ -95,11 +98,15 @@ def run_once(claim_path: Path) -> None:
             check=True,
             timeout=10,
         )
+        app_args = request.get("app_args")
+        if app_args is None:
+            app_args = list(DEFAULT_APP_ARGS)
         app = subprocess.Popen(
             [
                 str(app_path / "Contents/MacOS/QuiteNoteDev"),
                 "--ui-smoke-run",
                 request["run_id"],
+                *[str(arg) for arg in app_args],
             ],
             stdout=(run_dir / "app.stdout.log").open("w"),
             stderr=(run_dir / "app.stderr.log").open("w"),

@@ -6,14 +6,17 @@
 - 被测包启动时关掉检查更新：冒烟不该依赖线上有没有新版本，也不该每轮去下正式版的包。
 用假的 subprocess / cua 调用把这几条各走一遍；对改动之前的 driver，这些用例必须红。
 """
+import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import computer_use_smoke as smoke  # noqa: E402
+import gui_smoke_launcher as launcher  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 DEAD_DAEMON = ("Cua Driver daemon is not running on /Users/x/Library/Caches/cua-driver/cua-driver.sock.\n"
@@ -78,8 +81,8 @@ class LaunchScriptTests(unittest.TestCase):
     def setUpClass(cls):
         cls.script = (ROOT / "run_ui_smoke.sh").read_text(encoding="utf-8")
 
-    def test_launch_disables_update_checks_on_both_launch_paths(self):
-        self.assertEqual(self.script.count("$SMOKE_LAUNCH_DEFAULTS"), 2, "本地启动和 --remote 启动都要带上")
+    def test_launch_disables_update_checks_on_all_three_launch_paths(self):
+        self.assertEqual(self.script.count("$SMOKE_LAUNCH_DEFAULTS"), 3, "remote、GUI launcher 请求、直接 open 三条路径都要带上")
         self.assertIn('-SUEnableAutomaticChecks NO -SUAutomaticallyUpdate NO', self.script)
 
     def test_cua_preflight_runs_before_the_idle_gate(self):
@@ -90,6 +93,66 @@ class LaunchScriptTests(unittest.TestCase):
         self.assertIn("open -a CuaDriver", self.script, "不在就按 LaunchServices 方式拉起来（TCC 归属才对）")
         self.assertIn("is not running", self.script, "按守护进程自己的报错原文判它不在")
         self.assertIn("BLOCKED: 真鼠标守护进程 cua-driver 不在", self.script, "拉不起来要判 BLOCKED，不能跑出一轮假结论")
+
+
+class GuiLauncherArgsTests(unittest.TestCase):
+    """测试机实际走常驻的 gui_smoke_launcher.py：必须把关更新检查的参数传给被测 App。"""
+
+    def _run_with_request(self, extra):
+        launched = []
+
+        class FakeProc:
+            pid = 43210
+            def poll(self):
+                return 0
+            def terminate(self):
+                pass
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(argv, **kwargs):
+            launched.append(argv)
+            return FakeProc()
+
+        with tempfile.TemporaryDirectory(prefix="qn-launcher-test-") as td:
+            root = Path(td)
+            req_dir = root / "requests"
+            resp_dir = root / "responses"
+            req_dir.mkdir()
+            resp_dir.mkdir()
+            run_dir = root / "run"
+            storage = root / "storage"
+            claim = req_dir / "r1.request.claim"
+            payload = {
+                "run_dir": str(run_dir),
+                "app_path": str(root / "Quite Note Dev.app"),
+                "storage_root": str(storage),
+                "run_id": "r1",
+                "driver_path": str(ROOT / "computer_use_smoke.py"),
+                "evidence": "fast",
+                "suites": ["launch"],
+            }
+            payload.update(extra)
+            claim.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.object(launcher, "RESPONSE_ROOT", resp_dir), \
+                    mock.patch.object(launcher.subprocess, "run"), \
+                    mock.patch.object(launcher.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(launcher, "load_smoke_main", return_value=lambda: 0):
+                launcher.run_once(claim)
+        return launched[0]
+
+    def test_launcher_disables_update_checks_by_default(self):
+        argv = self._run_with_request({})
+        self.assertIn("-SUEnableAutomaticChecks", argv)
+        idx = argv.index("-SUEnableAutomaticChecks")
+        self.assertEqual(argv[idx + 1], "NO")
+        self.assertIn("-SUAutomaticallyUpdate", argv)
+        idx2 = argv.index("-SUAutomaticallyUpdate")
+        self.assertEqual(argv[idx2 + 1], "NO")
+
+    def test_launcher_honors_explicit_app_args_from_request(self):
+        argv = self._run_with_request({"app_args": ["-SUEnableAutomaticChecks", "NO", "-CustomFlag", "1"]})
+        self.assertEqual(argv[-4:], ["-SUEnableAutomaticChecks", "NO", "-CustomFlag", "1"])
 
 
 if __name__ == "__main__":
