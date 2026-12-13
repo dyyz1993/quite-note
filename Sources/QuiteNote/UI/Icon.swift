@@ -111,9 +111,10 @@ enum IconName: String {
     case clipboardPaste = "clipboard-paste"
     case circleDot = "circle-dot"
     case circleStop = "circle-stop"
-    // 录制控制条（#201）：抓手、电脑声、麦克风
+    // 录制控制条（#201）与快剪轨头（#240）：抓手、音量、静音、麦克风
     case gripVertical = "grip-vertical"
     case volume2 = "volume-2"
+    case volumeX = "volume-x"
     case mic = "mic"
 }
 
