@@ -4,26 +4,53 @@ import AVFoundation
 import CoreMedia
 import SwiftUI
 
-/// 录屏资产分析器：缩略图 + 每条音轨的 RMS 波形（快剪时间线的数据源）
+/// 录屏资产分析器：缩略图 + 每条音轨的真实电平波形与开口/停顿区间 + 画面转场（快剪时间线的数据源）
 ///
 /// 分两轮发（都从后台线程发，@Published 结果回主线程）：
 /// 1. 便宜的事实——时长 / 分辨率 / 文件大小 + 音轨清单（几条、单声道还是双声道；波形先给平线）。只读元数据，几十毫秒。
 ///    快剪一打开就要靠它们定时间线的长度和行数
-/// 2. 贵的——缩略图（40 张，宽松容差取关键帧，跳过完整解码）、每条音轨的波形包络、转场检测。要把整段影片解码一遍，
-///    测试机上 5 秒的片子 3.4 秒，越长越慢；只往已有的格子里填内容，不改时间线的长度和行数
+/// 2. 贵的——缩略图（40 张，宽松容差取关键帧，跳过完整解码）、每条音轨的真实电平包络与有声/静音区间、画面转场检测。
+///    只往已有的格子里填内容，不改时间线的长度和行数
 final class V2RecordingAssetInfo: ObservableObject {
     struct WaveformTrack {
         let label: String
+        /// 真实电平 RMS 包络（0...1）；绘制时直接乘以当前音量，不再被 95 分位拉满抹平大小声（#240）
         let values: [Float]
         let color: Color
+        /// 有效声音段的 95 分位电平
+        let p95Level: Float
+        /// 一键调响推荐增益（1.0...4.0）
+        let recommendedBoostGain: Double
+        /// 识别出的有声时间段（用于压暗静音段波形）
+        let speechRanges: [ClosedRange<Double>]
+        /// 开口 / 停顿边界（用于音轨刻度与全手势吸附）
+        let voiceMarkers: [RecordingAudioBoost.VoiceMarker]
+
+        init(
+            label: String,
+            values: [Float],
+            color: Color,
+            p95Level: Float = 0,
+            recommendedBoostGain: Double = 1.0,
+            speechRanges: [ClosedRange<Double>] = [],
+            voiceMarkers: [RecordingAudioBoost.VoiceMarker] = []
+        ) {
+            self.label = label
+            self.values = values
+            self.color = color
+            self.p95Level = p95Level
+            self.recommendedBoostGain = recommendedBoostGain
+            self.speechRanges = speechRanges
+            self.voiceMarkers = voiceMarkers
+        }
     }
 
     @Published var thumbnails: [NSImage] = []
-    /// 第一轮就有几条（波形是平线），第二轮换成真包络；条数和顺序始终和 `audioTracks` 一致
+    /// 第一轮就有几条（波形是平线），第二轮换成真包络与有声/静音区间；条数和顺序始终和 `audioTracks` 一致
     @Published var waveforms: [WaveformTrack] = []
     /// 与 waveforms 一一对应的源音轨（合成导出用）
     @Published var audioTracks: [AVAssetTrack] = []
-    /// 场景切换时刻（秒）：帧差检测的画面突变点，时间线上标 ◆ 并供修剪吸附
+    /// 场景切换时刻（秒）：双特征自适应峰值检测的画面转场点，时间线上标标记带/贯穿线并供全手势吸附
     @Published var sceneCuts: [Double] = []
     @Published var duration: Double = 0
     @Published var pixelText: String = ""
@@ -37,11 +64,7 @@ final class V2RecordingAssetInfo: ObservableObject {
             let asset = AVURLAsset(url: fileURL)
             guard !Task.isCancelled else { return }
 
-            // 第一轮：便宜的事实——时长 / 分辨率 / 文件大小，加上有几条音轨、各是单声道还是双声道（都只读元数据）。
-            // 快剪的片段长度、成片循环、「分割」能不能用都靠真实时长，时间线有几行音轨靠音轨清单。
-            // 这些以前跟缩略图 / 波形一起发，而那两步要把整段影片解码一遍（测试机上 5 秒的片子 3.4 秒，越长越慢）：
-            // 期间时间线一直是 1 秒的占位片段——显示「0:01」、画面每播到 1 秒就跳回开头；音轨那一行也要等一两秒才长出来，
-            // 整个画面跟着跳一下
+            // 第一轮：便宜的事实——时长 / 分辨率 / 文件大小 + 音轨清单（都只读元数据）
             var duration = 0.0
             var pixelText = ""
             if let d = try? await asset.load(.duration), CMTIME_IS_NUMERIC(d) {
@@ -56,7 +79,7 @@ final class V2RecordingAssetInfo: ObservableObject {
                let bytes = attrs[.size] as? Int64 {
                 sizeText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             }
-            // 音轨清单：单声道→麦克风、双声道→系统声音（与录制写入顺序一致）。波形先给一条平的，第二轮再填
+            // 音轨清单：单声道→麦克风、双声道→系统声音（与录制写入顺序一致）。波形先给平线，第二轮再填
             let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
             var lanes: [WaveformTrack] = []
             for track in audioTracks {
@@ -82,7 +105,7 @@ final class V2RecordingAssetInfo: ObservableObject {
                 self.audioTracks = knownSources
             }
 
-            // 第二轮：缩略图（宽松容差 → 直接取最近关键帧，避免完整解码）、每条音轨的波形、转场
+            // 第二轮：缩略图（宽松容差取关键帧）、每条音轨的真实电平与有声区间、画面转场检测
             var thumbs: [NSImage] = []
             let thumbCount = 40 // 时间线放大后平铺仍清晰（就近取样复用）
             if duration > 0 {
@@ -106,23 +129,35 @@ final class V2RecordingAssetInfo: ObservableObject {
                 if Task.isCancelled { break }
                 let trackDuration = (try? await track.load(.timeRange).duration.seconds) ?? duration
                 let sampleRate = await Self.sampleRate(of: track)
-                let values = Self.rmsEnvelope(asset: asset, track: track,
-                                              duration: trackDuration, buckets: 240,
-                                              sampleRate: sampleRate)
-                if !values.isEmpty {
-                    waves[index] = WaveformTrack(label: lanes[index].label, values: values, color: lanes[index].color)
+                let rawBuckets = Self.rawBucketRMS(
+                    asset: asset,
+                    track: track,
+                    duration: trackDuration,
+                    buckets: 240,
+                    sampleRate: sampleRate
+                )
+                if !rawBuckets.isEmpty {
+                    let analysis = RecordingAudioBoost.analyze(bucketRMS: rawBuckets, duration: trackDuration)
+                    waves[index] = WaveformTrack(
+                        label: lanes[index].label,
+                        values: analysis.rawValues,
+                        color: lanes[index].color,
+                        p95Level: analysis.p95Level,
+                        recommendedBoostGain: analysis.recommendedBoostGain,
+                        speechRanges: analysis.speechRanges,
+                        voiceMarkers: analysis.voiceMarkers
+                    )
                 }
             }
             guard !Task.isCancelled else { return }
 
-            // 场景切换检测（帧差）：与缩略图并行
+            // 场景切换检测（双特征 + 自适应峰值，#240）
             var cuts: [Double] = []
             if duration > 0, let videoTrack = (try? await asset.loadTracks(withMediaType: .video))?.first {
-                cuts = Self.detectSceneCuts(asset: asset, track: videoTrack)
+                cuts = RecordingSceneDetector.detect(asset: asset, track: videoTrack)
             }
             guard !Task.isCancelled else { return }
 
-            // 冻结后台计算结果，避免把仍可变的局部变量跨到 MainActor。
             let loadedThumbs = thumbs
             let loadedWaves = waves
             let loadedCuts = cuts
@@ -133,7 +168,11 @@ final class V2RecordingAssetInfo: ObservableObject {
                 self.waveforms = loadedWaves
                 self.sceneCuts = loadedCuts
                 let trackDesc = loadedWaves.map { $0.label }.joined(separator: "+")
-                DiagnosticCenter.info("Recording", "分析完成：缩略图 \(loadedThumbs.count)，音轨 \(loadedWaves.count)（\(trackDesc.isEmpty ? "无声" : trackDesc)），转场 \(loadedCuts.count)")
+                let voiceCount = loadedWaves.reduce(0) { $0 + $1.voiceMarkers.count }
+                DiagnosticCenter.info(
+                    "Recording",
+                    "分析完成：缩略图 \(loadedThumbs.count)，音轨 \(loadedWaves.count)（\(trackDesc.isEmpty ? "无声" : trackDesc)），转场 \(loadedCuts.count)，开口/停顿 \(voiceCount)"
+                )
             }
         }
     }
@@ -148,66 +187,6 @@ final class V2RecordingAssetInfo: ObservableObject {
 
     private static func laneColor(channels: Int) -> Color {
         channels == 1 ? Color.themePurple400 : Color.themeBlue400
-    }
-
-    /// 场景切换：降采样（64×36）逐帧差分（每 3 帧比一次），均差超阈值且距上一刀 > 1 秒记一处
-    private static func detectSceneCuts(asset: AVURLAsset, track: AVAssetTrack) -> [Double] {
-        guard let reader = try? AVAssetReader(asset: asset) else { return [] }
-        let settings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 64,
-            kCVPixelBufferHeightKey as String: 36,
-        ]
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-        output.alwaysCopiesSampleData = false
-        reader.add(output)
-        guard reader.startReading() else { return [] }
-
-        var previous: [UInt8]?
-        var cuts: [Double] = []
-        var lastCut = -10.0
-        var frameIndex = 0
-
-        while let sample = output.copyNextSampleBuffer() {
-            frameIndex += 1
-            guard frameIndex % 3 == 0,
-                  let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-
-            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-
-            guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { continue }
-            let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-            let width = CVPixelBufferGetWidth(pixelBuffer)
-            let height = CVPixelBufferGetHeight(pixelBuffer)
-            var current = [UInt8](repeating: 0, count: height * bytesPerRow)
-            current.withUnsafeMutableBytes { raw in
-                _ = raw.baseAddress.map { memcpy($0, base, height * bytesPerRow) }
-            }
-
-            if let prev = previous {
-                var difference = 0
-                var channels = 0
-                for y in 0..<height {
-                    let row = y * bytesPerRow
-                    for x in 0..<width {
-                        let offset = row + x * 4
-                        difference += abs(Int(current[offset]) - Int(prev[offset]))
-                        difference += abs(Int(current[offset + 1]) - Int(prev[offset + 1]))
-                        difference += abs(Int(current[offset + 2]) - Int(prev[offset + 2]))
-                        channels += 3
-                    }
-                }
-                let normalized = Double(difference) / Double(max(1, channels)) / 255.0
-                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                if normalized > 0.14, time - lastCut > 1.0 {
-                    cuts.append(time)
-                    lastCut = time
-                }
-            }
-            previous = current
-        }
-        return Array(cuts.prefix(30))
     }
 
     /// 从音频格式描述读取声道数（区分麦克风/系统声的依据）。
@@ -226,8 +205,8 @@ final class V2RecordingAssetInfo: ObservableObject {
         return asbd.mSampleRate
     }
 
-    /// PCM 能量包络：AVAssetReader 顺序读取 → 分桶 RMS → 归一化
-    private static func rmsEnvelope(
+    /// 原始 PCM 能量包络（真实 RMS 0...1，不拉满）：AVAssetReader 顺序读取 → 分桶 RMS。
+    private static func rawBucketRMS(
         asset: AVAsset,
         track: AVAssetTrack,
         duration: Double,
@@ -281,24 +260,12 @@ final class V2RecordingAssetInfo: ObservableObject {
             }
         }
 
-        var rms: [Float] = []
-        rms.reserveCapacity(buckets)
-        var peak = 0.0001
-        var raw: [Double] = []
+        var raw: [Float] = []
+        raw.reserveCapacity(buckets)
         for i in 0..<buckets {
             let r = counts[i] == 0 ? 0 : sqrt(sums[i] / Double(counts[i]))
-            raw.append(r)
+            raw.append(Float(min(1.0, r)))
         }
-
-        // 用 95 分位而不是单个峰值归一化，避免一次爆音把整条轨道压成细线；
-        // 再用轻微 gamma 提升人声/低音量录音，让高低起伏更接近剪辑软件的波形。
-        let sorted = raw.sorted()
-        let percentileIndex = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * 0.95)))
-        peak = max(0.04, sorted.isEmpty ? 0 : sorted[percentileIndex])
-        for r in raw {
-            let normalized = min(1, r / peak)
-            rms.append(Float(pow(normalized, 0.78)))
-        }
-        return rms
+        return raw
     }
 }
