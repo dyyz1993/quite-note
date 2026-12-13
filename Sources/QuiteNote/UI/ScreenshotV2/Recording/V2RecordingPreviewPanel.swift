@@ -30,10 +30,13 @@ struct CaptionChunk: Identifiable, Equatable {
     var text: String
 }
 
-/// 音轨状态（音量 0...2，1 = 100%）
+/// 音轨状态（音量 0...4，1 = 100%；>100% 默认开防破音软限幅，支持一键调响；#240）
 struct AudioLaneState: Equatable {
     var volume: Double = 1
     var muted: Bool = false
+    var softLimiter: Bool = true
+    var isBoosted: Bool = false
+    var volumeBeforeBoost: Double = 1
 }
 
 // MARK: - 窗口与控制器
@@ -338,11 +341,13 @@ struct V2RecordingEditorView: View {
     @State private var dubBusy = false
     @State private var dubStartTask: Task<Void, Never>?
 
-    // 杂项
-    @State private var snapIndicator: Double?
+    // 吸附与杂项（#240：全手势统一吸附到转场 / 开口停顿 / 片段边界）
+    @State private var snapEnabled = true
+    @State private var activeSnapHit: V2RecordingSnap.Hit?
+    @State private var isTimelineDragging = false
     @State private var trimDragBase: [EditSegment]?
     @State private var panBaseOriginal: Double?
-    @State private var lastSnapTarget: Double?
+    @State private var lastSnapHitKey: String?
     @State private var volumePopoverLane: Int?
     @State private var playbackRate: Float = 1
     @State private var isExporting = false
@@ -576,7 +581,7 @@ struct V2RecordingEditorView: View {
                 .keyboardShortcut(.space, modifiers: [])
                 .help("播放 / 暂停（空格）")
 
-                Text(timeLabel(displayOriginal))
+                Text(timeLabelPrecise(displayOriginal))
                     .font(.themeBody.weight(.semibold))
                     .monospacedDigit()
                     .fixedSize()
@@ -596,6 +601,62 @@ struct V2RecordingEditorView: View {
                         .padding(.vertical, 4)
                         .background(Capsule().fill(Color.themeBlue600.opacity(0.18)))
                         .help("当前选中片段。拖动时间线两侧白色把手修剪")
+                }
+
+                Spacer()
+
+                // 转场跳转与磁吸开关（#240）
+                HStack(spacing: 4) {
+                    let hasPrevCut = V2RecordingSnap.adjacentCut(from: displayOriginal, direction: -1, cuts: assetInfo.sceneCuts) != nil
+                    let hasNextCut = V2RecordingSnap.adjacentCut(from: displayOriginal, direction: 1, cuts: assetInfo.sceneCuts) != nil
+                    Button(action: { stepSceneCut(direction: -1) }) {
+                        LucideView(name: .chevronLeft, size: 13, color: hasPrevCut ? .themeTextPrimary : .themeTextTertiary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasPrevCut || dubbing || editingCaption != nil || volumePopoverLane != nil)
+                    .opacity(hasPrevCut && !dubbing ? 1 : 0.35)
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                    .help("上一个转场（↑）")
+
+                    Button(action: { stepSceneCut(direction: 1) }) {
+                        LucideView(name: .chevronRight, size: 13, color: hasNextCut ? .themeTextPrimary : .themeTextTertiary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasNextCut || dubbing || editingCaption != nil || volumePopoverLane != nil)
+                    .opacity(hasNextCut && !dubbing ? 1 : 0.35)
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                    .help("下一个转场（↓）")
+
+                    Button(action: {
+                        snapEnabled.toggle()
+                        if !snapEnabled {
+                            activeSnapHit = nil
+                            lastSnapHitKey = nil
+                        }
+                    }) {
+                        HStack(spacing: 4) {
+                            LucideView(name: .magnet, size: 12, color: snapEnabled ? .themeBlue300 : .themeTextSecondary)
+                            Text("吸附")
+                                .font(.themeCaption)
+                                .foregroundColor(snapEnabled ? .themeBlue300 : .themeTextSecondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(snapEnabled ? Color.themeBlue600.opacity(0.30) : Color.themeGray700)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(snapEnabled ? Color.themeBlue500.opacity(0.70) : Color.clear, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("拖播放头、轨道或把手时，吸附到转场与开口/停顿位置")
                 }
 
                 Spacer()
@@ -697,6 +758,72 @@ struct V2RecordingEditorView: View {
 
     // MARK: 时间线
 
+    /// 停在某个标记上时返回命中的标记（用于播放头保持蓝色与标记高亮）
+    private var markerAtPlayhead: V2RecordingSnap.Hit? {
+        for cut in assetInfo.sceneCuts where abs(cut - displayOriginal) < 0.005 {
+            return V2RecordingSnap.Hit(time: cut, kind: .sceneCut)
+        }
+        for lane in assetInfo.waveforms {
+            for marker in lane.voiceMarkers where abs(marker.time - displayOriginal) < 0.005 {
+                return V2RecordingSnap.Hit(
+                    time: marker.time,
+                    kind: marker.kind == .start ? .speechStart : .speechEnd
+                )
+            }
+        }
+        return nil
+    }
+
+    /// 汇总时间线吸附候选点：画面转场 + 各音轨开口/停顿 + 其他片段边界（可选带播放头）
+    private func snapCandidates(excludingSegmentIndex: Int? = nil, includePlayhead: Bool = false) -> [V2RecordingSnap.Candidate] {
+        var list: [V2RecordingSnap.Candidate] = []
+        for cut in assetInfo.sceneCuts {
+            list.append(.init(time: cut, kind: .sceneCut))
+        }
+        for lane in assetInfo.waveforms {
+            for marker in lane.voiceMarkers {
+                list.append(.init(time: marker.time, kind: marker.kind == .start ? .speechStart : .speechEnd))
+            }
+        }
+        for (i, seg) in segments.enumerated() where i != excludingSegmentIndex {
+            list.append(.init(time: seg.start, kind: .segmentEdge))
+            list.append(.init(time: seg.end, kind: .segmentEdge))
+        }
+        if includePlayhead {
+            list.append(.init(time: displayOriginal, kind: .playhead))
+        }
+        return list
+    }
+
+    private func updateSnapFeedback(hit: V2RecordingSnap.Hit?) {
+        activeSnapHit = hit
+        if let hit {
+            if hit.key != lastSnapHitKey {
+                HapticFeedbackManager.shared.softImpact()
+                lastSnapHitKey = hit.key
+            }
+        } else {
+            lastSnapHitKey = nil
+        }
+    }
+
+    private func stepSceneCut(direction: Int) {
+        guard !dubbing,
+              let target = V2RecordingSnap.adjacentCut(from: displayOriginal, direction: direction, cuts: assetInfo.sceneCuts) else {
+            return
+        }
+        if playback.isPlaying { playback.pause() }
+        selectSegment(at: target)
+        t = target
+        playback.seek(to: timelineTime(fromOriginal: target))
+        HapticFeedbackManager.shared.softImpact()
+    }
+
+    private func snapTimeLabel(_ seconds: Double) -> String {
+        let tenths = Int((max(0, seconds) * 10).rounded())
+        return String(format: "%d:%02d.%d", tenths / 600, (tenths % 600) / 10, tenths % 10)
+    }
+
     private var timelineSection: some View {
         HStack(spacing: 0) {
             gutter
@@ -704,6 +831,8 @@ struct V2RecordingEditorView: View {
                 let width = max(1, geo.size.width)
                 let scroll = RecordingTimelineScroll.placement(
                     playhead: displayOriginal, zoom: zoom, duration: duration, viewportWidth: width)
+                let visualHighlight = isTimelineDragging ? activeSnapHit : markerAtPlayhead
+                let isSnappedStyle = visualHighlight != nil
                 ZStack(alignment: .topLeading) {
                     // 半透明底（被删区域由 gap 覆盖层表达）
                     Color.themeGray900.opacity(0.25)
@@ -720,8 +849,8 @@ struct V2RecordingEditorView: View {
                         sceneCuts: assetInfo.sceneCuts,
                         duration: duration,
                         zoom: zoom,
-                        playheadFraction: displayOriginal / duration,
-                        snapFraction: snapIndicator,
+                        totalHeight: timelineHeight,
+                        highlightedHit: visualHighlight,
                         onSegmentTap: { id, original in
                             guard !dubbing else { return }
                             if playback.isPlaying { playback.pause() }
@@ -732,8 +861,9 @@ struct V2RecordingEditorView: View {
                         onHandleDrag: { index, isStart, g in handleTrim(index: index, isStart: isStart, g: g) },
                         onHandleEnd: {
                             trimDragBase = nil
-                            snapIndicator = nil
-                            lastSnapTarget = nil
+                            isTimelineDragging = false
+                            activeSnapHit = nil
+                            lastSnapHitKey = nil
                         },
                         onCaptionTap: { cap in
                             pushUndo()
@@ -745,21 +875,44 @@ struct V2RecordingEditorView: View {
                             selectSegment(at: original)
                             t = original
                             playback.seek(to: timelineTime(fromOriginal: original))
+                            HapticFeedbackManager.shared.softImpact()
                         })
                     .frame(width: duration * zoom, alignment: .topLeading)
                     .offset(x: scroll.content)
                     .gesture(panGesture(width: width))
 
-                    // 播放头（可拖动）：内容比视口宽时停在视口中央，没走到 / 整段放得下时跟着内容走
+                    // 拖动命中吸附时的浅蓝竖向光带 + 顶部「已吸附」小胶囊（#240）
+                    if isTimelineDragging, let hit = activeSnapHit {
+                        let snapX = scroll.content + CGFloat(hit.time * zoom)
+                        Rectangle()
+                            .fill(Color.themeBlue500.opacity(0.30))
+                            .frame(width: 9, height: timelineHeight)
+                            .offset(x: snapX - 4.5)
+                            .allowsHitTesting(false)
+
+                        Text("已吸附 · \(hit.kind.label) \(snapTimeLabel(hit.time))")
+                            .font(.themeCaptionSmall)
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.themeBlue600.opacity(0.92)))
+                            .overlay(Capsule().stroke(Color.themeBlue400, lineWidth: 1))
+                            .position(x: min(max(68, snapX), max(68, width - 68)), y: 11)
+                            .allowsHitTesting(false)
+                    }
+
+                    // 播放头（可拖动）：停在转场/开口或吸附命中时变蓝，否则纯白
                     Rectangle()
-                        .fill(Color.white)
-                        .frame(width: 1.5)
-                        .offset(x: scroll.playhead)
+                        .fill(isSnappedStyle ? Color.themeBlue500 : Color.white)
+                        .frame(width: 2, height: timelineHeight)
+                        .offset(x: scroll.playhead - 1)
                         .allowsHitTesting(false)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 7, height: 7)
-                        .offset(x: scroll.playhead - 3.5)
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(isSnappedStyle ? Color.themeBlue500 : Color.white)
+                        .frame(width: 12, height: 15)
+                        .shadow(color: isSnappedStyle ? Color.themeBlue500.opacity(0.85) : Color.black.opacity(0.55), radius: isSnappedStyle ? 5 : 2)
+                        .offset(x: scroll.playhead - 6, y: 2)
                         .allowsHitTesting(false)
                     Rectangle()
                         .fill(Color.clear)
@@ -777,7 +930,7 @@ struct V2RecordingEditorView: View {
             .frame(height: timelineHeight)
         }
         .background(Color(red: 14/255, green: 21/255, blue: 36/255))
-        // 滚轮/触控板横向滚动浏览时间线（水平手势优先，鼠标滚轮的竖直分量也接住）
+        // 滚轮/触控板横向滚动浏览时间线（跨越转场、开口/停顿或片段边界时轻震）
         .onScrollWheel { event in
             guard !dubbing else { return }
             let delta = event.scrollingDeltaX != 0 ? event.scrollingDeltaX : event.scrollingDeltaY
@@ -785,7 +938,7 @@ struct V2RecordingEditorView: View {
             if playback.isPlaying { playback.pause() }
             let base = displayOriginal
             let original = min(duration, max(0, base - Double(delta) / zoom))
-            if crossedCutBoundary(from: base, to: original) {
+            if crossedLandmark(from: base, to: original) {
                 HapticFeedbackManager.shared.softImpact()
             }
             selectSegment(at: original)
@@ -815,93 +968,123 @@ struct V2RecordingEditorView: View {
         }
     }
 
-    /// 拖动（播放头/轨道）跨越任一切割点时给一次轻震动反馈
-    private func crossedCutBoundary(from old: Double, to new: Double) -> Bool {
+    /// 滚轮跨越任一片段边界、画面转场或开口/停顿点时给一次轻震动反馈
+    private func crossedLandmark(from old: Double, to new: Double) -> Bool {
         let lo = min(old, new), hi = max(old, new)
-        return segments.contains { seg in
-            (seg.start > lo && seg.start < hi) || (seg.end > lo && seg.end < hi)
+        if segments.contains(where: { ($0.start > lo && $0.start < hi) || ($0.end > lo && $0.end < hi) }) {
+            return true
+        }
+        if assetInfo.sceneCuts.contains(where: { $0 > lo && $0 < hi }) {
+            return true
+        }
+        return assetInfo.waveforms.contains { lane in
+            lane.voiceMarkers.contains { $0.time > lo && $0.time < hi }
         }
     }
 
-    /// 把手修剪：以拖拽起手时的分段快照为基准，吸附播放头，钳制相邻段
+    /// 把手修剪：以拖拽起手时的分段快照为基准，统一吸附到转场、开口/停顿、播放头与相邻段边界
     private func handleTrim(index: Int, isStart: Bool, g: DragGesture.Value) {
         guard !dubbing, segments.indices.contains(index) else { return }
         if playback.isPlaying { playback.pause() }
         if trimDragBase == nil {
             trimDragBase = segments
-            lastSnapTarget = nil
+            lastSnapHitKey = nil
+            isTimelineDragging = true
             pushUndo()
         }
         guard var base = trimDragBase, base.indices.contains(index) else { return }
         var seg = base[index]
         let delta = Double(g.translation.width) / zoom
-        // 吸附目标：播放头、场景转场点位，以及相邻片段边界。
-        // 相邻边界是删除中间段后最常用的“闭合空隙”目标，必须显式加入，
-        // 否则一侧看起来会吸附，另一侧实际上只是被 min/max 硬钳制。
-        var snapCandidates = [displayOriginal] + assetInfo.sceneCuts
-        var snapTarget: Double?
+        let threshold = V2RecordingSnap.pixelThreshold(zoom: zoom)
+        let candidates = snapCandidates(excludingSegmentIndex: index, includePlayhead: true)
+        var hit: V2RecordingSnap.Hit?
+
         if isStart {
             let prevEnd = index > 0 ? base[index - 1].end : 0
-            snapCandidates.append(prevEnd)
             let upper = seg.end - 0.5
             let proposed = min(upper, max(prevEnd, seg.start + delta))
-            snapTarget = V2RecordingSnap.target(
-                proposed: proposed,
-                lowerBound: prevEnd,
-                upperBound: upper,
-                candidates: snapCandidates)
-            let newStart = snapTarget ?? proposed
-            seg.start = newStart
+            if snapEnabled {
+                hit = V2RecordingSnap.hit(
+                    proposed: proposed,
+                    lowerBound: prevEnd,
+                    upperBound: upper,
+                    candidates: candidates,
+                    threshold: threshold
+                )
+            }
+            seg.start = hit?.time ?? proposed
         } else {
             let nextStart = index < base.count - 1 ? base[index + 1].start : duration
-            snapCandidates.append(nextStart)
             let lower = seg.start + 0.5
             let proposed = max(lower, min(nextStart, seg.end + delta))
-            snapTarget = V2RecordingSnap.target(
-                proposed: proposed,
-                lowerBound: lower,
-                upperBound: nextStart,
-                candidates: snapCandidates)
-            let newEnd = snapTarget ?? proposed
-            seg.end = newEnd
+            if snapEnabled {
+                hit = V2RecordingSnap.hit(
+                    proposed: proposed,
+                    lowerBound: lower,
+                    upperBound: nextStart,
+                    candidates: candidates,
+                    threshold: threshold
+                )
+            }
+            seg.end = hit?.time ?? proposed
         }
         base[index] = seg
         segments = base
-        snapIndicator = snapTarget.map { target in (isStart ? seg.start : seg.end) / duration }
-        // 进入吸附区时轻触一次；拖出后再次进入会重新反馈，左右方向一致。
-        if snapTarget != nil, lastSnapTarget == nil {
-            HapticFeedbackManager.shared.softImpact()
-        }
-        lastSnapTarget = snapTarget
+        updateSnapFeedback(hit: hit)
     }
 
     private var timelineHeight: CGFloat {
-        16 + 48 + CGFloat(laneStates.count) * 26
-            + (dubTakes.isEmpty && !dubbing ? 0 : 26)
-            + (captions.isEmpty ? 0 : 26)
-            + 6
+        RecordingTimelineMetrics.totalHeight(
+            audioCount: laneStates.count,
+            hasDub: !dubTakes.isEmpty || dubbing,
+            hasCaptions: !captions.isEmpty
+        )
     }
 
-    /// 左侧轨头（画面/各音轨/配音/字幕；音量弹层）
+    /// 左侧轨头（画面 / 各音轨含一键调响与 0–400% 音量胶囊 / 配音 / 字幕）
     private var gutter: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("画面").font(.themeCaptionSmall).foregroundColor(.themeTextSecondary)
+                Text("画面")
+                    .font(.themeCaptionSmall)
+                    .foregroundColor(.themeTextSecondary)
                 Spacer()
             }
-            .frame(width: 84, height: 16 + 48)
+            .padding(.horizontal, 6)
+            .padding(.top, 20)
+            .frame(width: RecordingTimelineMetrics.gutterWidth, height: RecordingTimelineMetrics.visualHeight)
 
             ForEach(assetInfo.waveforms.indices, id: \.self) { i in
-                laneHeader(index: i, label: assetInfo.waveforms[i].label,
-                           color: assetInfo.waveforms[i].color,
-                           state: Binding(
-                            get: { laneStates.indices.contains(i) ? laneStates[i] : AudioLaneState() },
-                            set: { if laneStates.indices.contains(i) { laneStates[i] = $0 } }))
+                RecordingLaneHeaderRow(
+                    label: assetInfo.waveforms[i].label,
+                    color: assetInfo.waveforms[i].color,
+                    recommendedBoostGain: assetInfo.waveforms[i].recommendedBoostGain,
+                    allowsBoost: true,
+                    state: Binding(
+                        get: { laneStates.indices.contains(i) ? laneStates[i] : AudioLaneState() },
+                        set: { if laneStates.indices.contains(i) { laneStates[i] = $0 } }
+                    ),
+                    isPopoverOpen: Binding(
+                        get: { volumePopoverLane == i },
+                        set: { volumePopoverLane = $0 ? i : (volumePopoverLane == i ? nil : volumePopoverLane) }
+                    ),
+                    onCommitUndo: { pushUndo() }
+                )
             }
 
             if !dubTakes.isEmpty || dubbing {
-                laneHeader(index: -1, label: "配音", color: dubColor,
-                           state: $dubState)
+                RecordingLaneHeaderRow(
+                    label: "配音",
+                    color: dubColor,
+                    recommendedBoostGain: 1.0,
+                    allowsBoost: false,
+                    state: $dubState,
+                    isPopoverOpen: Binding(
+                        get: { volumePopoverLane == -1 },
+                        set: { volumePopoverLane = $0 ? -1 : (volumePopoverLane == -1 ? nil : volumePopoverLane) }
+                    ),
+                    onCommitUndo: { pushUndo() }
+                )
             }
 
             if !captions.isEmpty {
@@ -909,63 +1092,32 @@ struct V2RecordingEditorView: View {
                     Text("字幕").font(.themeCaptionSmall).foregroundColor(capColor)
                     Spacer()
                 }
-                .frame(width: 84, height: 26)
+                .padding(.horizontal, 6)
+                .frame(width: RecordingTimelineMetrics.gutterWidth, height: RecordingTimelineMetrics.laneStep)
             }
         }
         .background(Color.themeGray900.opacity(0.4))
     }
 
-    private func laneHeader(index: Int, label: String, color: Color,
-                            state: Binding<AudioLaneState>) -> some View {
-        HStack(spacing: 4) {
-            Button(action: {
-                pushUndo()
-                state.wrappedValue.muted.toggle()
-            }) {
-                Image(systemName: state.wrappedValue.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 10))
-                    .foregroundColor(state.wrappedValue.muted ? Color.themeRed400 : color)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("静音/恢复")
-
-            Button(action: {
-                if volumePopoverLane != index { pushUndo() }
-                volumePopoverLane = volumePopoverLane == index ? nil : index
-            }) {
-                Text("\(label) \(Int(state.wrappedValue.volume * 100))%")
-                    .font(.themeCaptionSmall)
-                    .foregroundColor(color)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: Binding(
-                get: { volumePopoverLane == index },
-                set: { if !$0, volumePopoverLane == index { volumePopoverLane = nil } })) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("\(label) 音量：\(Int(state.wrappedValue.volume * 100))%")
-                        .font(.themeCaption)
-                        .foregroundColor(.themeTextPrimary)
-                    Slider(value: Binding(
-                        get: { state.wrappedValue.volume },
-                        set: { state.wrappedValue.volume = $0 }), in: 0...2, step: 0.1)
-                        .frame(width: 180)
-                    Text("导出时非 100% 音量将走重编码（稍慢）")
-                        .font(.themeCaptionSmall)
-                        .foregroundColor(.themeTextTertiary)
-                }
-                .padding(12)
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(width: 84, height: 26, alignment: .leading)
-    }
-
     // MARK: 手势
+
+    private func scrubWithSnap(proposed: Double) {
+        let clamped = min(duration, max(0, proposed))
+        let hit: V2RecordingSnap.Hit? = snapEnabled
+            ? V2RecordingSnap.hit(
+                proposed: clamped,
+                lowerBound: 0,
+                upperBound: duration,
+                candidates: snapCandidates(),
+                threshold: V2RecordingSnap.pixelThreshold(zoom: zoom)
+            )
+            : nil
+        let target = hit?.time ?? clamped
+        updateSnapFeedback(hit: hit)
+        selectSegment(at: target)
+        t = target
+        playback.seek(to: timelineTime(fromOriginal: target))
+    }
 
     private func panGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6)
@@ -973,17 +1125,21 @@ struct V2RecordingEditorView: View {
                 guard !dubbing else { return }
                 if playback.isPlaying { playback.pause() }
                 // 以起手时的原始时间为基准（t 会随移动更新，不能作基准）
-                if panBaseOriginal == nil { panBaseOriginal = displayOriginal }
-                guard let base = panBaseOriginal else { return }
-                let original = min(duration, max(0, base - (g.location.x - g.startLocation.x) / zoom))
-                if crossedCutBoundary(from: t, to: original) {
-                    HapticFeedbackManager.shared.softImpact()
+                if panBaseOriginal == nil {
+                    panBaseOriginal = displayOriginal
+                    isTimelineDragging = true
+                    lastSnapHitKey = nil
                 }
-                selectSegment(at: original)
-                t = original
-                playback.seek(to: timelineTime(fromOriginal: original))
+                guard let base = panBaseOriginal else { return }
+                let proposed = base - Double(g.location.x - g.startLocation.x) / zoom
+                scrubWithSnap(proposed: proposed)
             }
-            .onEnded { _ in panBaseOriginal = nil }
+            .onEnded { _ in
+                panBaseOriginal = nil
+                isTimelineDragging = false
+                activeSnapHit = nil
+                lastSnapHitKey = nil
+            }
     }
 
     private func playheadDrag(width: CGFloat) -> some Gesture {
@@ -991,17 +1147,21 @@ struct V2RecordingEditorView: View {
             .onChanged { g in
                 guard !dubbing else { return }
                 if playback.isPlaying { playback.pause() }
-                if panBaseOriginal == nil { panBaseOriginal = displayOriginal }
-                guard let base = panBaseOriginal else { return }
-                let original = min(duration, max(0, base + (g.location.x - g.startLocation.x) / zoom))
-                if crossedCutBoundary(from: t, to: original) {
-                    HapticFeedbackManager.shared.softImpact()
+                if panBaseOriginal == nil {
+                    panBaseOriginal = displayOriginal
+                    isTimelineDragging = true
+                    lastSnapHitKey = nil
                 }
-                selectSegment(at: original)
-                t = original
-                playback.seek(to: timelineTime(fromOriginal: original))
+                guard let base = panBaseOriginal else { return }
+                let proposed = base + Double(g.location.x - g.startLocation.x) / zoom
+                scrubWithSnap(proposed: proposed)
             }
-            .onEnded { _ in panBaseOriginal = nil }
+            .onEnded { _ in
+                panBaseOriginal = nil
+                isTimelineDragging = false
+                activeSnapHit = nil
+                lastSnapHitKey = nil
+            }
     }
 
     // MARK: 剪辑动作
@@ -1366,12 +1526,15 @@ struct V2RecordingEditorView: View {
         var mixParams: [AVMutableAudioMixInputParameters] = []
         let totalTimeline = keepDuration
 
-        func registerVolume(_ volume: Double, track: AVCompositionTrack) {
-            guard abs(volume - 1) > 0.01 else { return }
-            let p = AVMutableAudioMixInputParameters(track: track)
-            let full = CMTimeRange(start: .zero, duration: CMTime(seconds: totalTimeline, preferredTimescale: 600))
-            p.setVolumeRamp(fromStartVolume: Float(volume), toEndVolume: Float(volume), timeRange: full)
-            mixParams.append(p)
+        func registerVolume(_ state: AudioLaneState, track: AVCompositionTrack) {
+            if let p = RecordingAudioBoost.makeAudioMixParameters(
+                track: track,
+                volume: state.volume,
+                softLimiter: state.softLimiter,
+                duration: totalTimeline
+            ) {
+                mixParams.append(p)
+            }
         }
 
         // 源音轨：优先使用后台分析结果；用户如果在分析完成前就开始剪辑，
@@ -1394,7 +1557,7 @@ struct V2RecordingEditorView: View {
                 try? audioTrack.insertTimeRanges([NSValue(timeRange: range)], of: [source], at: audioInsertionTime)
                 audioInsertionTime = audioInsertionTime + range.duration
             }
-            registerVolume(state.volume, track: audioTrack)
+            registerVolume(state, track: audioTrack)
         }
 
         // 配音：每段 take 与各保留段求交，按映射位置插入（对齐成片时间轴）
@@ -1413,7 +1576,7 @@ struct V2RecordingEditorView: View {
                     let at = CMTime(seconds: timelineTime(fromOriginal: s), preferredTimescale: 600)
                     try? audioTrack.insertTimeRanges([NSValue(timeRange: srcRange)], of: [dubSource], at: at)
                 }
-                registerVolume(dubState.volume, track: audioTrack)
+                registerVolume(dubState, track: audioTrack)
             }
         }
 
@@ -1497,6 +1660,15 @@ struct V2RecordingEditorView: View {
 
     // MARK: 底栏
 
+    /// 已开一键调响的音轨摘要（如「 · 麦克风已调响 319%」）
+    private var boostedSummary: String {
+        zip(assetInfo.waveforms.indices, laneStates).compactMap { index, state -> String? in
+            guard state.isBoosted else { return nil }
+            let label = assetInfo.waveforms.indices.contains(index) ? assetInfo.waveforms[index].label : "音频"
+            return " · \(label)已调响 \(Int((state.volume * 100).rounded()))%"
+        }.joined()
+    }
+
     private var footer: some View {
         HStack(spacing: ThemeSpacing.px3.rawValue) {
             let removed = duration - keepDuration
@@ -1504,10 +1676,11 @@ struct V2RecordingEditorView: View {
             Text("成片 \(timeLabel(keepDuration)) · \(segments.count) 段"
                  + (removed > 0.05 ? " · 已删 \(String(format: "%.1f", removed))s" : "")
                  + (dubSec > 0.05 ? " · 配音 \(Int(dubSec))s" : "")
-                 + (captions.isEmpty ? "" : " · 字幕 \(captions.count) 条"))
+                 + (captions.isEmpty ? "" : " · 字幕 \(captions.count) 条")
+                 + boostedSummary)
                 .font(.themeCaptionSmall)
                 .monospacedDigit()
-                .foregroundColor(hasEdits || !captions.isEmpty ? .themeYellow500 : .themeTextTertiary)
+                .foregroundColor(hasEdits || !captions.isEmpty || !boostedSummary.isEmpty ? .themeYellow500 : .themeTextTertiary)
 
             Spacer()
 
@@ -1628,6 +1801,12 @@ struct V2RecordingEditorView: View {
         }
     }
 
+    /// 精确到 0.1 秒（控制条播放头用）：吸附到转场 / 开口停顿时能看清落点
+    private func timeLabelPrecise(_ seconds: Double) -> String {
+        let tenths = Int((max(0, seconds) * 10).rounded())
+        return String(format: "%d:%02d.%d", tenths / 600, (tenths % 600) / 10, tenths % 10)
+    }
+
     private func timeLabel(_ seconds: Double) -> String {
         let total = Int(max(0, seconds))
         if total >= 3600 {
@@ -1671,8 +1850,8 @@ private struct TrackContent: View {
     let sceneCuts: [Double]
     let duration: Double
     let zoom: Double
-    let playheadFraction: Double
-    let snapFraction: Double?
+    let totalHeight: CGFloat
+    let highlightedHit: V2RecordingSnap.Hit?
     /// 片段点击同时完成“选中 + 定位”，避免外层时间线再抢一次点击。
     var onSegmentTap: ((UUID, Double) -> Void)?
     var onHandleDrag: ((Int, Bool, DragGesture.Value) -> Void)?
@@ -1680,6 +1859,11 @@ private struct TrackContent: View {
     var onCaptionTap: ((CaptionChunk) -> Void)?
     var onSeekOriginal: ((Double) -> Void)?
     @State private var hoveredSegmentID: UUID?
+
+    private var highlightedCutTime: Double? {
+        guard let hit = highlightedHit, hit.kind == .sceneCut else { return nil }
+        return hit.time
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -1690,8 +1874,19 @@ private struct TrackContent: View {
             captionLane
             gapOverlays
             segmentFrames
-            sceneMarkers
-            snapLine
+            RecordingVoiceMarkersOverlay(
+                waveforms: waveforms,
+                zoom: zoom,
+                highlightedHit: highlightedHit,
+                onSeek: { onSeekOriginal?($0) }
+            )
+            RecordingSceneMarkersOverlay(
+                sceneCuts: sceneCuts,
+                zoom: zoom,
+                totalHeight: totalHeight,
+                highlightedTime: highlightedCutTime,
+                onSeek: { onSeekOriginal?($0) }
+            )
         }
     }
 
@@ -1706,7 +1901,7 @@ private struct TrackContent: View {
                 let x = sec * zoom
                 let major = abs(sec.truncatingRemainder(dividingBy: labelStep)) < 0.001
                 let h: CGFloat = major ? 9 : 4
-                let path = Path(CGRect(x: x, y: 16 - h, width: 1, height: h))
+                let path = Path(CGRect(x: x, y: RecordingTimelineMetrics.rulerHeight - h, width: 1, height: h))
                 context.fill(path, with: .color(major ? Color(red: 107/255, green: 121/255, blue: 148/255) : Color(red: 61/255, green: 74/255, blue: 104/255)))
                 if major {
                     let label = "\(Int(sec / 60)):\(String(format: "%02d", Int(sec.truncatingRemainder(dividingBy: 60))))"
@@ -1717,13 +1912,13 @@ private struct TrackContent: View {
                 sec += minorStep
             }
         }
-        .frame(height: 16)
+        .frame(height: RecordingTimelineMetrics.rulerHeight)
     }
 
     private var thumbs: some View {
         // 剪映式平铺：格子宽度 ≈ 画面自然比例（44pt 高 ≈ 78pt 宽），数量按轨道长度算，
-        // 从 24 张采样图里就近取样——不再是均分细条
-        let naturalWidth: CGFloat = 44 * 16 / 9
+        // 从采样图里就近取样——不再是均分细条
+        let naturalWidth: CGFloat = RecordingTimelineMetrics.thumbHeight * 16 / 9
         let trackWidth = duration * zoom
         let count = max(1, Int((trackWidth / naturalWidth).rounded()))
         let cellWidth = trackWidth / CGFloat(count)
@@ -1735,16 +1930,16 @@ private struct TrackContent: View {
                     Image(nsImage: thumbnails[sampleIndex])
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: cellWidth, height: 44)
+                        .frame(width: cellWidth, height: RecordingTimelineMetrics.thumbHeight)
                         .clipped()
                 } else {
-                    Color.themeGray700.frame(width: cellWidth, height: 44)
+                    Color.themeGray700.frame(width: cellWidth, height: RecordingTimelineMetrics.thumbHeight)
                 }
             }
         }
-        .frame(width: trackWidth, height: 48, alignment: .topLeading)
+        .frame(width: trackWidth, height: RecordingTimelineMetrics.thumbHeight, alignment: .topLeading)
         .clipped()
-        .padding(.top, 16)
+        .padding(.top, RecordingTimelineMetrics.thumbTop)
     }
 
     // MARK: 波形轨
@@ -1753,11 +1948,18 @@ private struct TrackContent: View {
     private var waveLanes: some View {
         ForEach(waveforms.indices, id: \.self) { i in
             let state = laneStates.indices.contains(i) ? laneStates[i] : AudioLaneState()
-            LaneWave(values: waveforms[i].values,
-                     color: waveforms[i].color,
-                     opacity: state.muted ? 0.15 : 0.35 + 0.65 * min(1, state.volume))
-                .frame(width: duration * zoom, height: 24)
-                .offset(y: 16 + 48 + CGFloat(i) * 26 + 1)
+            let lane = waveforms[i]
+            RecordingWaveformCanvas(
+                values: lane.values,
+                speechRanges: lane.speechRanges,
+                duration: duration,
+                volume: state.volume,
+                muted: state.muted,
+                softLimiter: state.softLimiter,
+                color: lane.color
+            )
+            .frame(width: duration * zoom, height: RecordingTimelineMetrics.laneHeight)
+            .offset(y: RecordingTimelineMetrics.laneTop(at: i))
         }
     }
 
@@ -1769,9 +1971,9 @@ private struct TrackContent: View {
                 RoundedRectangle(cornerRadius: 5)
                     .fill(dubColor.opacity(0.35))
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(dubColor, lineWidth: 1.5))
-                    .frame(width: max(6, (end - take.start) * zoom), height: 24)
+                    .frame(width: max(6, (end - take.start) * zoom), height: RecordingTimelineMetrics.laneHeight)
                     .offset(x: take.start * zoom,
-                            y: 16 + 48 + CGFloat(waveforms.count) * 26 + 1)
+                            y: RecordingTimelineMetrics.laneTop(at: waveforms.count))
             }
         }
     }
@@ -1783,8 +1985,9 @@ private struct TrackContent: View {
         EmptyView()
         #else
         if !captions.isEmpty {
-            let laneY = 16 + 48 + CGFloat(waveforms.count) * 26
-                + (dubTakes.isEmpty ? 0 : 26) + 2
+            let laneY = RecordingTimelineMetrics.visualHeight
+                + CGFloat(waveforms.count) * RecordingTimelineMetrics.laneStep
+                + (dubTakes.isEmpty ? 0 : RecordingTimelineMetrics.laneStep) + 2
             ForEach(captions) { cap in
                 CaptionLaneItem(
                     caption: cap,
@@ -1832,9 +2035,10 @@ private struct TrackContent: View {
 
     @ViewBuilder
     private var gapOverlays: some View {
-        let topY: CGFloat = 16
-        let bottomY: CGFloat = 16 + 48 + CGFloat(waveforms.count) * 26
-            + (dubTakes.isEmpty ? 0 : 26) + 6
+        let topY = RecordingTimelineMetrics.rulerHeight
+        let bottomY = RecordingTimelineMetrics.visualHeight
+            + CGFloat(waveforms.count) * RecordingTimelineMetrics.laneStep
+            + (dubTakes.isEmpty ? 0 : RecordingTimelineMetrics.laneStep) + 6
         let gaps = complement(of: segments, in: 0...duration)
         ForEach(gaps.indices, id: \.self) { i in
             let gap = gaps[i]
@@ -1882,6 +2086,10 @@ private struct TrackContent: View {
 
     @ViewBuilder
     private var segmentFrames: some View {
+        let frameTop = RecordingTimelineMetrics.rulerHeight + 3
+        let frameHeight = RecordingTimelineMetrics.visualHeight - frameTop
+            + CGFloat(waveforms.count) * RecordingTimelineMetrics.laneStep
+            + (dubTakes.isEmpty ? 0 : RecordingTimelineMetrics.laneStep)
         ForEach(segments.indices, id: \.self) { i in
             let seg = segments[i]
             let isSelected = seg.id == selectedID
@@ -1895,9 +2103,8 @@ private struct TrackContent: View {
                                 lineWidth: isSelected ? 3 : (isHovered ? 2 : 1.5))
                         .shadow(color: isSelected ? .white.opacity(0.6) : .clear, radius: 3)
                 )
-                .frame(width: seg.length * zoom, height: 48 + CGFloat(waveforms.count) * 26
-                       + (dubTakes.isEmpty ? 0 : 26) - 2)
-                .offset(x: seg.start * zoom, y: 18)
+                .frame(width: seg.length * zoom, height: frameHeight)
+                .offset(x: seg.start * zoom, y: frameTop)
                 .contentShape(Rectangle())
                 .gesture(
                     SpatialTapGesture().onEnded { tap in
@@ -1911,10 +2118,10 @@ private struct TrackContent: View {
 
             if isSelected {
                 TrimHandleView()
-                    .offset(x: seg.start * zoom - 13, y: 18 + 12)
+                    .offset(x: seg.start * zoom - 13, y: RecordingTimelineMetrics.thumbTop + 9)
                     .gesture(handleDrag(index: i, isStart: true))
                 TrimHandleView()
-                    .offset(x: seg.end * zoom - 13, y: 18 + 12)
+                    .offset(x: seg.end * zoom - 13, y: RecordingTimelineMetrics.thumbTop + 9)
                     .gesture(handleDrag(index: i, isStart: false))
             }
         }
@@ -1924,31 +2131,6 @@ private struct TrackContent: View {
         DragGesture(minimumDistance: 0)
             .onChanged { g in onHandleDrag?(index, isStart, g) }
             .onEnded { _ in onHandleEnd?() }
-    }
-
-    @ViewBuilder
-    private var snapLine: some View {
-        if let snap = snapFraction {
-            Rectangle()
-                .fill(Color.themeBlue500.opacity(0.8))
-                .frame(width: 1.5)
-                .offset(x: snap * duration * zoom)
-        }
-    }
-
-    /// 场景转场点位（◆ 黄色小菱形，刻度尺下方）：点击跳转；修剪把手靠近时吸附
-    @ViewBuilder
-    private var sceneMarkers: some View {
-        ForEach(sceneCuts, id: \.self) { cut in
-            Text("◆")
-                .font(.system(size: 8))
-                .foregroundColor(.themeYellow500)
-                .frame(width: 11, height: 11)
-                .contentShape(Rectangle())
-                .onTapGesture { onSeekOriginal?(cut) }
-                .help(String(format: "转场 %.1f 秒 · 点击跳转", cut))
-                .offset(x: cut * zoom - 5.5, y: 11)
-        }
     }
 
     private var dubColor: Color { Color(red: 245/255, green: 158/255, blue: 11/255) }
@@ -1968,33 +2150,6 @@ private struct TrimHandleView: View {
         // 视觉把手保持 14pt，实际拖拽热区扩到 26pt，降低精准点击要求。
         .frame(width: 26, height: 46)
             .contentShape(Rectangle())
-    }
-}
-
-private struct LaneWave: View {
-    let values: [Float]
-    let color: Color
-    var opacity: Double = 1
-
-    var body: some View {
-        Canvas { context, size in
-            guard !values.isEmpty else { return }
-            let barWidth = size.width / CGFloat(values.count)
-            let centerY = size.height / 2
-            for (i, v) in values.enumerated() {
-                let normalized = max(0, min(1, CGFloat(v)))
-                let halfHeight = max(1.5, normalized * (size.height * 0.46))
-                let width = max(0.8, barWidth - 0.6)
-                let x = CGFloat(i) * barWidth
-                let top = CGRect(x: x, y: centerY - halfHeight, width: width, height: halfHeight)
-                let bottom = CGRect(x: x, y: centerY, width: width, height: halfHeight)
-                let fill = color.opacity(opacity)
-                context.fill(Path(roundedRect: top, cornerRadius: 0.8), with: .color(fill))
-                context.fill(Path(roundedRect: bottom, cornerRadius: 0.8), with: .color(fill))
-            }
-            context.fill(Path(CGRect(x: 0, y: centerY - 0.5, width: size.width, height: 1)),
-                         with: .color(color.opacity(min(0.85, opacity + 0.1))))
-        }
     }
 }
 
