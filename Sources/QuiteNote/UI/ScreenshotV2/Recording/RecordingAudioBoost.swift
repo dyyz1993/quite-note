@@ -276,17 +276,42 @@ enum RecordingAudioBoost {
             }
         )
 
-        var tap: MTAudioProcessingTap?
-        let err = MTAudioProcessingTapCreate(
-            kCFAllocatorDefault,
-            &callbacks,
-            kMTAudioProcessingTapCreationFlag_PostEffects,
-            &tap
-        )
+        let (err, tap) = createTap(using: MTAudioProcessingTapCreate, callbacks: &callbacks)
         guard err == noErr, let created = tap else {
             box.release()
             return nil
         }
         return created
+    }
+
+    // macOS 26 SDK 将 MTAudioProcessingTapCreate 的出参桥接为 MTAudioProcessingTap?，
+    // 而发版 / 托管 CI 用的 macOS 15 SDK 仍是 Unmanaged<MTAudioProcessingTap>?。
+    // 用重载按实际 C 函数签名自动分派，兼容两代 SDK 且不依赖自定义宏。
+    private static func createTap(
+        using fn: (
+            CFAllocator?,
+            UnsafePointer<MTAudioProcessingTapCallbacks>,
+            MTAudioProcessingTapCreationFlags,
+            UnsafeMutablePointer<MTAudioProcessingTap?>
+        ) -> OSStatus,
+        callbacks: inout MTAudioProcessingTapCallbacks
+    ) -> (OSStatus, MTAudioProcessingTap?) {
+        var tap: MTAudioProcessingTap?
+        let err = fn(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        return (err, tap)
+    }
+
+    private static func createTap(
+        using fn: (
+            CFAllocator?,
+            UnsafePointer<MTAudioProcessingTapCallbacks>,
+            MTAudioProcessingTapCreationFlags,
+            UnsafeMutablePointer<Unmanaged<MTAudioProcessingTap>?>
+        ) -> OSStatus,
+        callbacks: inout MTAudioProcessingTapCallbacks
+    ) -> (OSStatus, MTAudioProcessingTap?) {
+        var tap: Unmanaged<MTAudioProcessingTap>?
+        let err = fn(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        return (err, tap?.takeRetainedValue())
     }
 }
