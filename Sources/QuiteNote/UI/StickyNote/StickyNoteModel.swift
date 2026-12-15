@@ -39,12 +39,15 @@ struct StickyNoteModel: Codable, Identifiable, Equatable {
     var syncRecordId: UUID? = nil  // 关联的记录 ID（用于双向同步）
     var pinnedToAllSpaces: Bool = false  // 是否在所有 Space 显示（四指滑动切换的虚拟桌面）
     var color: StickyNoteColor = .blue  // 便签底色
+    /// 用户填的标题（issue #246）。可选：旧数据没有这个键；没填时失焦蒙层退回第 1 页第一行
+    var title: String? = nil
 
-    init(frame: NSRect = StickyNoteModel.defaultFrame, pages: [StickyNotePage]? = nil, syncRecordId: UUID? = nil, color: StickyNoteColor = .blue) {
+    init(frame: NSRect = StickyNoteModel.defaultFrame, pages: [StickyNotePage]? = nil, syncRecordId: UUID? = nil, color: StickyNoteColor = .blue, title: String? = nil) {
         self.frame = frame
         self.pages = pages ?? [StickyNotePage(), StickyNotePage(), StickyNotePage()]
         self.syncRecordId = syncRecordId
         self.color = color
+        self.title = StickyNoteCaption.singleLine(title)
     }
 
     /// 容错解码，理由同 StickyNotePage。便利贴数据整份存在一个键里，解码失败后
@@ -59,6 +62,7 @@ struct StickyNoteModel: Codable, Identifiable, Equatable {
         syncRecordId = lenientValue(UUID.self, .syncRecordId, in: container)
         pinnedToAllSpaces = lenientValue(Bool.self, .pinnedToAllSpaces, in: container) ?? false
         color = lenientValue(StickyNoteColor.self, .color, in: container) ?? .blue
+        title = StickyNoteCaption.singleLine(lenientValue(String.self, .title, in: container))
         normalize()
     }
 

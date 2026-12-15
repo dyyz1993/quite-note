@@ -363,6 +363,19 @@ struct ClipboardHistoryView: View {
     /// 回车 / ⌘1-9 / 双击三种粘贴方式的共同出口。写入剪贴板已登记自写抑制，不会再触发捕获音
     private func paste(_ entry: ClipboardEntry) {
         SoundEffectManager.shared.play(.paste)
+        // 从便利贴唤起（issue #247）：不找「原应用」、不模拟 ⌘V，直接写进那张便签
+        if let host = controller.stickyHost {
+            ClipboardPasteService.shared.paste(entry, intoStickyNote: host, panelClose: { controller.hide() }) { plan in
+                switch plan {
+                case .insert:
+                    store.markPasted(id: entry.id)
+                case .copyOnly:
+                    // 面板已经收起，提示要显示在便签上
+                    StickyNoteManager.shared.showHint("便签只收文字：内容已复制到剪贴板", for: host.id)
+                }
+            }
+            return
+        }
         if ClipboardPasteService.permissionDecision(hasAccessibilityPermission: ClipboardPasteService.canSimulatePaste) == .copyThenOfferAccessibility {
             ClipboardPasteService.shared.copy(entry)
             showDirectPastePermissionDialog = true

@@ -118,6 +118,10 @@ final class ClipboardHistoryPanelController {
         }
     }
 
+    /// 面板是从哪张便利贴唤起的（issue #247）。非 nil 时选一条 = 直接写进那张便签，
+    /// 面板收起时键盘焦点还给便签
+    private(set) var stickyHost: StickyNoteWindow?
+
     func toggle() {
         if isVisible { hide() } else { show() }
     }
@@ -125,6 +129,8 @@ final class ClipboardHistoryPanelController {
     func show() {
         // 打开前记住用户当前所在应用 = 粘贴目标（PRD 6：自动粘贴前保存当前前台 App）
         ClipboardPasteService.shared.rememberTargetApp()
+        // key 窗口是便利贴 = 用户正在便签里写东西：便签把焦点外借给面板，自己不算失焦
+        stickyHost = (NSApp.keyWindow as? StickyNoteWindow).flatMap { $0.beginFocusLoan() ? $0 : nil }
 
         let panel = ensurePanel()
         // 居中到鼠标所在的屏幕（panel.center() 会用窗口当前所在屏，多屏时可能跑到副屏）
@@ -179,10 +185,15 @@ final class ClipboardHistoryPanelController {
     /// 2026-11-20 生产验证版的共享实现）
     private let ladder = KeyWindowLadder(napReason: "clipboard-panel-visible")
 
-    func hide() {
+    /// `returningFocusToStickyNote`：面板是从便利贴唤起时，收起后要不要把键盘焦点还给便签。
+    /// 热键再按一次 / Esc / 选了一条 → 还；点了别处（别的应用、启动器）→ 不还，便签按失焦处理
+    func hide(returningFocusToStickyNote: Bool = true) {
         ladder.end()
         DiagnosticCenter.info("Clipboard", "面板收起（当前 key: \(NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil")）")
         panel?.orderOut(nil)
+        let host = stickyHost
+        stickyHost = nil
+        host?.endFocusLoan(restoreFocus: returningFocusToStickyNote)
         removeKeyMonitor()
         removeClickOutsideMonitor()
         removeGlobalKeyFallbacks()
@@ -222,7 +233,7 @@ final class ClipboardHistoryPanelController {
                 // 新 key window 不是本面板（点到了其他 app / 主悬浮面板 / 浮球）→ 自动收起；
                 // hide() 幂等，粘贴流程主动 orderOut 触发的同名通知无害
                 if NSApp.keyWindow !== panel {
-                    self.hide()
+                    self.hide(returningFocusToStickyNote: false)
                 }
             }
         }
@@ -286,7 +297,7 @@ final class ClipboardHistoryPanelController {
             Task { @MainActor [weak self] in
                 guard let self, let panel = self.panel, panel.isVisible else { return }
                 if !NSMouseInRect(location, panel.frame, false) {
-                    self.hide()
+                    self.hide(returningFocusToStickyNote: false)
                 }
             }
         }

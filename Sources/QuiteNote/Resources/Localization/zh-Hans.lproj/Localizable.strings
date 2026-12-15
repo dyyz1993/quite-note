@@ -80,6 +80,9 @@
 "sticky.toolbar.pages" = "页面";
 "sticky.toolbar.pageFormat" = "第 %d 页";
 "sticky.toolbar.more" = "更多";
+"sticky.caption.blank" = "便签";
+"sticky.caption.blankPage" = "便签 · 第 %d 页";
+"sticky.title.placeholder" = "标题";
 "sticky.settings.color.title" = "默认颜色";
 "sticky.settings.color.hint" = "新建便利贴时用的底色。已有便利贴点工具栏里的底色色块单独改；保存到记录后，记录卡片上会有同色标识";
 "sticky.settings.usage.title" = "使用说明";

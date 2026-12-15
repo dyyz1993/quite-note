@@ -64,6 +64,56 @@ class StickyNoteWindow: NSPanel, NSWindowDelegate {
     // 允许获取焦点
     override var canBecomeKey: Bool { true }
 
+    // MARK: - 焦点外借（issue #247）
+
+    /// 剪贴板面板从这张便签唤起期间为 true：面板收走 key 时便签不算失焦
+    /// （蒙层不盖、工具栏不收），鼠标在便签上移动也不把 key 抢回来
+    private(set) var isLendingFocus = false
+
+    /// 把 key 让给剪贴板面板。只有自己正是 key 窗口时才借得出去
+    func beginFocusLoan() -> Bool {
+        guard isLendingFocus || isKeyWindow else { return false }
+        isLendingFocus = true
+        hoverFocusIsSuspended = true
+        return true
+    }
+
+    /// 面板收起后结束外借。`restoreFocus` 为 true 时把 key 和键盘焦点还给便签；
+    /// 为 false（用户点了别处）且便签已不是 key 时，让它按失焦处理
+    func endFocusLoan(restoreFocus: Bool) {
+        guard isLendingFocus else { return }
+        isLendingFocus = false
+        hoverFocusIsSuspended = false
+        guard !isKeyWindow else { return }
+        if restoreFocus {
+            focusEditor()
+        } else {
+            QuiteNoteNotification.post(.stickyNoteBlur, object: id)
+        }
+    }
+
+    /// key + 键盘焦点一起交给正文编辑器，并让视图进入聚焦态
+    func focusEditor() {
+        guard let hostingView = contentView as? StickyNoteHostingView<StickyNoteView> else { return }
+        makeKeyAndOrderFront(nil)
+        if let editor = hostingView.findEditor(in: hostingView) {
+            makeFirstResponder(editor)
+        }
+        QuiteNoteNotification.post(.stickyNoteFocus, object: id)
+    }
+
+    /// 把文字按「粘贴」写进正文（issue #247：剪贴板面板里选的条目直接进便签）。
+    /// 窗口里还没有编辑器时什么都不做
+    func insertText(_ text: String) {
+        guard let hostingView = contentView as? StickyNoteHostingView<StickyNoteView>,
+              let editor = hostingView.findEditor(in: hostingView) else { return }
+        let rendering = (editor.delegate as? StickyNoteEditor.Coordinator)?.markdownToAttributed ?? StickyNoteMarkdown.render
+        StickyNoteTextView.insertPastedText(text, into: editor, rendering: rendering)
+    }
+
+    /// 焦点外借期间为 true：鼠标进来、移动都不再触发悬停聚焦（会把面板的 key 抢走）
+    var hoverFocusIsSuspended = false
+
     override var canBecomeMain: Bool { true }
 
     // MARK: - NSWindowDelegate
@@ -151,12 +201,21 @@ class StickyNoteHostingView<Content: View>: NSHostingView<Content> {
     }
 
     private func scheduleHoverFocus() {
+        // 焦点外借给剪贴板面板期间不抢 key（issue #247）
+        guard (window as? StickyNoteWindow)?.hoverFocusIsSuspended != true else { return }
         guard focusTimer == nil, NSEvent.pressedMouseButtons == 0 else { return }
         // 悬停即聚焦，但按着鼠标（拖窗口）时不抢焦点：抢焦点会打断 AppKit 的拖动循环
         focusTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             self.focusTimer = nil
-            guard NSEvent.pressedMouseButtons == 0 else { return }
+            // 排下之后才开始外借的，也要作废
+            guard NSEvent.pressedMouseButtons == 0,
+                  (self.window as? StickyNoteWindow)?.hoverFocusIsSuspended != true else { return }
+            // 标题栏正在输入（第一响应者是别的可编辑文本视图）时，不把键盘焦点抢回正文
+            if let current = self.window?.firstResponder as? NSTextView, current.isEditable,
+               current !== self.findEditor(in: self) {
+                return
+            }
             self.window?.makeKeyAndOrderFront(nil)
             if let editor = self.findEditor(in: self) {
                 self.window?.makeFirstResponder(editor)
@@ -166,7 +225,7 @@ class StickyNoteHostingView<Content: View>: NSHostingView<Content> {
         }
     }
 
-    private func findEditor(in view: NSView) -> StickyNoteTextView? {
+    fileprivate func findEditor(in view: NSView) -> StickyNoteTextView? {
         if let editor = view as? StickyNoteTextView { return editor }
         return view.subviews.lazy.compactMap { self.findEditor(in: $0) }.first
     }

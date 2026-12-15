@@ -84,7 +84,7 @@ final class AppLauncherPanelController {
         // 面板互斥：唤启动器时收起剪贴板面板（两个浮板同时可见会引发 key 转移竞态，
         // 实测 key 停在 nil、面板键盘全废；互斥同时消除干扰源）
         if ClipboardHistoryPanelController.shared.isVisible {
-            ClipboardHistoryPanelController.shared.hide()
+            ClipboardHistoryPanelController.shared.hide(returningFocusToStickyNote: false)
         }
 
         // key 就位补拉 + 激活重锤 + App Nap 断言：共用 KeyWindowLadder
