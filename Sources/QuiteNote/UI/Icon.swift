@@ -144,6 +144,12 @@ struct LucideView: View {
         print("[Icon] Cache cleared - bundles: \(foundBundles.count), scanned: \(hasScannedBundles)")
     }
 
+    /// 给 AppKit 自绘控件用的图标原图（模板图，画的时候自己上色）。和 SwiftUI 那条路
+    /// 共用同一份查找和缓存；找不到返回 nil
+    static func templateImage(for name: IconName) -> NSImage? {
+        LucideView(name: name, size: 12, color: .black).getCachedImage(for: name.rawValue)
+    }
+
     var body: some View {
         Group {
             if let img = getCachedImage(for: name.rawValue) {

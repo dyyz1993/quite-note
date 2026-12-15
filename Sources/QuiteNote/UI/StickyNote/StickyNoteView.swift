@@ -276,7 +276,8 @@ struct StickyNoteToolbar: View {
         HStack(spacing: 0) {
             HStack(spacing: 8) {
                 primaryButtons(size: 16)
-                StickyNoteTextColorMenu(size: 16) { onCommand($0) }
+                StickyNoteTextColorButton(size: 16) { onCommand($0) }
+                    .frame(width: 16, height: 16)
             }
             Spacer(minLength: 4)
             pageButtons
@@ -435,19 +436,22 @@ private struct ToolbarChrome: ViewModifier {
     }
 }
 
-/// 文字颜色菜单的内容（四个颜色 + 重置）：常规栏里是独立的菜单，紧凑栏里是「更多」的子菜单
-struct StickyNoteTextColorItems: View {
-    var onCommand: (StickyNoteCommand) -> Void
-
-    private static let colors: [(name: String, hex: String)] = [
+/// 文字颜色的四个选项（常规栏的自绘按钮和紧凑栏「更多」子菜单共用一份）
+enum StickyNoteTextColorOptions {
+    static let colors: [(name: String, hex: String)] = [
         (L("sticky.textColor.yellow", fallback: "黄"), "FACC15"),
         (L("sticky.textColor.blue", fallback: "蓝"), "60A5FA"),
         (L("sticky.textColor.green", fallback: "绿"), "4ADE80"),
         (L("sticky.textColor.red", fallback: "红"), "F87171"),
     ]
+}
+
+/// 文字颜色菜单的内容（紧凑栏「更多」的子菜单）：四个颜色 + 重置
+struct StickyNoteTextColorItems: View {
+    var onCommand: (StickyNoteCommand) -> Void
 
     var body: some View {
-        ForEach(Self.colors, id: \.hex) { color in
+        ForEach(StickyNoteTextColorOptions.colors, id: \.hex) { color in
             Button { onCommand(.applyColor(hex: color.hex)) } label: {
                 HStack(spacing: 6) {
                     Image(nsImage: StickyNoteColor.circleSwatch(hex: color.hex))
@@ -462,23 +466,118 @@ struct StickyNoteTextColorItems: View {
     }
 }
 
-/// 「文字颜色」按钮：原生菜单，按住拖到颜色上松手就能选中
-struct StickyNoteTextColorMenu: View {
+/// 「文字颜色」按钮：自绘图标 + 原生菜单。和便签底色按钮是同一个做法，按下即弹出菜单，
+/// 拖到颜色上松手就能选中（一次抬指）。
+///
+/// 不用 SwiftUI 的 `Menu`（`.borderlessButton`）：系统的菜单按钮会在图标后面画一圈深色底，
+/// 和同栏其它细线图标按钮不是一个画风，深色便签上尤其扎眼（issue #77）；选完颜色后按钮
+/// 还会一直半亮。旁边「便签底色」按钮早先因为同一类问题改成了自绘，这个当时没跟着改
+struct StickyNoteTextColorButton: NSViewRepresentable {
     var size: CGFloat = 16
     var onCommand: (StickyNoteCommand) -> Void
 
-    var body: some View {
-        Menu {
-            StickyNoteTextColorItems(onCommand: onCommand)
-        } label: {
-            LucideView(name: .palette, size: 12, color: .themeTextSecondary)
-                .frame(width: size, height: size)
-                .contentShape(Rectangle())
+    func makeNSView(context: Context) -> StickyNoteTextColorButtonView {
+        StickyNoteTextColorButtonView()
+    }
+
+    func updateNSView(_ nsView: StickyNoteTextColorButtonView, context: Context) {
+        nsView.onCommand = onCommand
+    }
+}
+
+final class StickyNoteTextColorButtonView: NSView {
+    var onCommand: ((StickyNoteCommand) -> Void)?
+    private var hoverArea: NSTrackingArea?
+    private var hovered = false {
+        didSet { if oldValue != hovered { needsDisplay = true } }
+    }
+
+    static let iconSize: CGFloat = 12
+    /// 菜单弹在按钮上方，留一点间隙 */
+    private static let menuGap: CGFloat = 4
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        toolTip = "文字颜色"
+        setAccessibilityElement(true)
+        setAccessibilityRole(.popUpButton)
+        setAccessibilityLabel("文字颜色")
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// 焦点留给编辑区：点这个按钮不能把键盘焦点从正文里拿走 */
+    override var acceptsFirstResponder: Bool { false }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func mouseDown(with event: NSEvent) {
+        // 在 mouseDown 里同步弹出：菜单接管后续的拖动和松开
+        showMenu()
+    }
+
+    /// 辅助功能按压：弹出要异步，否则这次按压请求会一直阻塞到菜单关闭
+    override func accessibilityPerformPress() -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.showMenu() }
+        return true
+    }
+
+    private func showMenu() {
+        let menu = NSMenu()
+        for (index, color) in StickyNoteTextColorOptions.colors.enumerated() {
+            let item = NSMenuItem(title: color.name, action: #selector(pickedColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.image = StickyNoteColor.circleSwatch(hex: color.hex)
+            menu.addItem(item)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("文字颜色")
+        menu.addItem(.separator())
+        let reset = NSMenuItem(title: L("sticky.toolbar.resetTextColor", fallback: "重置颜色"),
+                               action: #selector(resetColor), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
+        menu.update()
+        // popUp 把菜单的「顶边」放在给定的点上（视图坐标系，原点在左下角）。这个按钮在工具栏
+        // 左侧一组里，菜单左边缘和按钮对齐、整体在按钮上方；屏幕放不下时系统会自己挪
+        let top = NSPoint(x: 0, y: bounds.height + Self.menuGap + menu.size.height)
+        menu.popUp(positioning: nil, at: top, in: self)
+    }
+
+    @objc private func pickedColor(_ sender: NSMenuItem) {
+        guard StickyNoteTextColorOptions.colors.indices.contains(sender.tag) else { return }
+        onCommand?(.applyColor(hex: StickyNoteTextColorOptions.colors[sender.tag].hex))
+    }
+
+    @objc private func resetColor() {
+        onCommand?(.resetFormat)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // 只画图标，不画任何底：和同栏其它按钮一个画风（悬停时变亮）
+        guard let image = LucideView.templateImage(for: .palette) else { return }
+        let side = min(Self.iconSize, bounds.width, bounds.height)
+        let rect = NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+        let tint = (hovered ? NSColor.white : .themeTextSecondary).withAlphaComponent(1)
+        NSGraphicsContext.saveGraphicsState()
+        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+        tint.setFill()
+        NSRectFillUsingOperation(rect, .sourceAtop)
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
 
