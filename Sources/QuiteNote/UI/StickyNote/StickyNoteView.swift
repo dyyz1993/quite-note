@@ -25,11 +25,15 @@ struct StickyNoteView: View {
     private var showsAsFocused: Bool { isFocused || isTitleEditing }
     private var controlsVisible: Bool { showsAsFocused && !controlsHidden }
 
-    /// 键盘焦点其实没离开这张便签：key 窗口还是它（焦点挪到了标题栏），
-    /// 或者剪贴板面板正外借它的焦点（issue #247）
-    private var focusOnlyMovedWithinTheNote: Bool {
-        if StickyNoteWindow.find(noteID: note.id)?.isLendingFocus == true { return true }
-        return (NSApp.keyWindow as? StickyNoteWindow)?.id == note.id
+    /// 键盘焦点只是挪到了标题栏：key 窗口还是这张便签。注意「鼠标移开的失焦」也发生在
+    /// 便签仍是 key 窗口的时候，所以这个判断只能用在编辑器的焦点回调上，不能用来拦失焦通知
+    private var focusOnlyMovedToTheTitleBar: Bool {
+        (NSApp.keyWindow as? StickyNoteWindow)?.id == note.id
+    }
+
+    /// 剪贴板面板正外借这张便签的焦点（issue #247）：面板收走 key 不算失焦
+    private var focusIsLentOut: Bool {
+        StickyNoteWindow.find(noteID: note.id)?.isLendingFocus == true
     }
 
     var body: some View {
@@ -78,6 +82,7 @@ struct StickyNoteView: View {
                     onReturnToBody: { StickyNoteWindow.find(noteID: note.id)?.focusEditor() }
                 )
                 .frame(height: StickyNoteTitleField.height)
+                .background(noteColor)   // 窗口是透明的，不铺底会露出桌面
                 .padding(.horizontal, 12)
 
                 // 内容区域 - 占据剩余所有空间
@@ -98,7 +103,7 @@ struct StickyNoteView: View {
                     // 标题栏正在输入时不让正文把键盘焦点抢回去
                     isFocused: isFocused && !isTitleEditing,
                     onFocusChange: { focused in
-                        if !focused, focusOnlyMovedWithinTheNote { return }
+                        if !focused, focusIsLentOut || focusOnlyMovedToTheTitleBar { return }
                         if isFocused != focused {
                             withAnimation(.themeDuration300) {
                                 isFocused = focused
@@ -194,7 +199,7 @@ struct StickyNoteView: View {
         }
         // 通知处理
         .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.stickyNoteBlur.name)) { notification in
-            if notification.object as? UUID == note.id, isFocused, focusOnlyMovedWithinTheNote == false {
+            if notification.object as? UUID == note.id, isFocused, !focusIsLentOut {
                 withAnimation(.themeDuration300) {
                     controlsHidden = true
                     isFocused = false
@@ -204,8 +209,7 @@ struct StickyNoteView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             // 只认自己这张窗口：别的便利贴失焦不该连带这里一起收起工具栏
             // 剪贴板面板外借焦点期间 key 不在便签手上，不算失焦（issue #247）
-            if (notification.object as? StickyNoteWindow)?.id == note.id, isFocused,
-               focusOnlyMovedWithinTheNote == false {
+            if (notification.object as? StickyNoteWindow)?.id == note.id, isFocused, !focusIsLentOut {
                 withAnimation(.themeDuration300) {
                     controlsHidden = true
                     isFocused = false
