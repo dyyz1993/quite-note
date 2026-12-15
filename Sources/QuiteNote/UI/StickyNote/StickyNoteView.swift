@@ -77,7 +77,6 @@ struct StickyNoteView: View {
                             StickyNoteManager.shared.setTitle(noteID: note.id, title: value)
                         }
                     ),
-                    isEditable: showsAsFocused,
                     onEditingChange: { isTitleEditing = $0 },
                     onReturnToBody: { StickyNoteWindow.find(noteID: note.id)?.focusEditor() }
                 )

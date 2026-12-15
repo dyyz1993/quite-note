@@ -7,8 +7,6 @@ import SwiftUI
 /// 失焦时只是不响应（蒙层盖在上面）
 struct StickyNoteTitleField: NSViewRepresentable {
     @Binding var title: String?
-    /// 便签聚焦时才可以编辑
-    var isEditable: Bool
     /// 开始 / 结束编辑标题（键盘焦点进了标题栏、或离开了它）
     var onEditingChange: (Bool) -> Void
     /// 回车 / Esc：键盘焦点交回正文
@@ -25,6 +23,8 @@ struct StickyNoteTitleField: NSViewRepresentable {
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
+        // 一直可点：失焦的便签上直接点标题也能进去改（蒙层不拦点击，第一下就落到这里）
+        field.isEnabled = true
         field.isEditable = true
         field.isSelectable = true
         field.usesSingleLineMode = true
@@ -48,7 +48,6 @@ struct StickyNoteTitleField: NSViewRepresentable {
         if field.currentEditor() == nil, field.stringValue != (title ?? "") {
             field.stringValue = title ?? ""
         }
-        field.isEnabled = isEditable
     }
 
     static let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
