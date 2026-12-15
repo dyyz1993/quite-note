@@ -622,7 +622,7 @@ final class StickyNoteTextColorButtonView: NSView {
         NSGraphicsContext.saveGraphicsState()
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
         tint.setFill()
-        NSRectFillUsingOperation(rect, .sourceAtop)
+        rect.fill(using: .sourceAtop)
         NSGraphicsContext.restoreGraphicsState()
     }
 }

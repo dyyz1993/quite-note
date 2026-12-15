@@ -196,6 +196,11 @@ extension NSColor {
         return NSColor(red: 209/255, green: 213/255, blue: 221/255, alpha: 1.0)
     }
 
+    static var themeTextPrimary: NSColor {
+        // text-gray-200，与 SwiftUI 的 themeTextPrimary 同色
+        return NSColor(red: 229/255, green: 231/255, blue: 235/255, alpha: 1.0)
+    }
+
     static var themeTextSecondary: NSColor {
         return NSColor(red: 209/255, green: 213/255, blue: 221/255, alpha: 1.0)
     }
