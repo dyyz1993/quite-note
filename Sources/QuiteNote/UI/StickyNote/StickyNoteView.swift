@@ -81,8 +81,8 @@ struct StickyNoteView: View {
                     onReturnToBody: { StickyNoteWindow.find(noteID: note.id)?.focusEditor() }
                 )
                 .frame(height: StickyNoteTitleField.height)
-                .background(noteColor)   // 窗口是透明的，不铺底会露出桌面
                 .padding(.horizontal, 12)
+                .background(noteColor)   // 窗口是透明的，连两边留白一起铺底，否则露出桌面
 
                 // 内容区域 - 占据剩余所有空间
                 StickyNoteEditor(

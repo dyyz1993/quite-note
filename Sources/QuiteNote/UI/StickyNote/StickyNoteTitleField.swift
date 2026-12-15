@@ -21,6 +21,8 @@ struct StickyNoteTitleField: NSViewRepresentable {
     func makeNSView(context: Context) -> StickyNoteTitleTextField {
         let field = StickyNoteTitleTextField()
         field.isBordered = false
+        // 不要系统的蓝色聚焦环：正文编辑器没有，标题栏和它保持一致（有光标、文字变亮就够）
+        field.focusRingType = .none
         field.isBezeled = false
         field.drawsBackground = false
         // 一直可点：失焦的便签上直接点标题也能进去改（蒙层不拦点击，第一下就落到这里）
