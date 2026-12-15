@@ -58,6 +58,7 @@ final class StickyNoteToolbarTests: XCTestCase {
             "sticky.textColor.yellow", "sticky.textColor.blue", "sticky.textColor.green", "sticky.textColor.red",
             "sticky.toolbar.resetTextColor", "sticky.toolbar.textColor", "sticky.toolbar.noteColor",
             "sticky.toolbar.pages", "sticky.toolbar.pageFormat", "sticky.toolbar.more",
+            "sticky.caption.blank", "sticky.caption.blankPage", "sticky.title.placeholder",
         ]
         for (language, table) in zip(["zh-Hans", "en"], tables) {
             for key in required {

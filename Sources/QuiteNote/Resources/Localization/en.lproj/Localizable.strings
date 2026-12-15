@@ -80,6 +80,9 @@
 "sticky.toolbar.pages" = "Pages";
 "sticky.toolbar.pageFormat" = "Page %d";
 "sticky.toolbar.more" = "More";
+"sticky.caption.blank" = "Note";
+"sticky.caption.blankPage" = "Note · Page %d";
+"sticky.title.placeholder" = "Title";
 "sticky.settings.color.title" = "Default color";
 "sticky.settings.color.hint" = "Background color for new sticky notes. To change an existing note, use the color swatch in its toolbar; once saved to Records, the record card carries the same color marker.";
 "sticky.settings.usage.title" = "Usage";

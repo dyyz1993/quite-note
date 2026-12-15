@@ -24,6 +24,7 @@ struct StickyNoteView: View {
 
     var body: some View {
         let projectInfo = note.extractProjectInfo()
+        let caption = StickyNoteCaption.caption(title: nil, pages: note.pages, currentPageIndex: note.currentPageIndex)
         let noteColor = note.color.background
         ZStack(alignment: .bottom) {
             // 背景和主体
@@ -102,15 +103,20 @@ struct StickyNoteView: View {
                     .allowsHitTesting(false)
             )
 
-            // 失焦蒙层 - 盖住正文，显示项目名；首行为空时没有项目名可显示，不盖
+            // 失焦蒙层 - 盖住正文，显示标题（标题 → 第 1 页第一行 → 「便签 · 第 N 页」，见 StickyNoteCaption）。
+            // 失焦就一定盖（issue #245：以前首行为空就不盖，写在第 2、3 页的便签看不出已经失焦）；
+            // 接近不透明，正文不再透出来和蒙层上的字叠在一起
             ZStack {
-                noteColor.opacity(0.7)
+                noteColor
                     .clipShape(RoundedRectangle(cornerRadius: ThemeRadius.lg.rawValue))
-                Text(projectInfo.name)
-                    .font(.themeH2)
-                    .foregroundColor(projectInfo.color ?? .themeTextPrimary)
+                Text(caption.text)
+                    .font(caption.source == .placeholder ? .themeH3 : .themeH2)
+                    .foregroundColor(captionColor(caption, firstLineColor: projectInfo.color))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 14)
             }
-            .opacity(isFocused || projectInfo.name.isEmpty ? 0 : 1)
+            .opacity(isFocused ? 0 : 1)
             .allowsHitTesting(false)
 
             // 调整尺寸的三个点
@@ -218,6 +224,15 @@ struct StickyNoteView: View {
             // 期间又来了新提示，由新的那次的定时负责收起
             guard token == hintToken else { return }
             withAnimation(.themeDuration300) { hintVisible = false }
+        }
+    }
+
+    /// 蒙层上文字的颜色：标题用正文色；取自第一行时沿用第一行的文字颜色；占位用次要色
+    private func captionColor(_ caption: StickyNoteCaption.Caption, firstLineColor: Color?) -> Color {
+        switch caption.source {
+        case .title: return .themeTextPrimary
+        case .firstLine: return firstLineColor ?? .themeTextPrimary
+        case .placeholder: return .themeTextTertiary
         }
     }
 
