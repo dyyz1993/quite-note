@@ -36,7 +36,7 @@ struct StickyNoteTitleField: NSViewRepresentable {
         let placeholder = L("sticky.title.placeholder", fallback: "标题")
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .font: Self.font,
-            .foregroundColor: NSColor.themeTextTertiary,
+            .foregroundColor: NSColor.themeGray400,
         ])
         field.delegate = context.coordinator
         return field

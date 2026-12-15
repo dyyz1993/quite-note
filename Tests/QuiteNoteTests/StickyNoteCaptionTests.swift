@@ -55,7 +55,7 @@ final class StickyNoteCaptionTests: XCTestCase {
     }
 
     func testTitleIsFlattenedToASingleLine() {
-        XCTAssertEqual(StickyNoteCaption.singleLine("  周会\n记录\t "), "周会 记录\t", "换行换成空格，两端空白去掉")
+        XCTAssertEqual(StickyNoteCaption.singleLine("  周会\n记录\t "), "周会 记录", "换行换成空格，两端空白去掉")
         XCTAssertEqual(StickyNoteCaption.singleLine("\n\n"), nil)
         XCTAssertNil(StickyNoteCaption.singleLine(nil))
         let result = caption(title: "第一行\n第二行", pages: ["x"])
