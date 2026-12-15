@@ -327,5 +327,31 @@
         <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.15.0</sparkle:releaseNotesLink>
         <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.15.0/QuiteNote-1.15.0.dmg" length="12877287" type="application/x-bzip2" sparkle:edSignature="u8CPF/7/R1e1IzdOW2euFAs2X35ARd8Kpqxn2bJrkvkE4SvtOa2wBPYPbksEdu6mNOOjh//jhimwbl2vK1neDA=="/>
     </item>
+    <item>
+        <title>Version 1.16.0</title>
+        <description><![CDATA[
+### 新增
+
+- **便利贴可以加标题**：正文上方多了一行标题，点进去就能改，回车 / Esc 回到正文。便签失焦时蒙层上显示的就是这个标题
+  （没填时退回第 1 页第一行）；同步到记录后，记录的标题也跟着走
+- **在便利贴里唤起剪贴板不再打断输入**：便签保持聚焦，选一条直接写进便签、接着打字；Esc 收起也回到便签。
+  图片 / 文件便签收不了，只复制到剪贴板并在便签上提示一句
+- **目录树、表格这一类带框线字符的行按等宽显示**：粘贴进来的 `├── │ └──` 竖线能对齐；自己敲 Tab 按 4 个等宽字符缩进
+
+### 修复
+
+- **「文字颜色」按钮后面的深色底**：原来用的是系统菜单按钮，图标后面有一圈深底，和同栏的细线图标不统一。
+  现在和其它按钮一样自绘（#77）
+- **便利贴失焦后有的看不出已经失焦**：以前第 1 页第一行是空就不盖蒙层，只写在第 2、3 页的便签失焦后没有变化。
+  现在失焦一定盖，没有标题和第一行时显示「便签 · 第 N 页」（#245）
+]]></description>
+        <pubDate>Tue, 15 Dec 2026 07:44:11 +0000</pubDate>
+        <pubDate>Tue, 15 Dec 2026 07:44:11 +0000</pubDate>
+        <sparkle:version>1.16.0</sparkle:version>
+        <sparkle:shortVersionString>1.16.0</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+        <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.16.0</sparkle:releaseNotesLink>
+        <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.16.0/QuiteNote-1.16.0.dmg" length="12984269" type="application/x-bzip2" sparkle:edSignature="pT+j6j36oh2xjUV3lmiIQ2XONZlhCkCUiSkz6D5EpWOB8RqcqHN1SjDvfhV48TkB/3UFX7dnbNMzCWh9eNHlAg=="/>
+    </item>
 </channel>
 </rss>
