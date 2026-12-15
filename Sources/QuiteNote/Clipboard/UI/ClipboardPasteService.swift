@@ -104,6 +104,38 @@ final class ClipboardPasteService {
         }
     }
 
+    /// 面板是从便利贴唤起时，选中的条目去哪（issue #247）
+    enum StickyPastePlan: Equatable {
+        /// 文字直接写进那张便签
+        case insert(String)
+        /// 图片 / 文件便签收不了：只复制到剪贴板
+        case copyOnly
+    }
+
+    nonisolated static func stickyPastePlan(for entry: ClipboardEntry) -> StickyPastePlan {
+        switch entry.type {
+        case .text, .link:
+            if let text = entry.plainText, !text.isEmpty {
+                return .insert(text)
+            }
+            return .copyOnly
+        case .image, .file:
+            return .copyOnly
+        }
+    }
+
+    /// 写进便利贴：直接插入正文，不模拟 ⌘V，所以不需要辅助功能权限；
+    /// 面板收起时键盘焦点还给便签，接着打字就行
+    func paste(_ entry: ClipboardEntry, intoStickyNote note: StickyNoteWindow, panelClose: () -> Void, completion: @escaping (StickyPastePlan) -> Void) {
+        let plan = Self.stickyPastePlan(for: entry)
+        writeToPasteboard(entry)
+        panelClose()
+        if case .insert(let text) = plan {
+            note.insertText(text)
+        }
+        completion(plan)
+    }
+
     /// 仅复制（右键/按钮）：写入剪贴板并保持窗口打开
     func copy(_ entry: ClipboardEntry) {
         writeToPasteboard(entry)

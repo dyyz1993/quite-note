@@ -190,6 +190,16 @@ final class StickyNoteManager: ObservableObject {
         }
     }
 
+    /// 改标题（issue #246）。只落便签自己的存储；已同步的便签在下次「同步 / 关闭」时
+    /// 才把标题写进记录——和正文一个节奏，不在每次按键时写库
+    func setTitle(noteID: UUID, title: String?) {
+        guard let index = index(of: noteID) else { return }
+        let normalized = StickyNoteCaption.singleLine(title)
+        guard notes[index].title != normalized else { return }
+        notes[index].title = normalized
+        saveNotes()
+    }
+
     private func setSyncLink(noteID: UUID, recordID: UUID?) {
         guard let index = index(of: noteID), notes[index].syncRecordId != recordID else { return }
         notes[index].syncRecordId = recordID
@@ -244,12 +254,19 @@ final class StickyNoteManager: ObservableObject {
 
     /// 从记录构造便利贴模型（纯函数，便于单测）
     static func makeNote(from record: Record, defaultFrame: NSRect) -> StickyNoteModel {
-        StickyNoteModel(
+        var note = StickyNoteModel(
             frame: record.noteFrame ?? defaultFrame,
             pages: pages(fromRecordContent: record.content),
             syncRecordId: record.id,
             color: StickyNoteColor.from(record.noteColor)
         )
+        // 记录上的标题和「第 1 页第一行」算出来的一样，就是旧便签（标题一直跟着首行）；
+        // 不一样才是用户另填的标题，带回来
+        let derived = note.extractNoteTitle()
+        if let stored = StickyNoteCaption.singleLine(record.title), stored != derived {
+            note.title = stored
+        }
+        return note
     }
 
     /// 把便利贴写进记录库：已关联则更新，未关联则新建。同步执行，成功返回关联的记录 id
@@ -260,7 +277,7 @@ final class StickyNoteManager: ObservableObject {
         guard let store = recordStore else { return .failure(.storeUnavailable) }
 
         let content = Self.recordContent(from: note.pages)
-        let title = note.extractNoteTitle()
+        let title = StickyNoteCaption.singleLine(note.title) ?? note.extractNoteTitle()
         if let recordID = note.syncRecordId {
             switch store.updateContent(id: recordID, content: content, title: title, noteFrame: note.frame) {
             case .updated:

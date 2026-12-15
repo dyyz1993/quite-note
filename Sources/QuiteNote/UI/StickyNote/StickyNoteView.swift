@@ -12,6 +12,8 @@ struct StickyNoteView: View {
     @FocusState private var isFocused: Bool
     /// 失焦后收起工具栏，直到鼠标回来或重新聚焦
     @State private var controlsHidden = false
+    /// 键盘焦点在标题栏里（issue #246）：这仍然算便签聚焦——蒙层不盖、工具栏不收
+    @State private var isTitleEditing = false
     @State private var hintMessage = ""
     @State private var hintVisible = false
     @State private var hintToken = 0
@@ -20,11 +22,19 @@ struct StickyNoteView: View {
     private let commandPublisher = PassthroughSubject<StickyNoteCommand, Never>()
     private static let hintDuration: TimeInterval = 1.8
 
-    private var controlsVisible: Bool { isFocused && !controlsHidden }
+    private var showsAsFocused: Bool { isFocused || isTitleEditing }
+    private var controlsVisible: Bool { showsAsFocused && !controlsHidden }
+
+    /// 键盘焦点其实没离开这张便签：key 窗口还是它（焦点挪到了标题栏），
+    /// 或者剪贴板面板正外借它的焦点（issue #247）
+    private var focusOnlyMovedWithinTheNote: Bool {
+        if StickyNoteWindow.find(noteID: note.id)?.isLendingFocus == true { return true }
+        return (NSApp.keyWindow as? StickyNoteWindow)?.id == note.id
+    }
 
     var body: some View {
         let projectInfo = note.extractProjectInfo()
-        let caption = StickyNoteCaption.caption(title: nil, pages: note.pages, currentPageIndex: note.currentPageIndex)
+        let caption = StickyNoteCaption.caption(title: note.title, pages: note.pages, currentPageIndex: note.currentPageIndex)
         let noteColor = note.color.background
         ZStack(alignment: .bottom) {
             // 背景和主体
@@ -53,6 +63,23 @@ struct StickyNoteView: View {
                         .help("固定到所有 Space")
                 }
 
+                // 标题栏（issue #246）- 常驻一行；失焦时被蒙层盖住
+                StickyNoteTitleField(
+                    title: Binding(
+                        get: { note.title },
+                        set: { value in
+                            guard value != note.title else { return }
+                            note.title = value
+                            StickyNoteManager.shared.setTitle(noteID: note.id, title: value)
+                        }
+                    ),
+                    isEditable: showsAsFocused,
+                    onEditingChange: { isTitleEditing = $0 },
+                    onReturnToBody: { StickyNoteWindow.find(noteID: note.id)?.focusEditor() }
+                )
+                .frame(height: StickyNoteTitleField.height)
+                .padding(.horizontal, 12)
+
                 // 内容区域 - 占据剩余所有空间
                 StickyNoteEditor(
                     text: Binding(
@@ -68,8 +95,10 @@ struct StickyNoteView: View {
                         }
                     ),
                     fontSize: 13,
-                    isFocused: isFocused,
+                    // 标题栏正在输入时不让正文把键盘焦点抢回去
+                    isFocused: isFocused && !isTitleEditing,
                     onFocusChange: { focused in
+                        if !focused, focusOnlyMovedWithinTheNote { return }
                         if isFocused != focused {
                             withAnimation(.themeDuration300) {
                                 isFocused = focused
@@ -92,7 +121,7 @@ struct StickyNoteView: View {
                     .allowsHitTesting(controlsVisible)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(noteColor.opacity(isFocused ? 0.98 : 0.9))
+                .background(noteColor.opacity(showsAsFocused ? 0.98 : 0.9))
             }
             .clipShape(RoundedRectangle(cornerRadius: ThemeRadius.lg.rawValue))
 
@@ -116,7 +145,7 @@ struct StickyNoteView: View {
                     .truncationMode(.tail)
                     .padding(.horizontal, 14)
             }
-            .opacity(isFocused ? 0 : 1)
+            .opacity(showsAsFocused ? 0 : 1)
             .allowsHitTesting(false)
 
             // 调整尺寸的三个点
@@ -165,7 +194,7 @@ struct StickyNoteView: View {
         }
         // 通知处理
         .onReceive(NotificationCenter.default.publisher(for: QuiteNoteNotification.stickyNoteBlur.name)) { notification in
-            if notification.object as? UUID == note.id, isFocused {
+            if notification.object as? UUID == note.id, isFocused, focusOnlyMovedWithinTheNote == false {
                 withAnimation(.themeDuration300) {
                     controlsHidden = true
                     isFocused = false
@@ -174,7 +203,9 @@ struct StickyNoteView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             // 只认自己这张窗口：别的便利贴失焦不该连带这里一起收起工具栏
-            if (notification.object as? StickyNoteWindow)?.id == note.id, isFocused {
+            // 剪贴板面板外借焦点期间 key 不在便签手上，不算失焦（issue #247）
+            if (notification.object as? StickyNoteWindow)?.id == note.id, isFocused,
+               focusOnlyMovedWithinTheNote == false {
                 withAnimation(.themeDuration300) {
                     controlsHidden = true
                     isFocused = false
