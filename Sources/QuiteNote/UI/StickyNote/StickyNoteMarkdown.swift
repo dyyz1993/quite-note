@@ -25,6 +25,9 @@ enum StickyNoteMarkdown {
     static let underlineKey = NSAttributedString.Key("isUnderline")
     static let colorKey = NSAttributedString.Key("customColor")
     static let todoIconKey = NSAttributedString.Key("isTodoIcon")
+    /// 这一段在「示意图行」上：目录树、表格那一类含框线字符的行用等宽字体，竖线才对得齐
+    /// （issue #248）。和别的语义键一样不进序列化，只决定显示
+    static let monospaceKey = NSAttributedString.Key("isMonospace")
 
     // MARK: - 基础样式（全编辑器唯一出处）
 
@@ -54,6 +57,60 @@ enum StickyNoteMarkdown {
         style.lineSpacing = lineSpacing
         style.minimumLineHeight = lineHeight
         style.maximumLineHeight = lineHeight
+        return style
+    }()
+
+    // MARK: - 示意图行（issue #248）
+
+    /// 框线 / 方块字符的 UTF-16 单元范围：U+2500–U+259F（Box Drawing、Block Elements）。
+    /// 待办图标 ☐ ☑ 在 U+2610 起，不在里面
+    static func isDiagramUnit(_ unit: unichar) -> Bool {
+        (0x2500...0x259F).contains(unit)
+    }
+
+    static func isDiagramLine(_ units: [unichar]) -> Bool {
+        units.contains(where: isDiagramUnit)
+    }
+
+    /// 行里出现一个框线字符就整行等宽
+    static func isDiagramLine(_ text: String) -> Bool {
+        isDiagramLine(Array(text.utf16))
+    }
+
+    /// 示意图行的字体：要等宽，而且框线字符必须是这个字体自己的字形——落到别的字体去补，
+    /// 竖线就和空格不一样宽，照样对不齐。按这个条件在系统自带的等宽字体里挑第一个
+    static let monospaceFont: NSFont = {
+        let size = baseFontSize - 1   // Menlo 比系统字体显得大，小 1pt 和正文视觉相当
+        let candidates: [NSFont] = [
+            NSFont(name: "Menlo", size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular),
+            NSFont.monospacedSystemFont(ofSize: size, weight: .regular),
+        ]
+        for font in candidates where hasUniformAdvances(font) {
+            return font
+        }
+        return candidates[0]
+    }()
+
+    private static func hasUniformAdvances(_ font: NSFont) -> Bool {
+        let widths = ["─", "│", "├", "└", "M", " "].map {
+            ($0 as NSString).size(withAttributes: [.font: font]).width
+        }
+        return widths.allSatisfy { abs($0 - widths[0]) < 0.01 }
+    }
+
+    static let boldMonospaceFont: NSFont = NSFontManager.shared.convert(monospaceFont, toHaveTrait: .boldFontMask)
+
+    /// 一个等宽字符的宽度
+    static let monospaceAdvance: CGFloat = {
+        let width = ("M" as NSString).size(withAttributes: [.font: monospaceFont]).width
+        return width > 0.5 ? width : 7
+    }()
+
+    /// 示意图行的段落样式：制表符按 4 个等宽字符宽走，缩进才是整列的
+    static let diagramParagraphStyle: NSParagraphStyle = {
+        let style = (paragraphStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.defaultTabInterval = monospaceAdvance * 4
+        style.tabStops = []
         return style
     }()
 
@@ -261,15 +318,19 @@ enum StickyNoteMarkdown {
     /// 由「语义属性 + 是否图标」推导出完整的显示属性（唯一出处）。
     static func displayAttributes(
         bold: Bool, strikethrough: Bool, underline: Bool, colorHex: String?,
-        isTodoIcon: Bool, checked: Bool
+        isTodoIcon: Bool, checked: Bool, monospaced: Bool = false
     ) -> [NSAttributedString.Key: Any] {
-        var attrs: [NSAttributedString.Key: Any] = [.paragraphStyle: paragraphStyle]
+        let onDiagramLine = monospaced && !isTodoIcon
+        var attrs: [NSAttributedString.Key: Any] = [.paragraphStyle: onDiagramLine ? diagramParagraphStyle : paragraphStyle]
+        if onDiagramLine {
+            attrs[monospaceKey] = true
+        }
 
         if bold {
             attrs[boldKey] = true
-            attrs[.font] = isTodoIcon ? boldIconFont : boldFont
+            attrs[.font] = isTodoIcon ? boldIconFont : (onDiagramLine ? boldMonospaceFont : boldFont)
         } else {
-            attrs[.font] = isTodoIcon ? iconFont : baseFont
+            attrs[.font] = isTodoIcon ? iconFont : (onDiagramLine ? monospaceFont : baseFont)
         }
         if strikethrough {
             attrs[strikethroughKey] = true
@@ -421,7 +482,8 @@ enum StickyNoteMarkdown {
             underline: attrs[underlineKey] != nil,
             colorHex: attrs[colorKey] as? String,
             isTodoIcon: false,
-            checked: false
+            checked: false,
+            monospaced: attrs[monospaceKey] != nil
         )
         for key in syncedAttributeKeys {
             if let wanted = target[key], !attributesEqual(result[key], wanted) {
@@ -435,9 +497,42 @@ enum StickyNoteMarkdown {
 
     /// 收敛时需要和 `displayAttributes` 对齐的键；其中图标专用的两个键在目标是「非图标」时要移除。
     private static let syncedAttributeKeys: [NSAttributedString.Key] = [
-        .font, .foregroundColor, .strikethroughStyle, .underlineStyle, .kern, todoIconKey, .paragraphStyle,
+        .font, .foregroundColor, .strikethroughStyle, .underlineStyle, .kern, todoIconKey, .paragraphStyle, monospaceKey,
     ]
     private static let iconOnlyAttributeKeys: [NSAttributedString.Key] = [.kern, todoIconKey]
+
+    /// `location` 所在的行是不是示意图行（含框线字符）
+    static func isOnDiagramLine(_ storage: NSTextStorage, location: Int) -> Bool {
+        guard location >= 0, location < storage.length else { return false }
+        let ns = storage.string as NSString
+        return isDiagramLine(ns.substring(with: ns.lineRange(for: NSRange(location: location, length: 0))))
+    }
+
+    /// 渲染结果的后处理：含框线字符的行整行换成等宽字体（图标除外）。渲染器的段落跨行，
+    /// 逐段判断在这里做比塞进渲染器干净
+    static func applyDiagramLines(to result: NSMutableAttributedString) {
+        let length = result.length
+        let ns = result.string as NSString
+        var start = 0
+        while start < length {
+            let line = ns.lineRange(for: NSRange(location: start, length: 0))
+            start = NSMaxRange(line)
+            guard line.length > 0, isDiagramLine(ns.substring(with: line)) else { continue }
+            result.enumerateAttributes(in: line, options: []) { attrs, runRange, _ in
+                guard attrs[todoIconKey] == nil else { return }
+                let target = displayAttributes(
+                    bold: attrs[boldKey] != nil,
+                    strikethrough: attrs[strikethroughKey] != nil,
+                    underline: attrs[underlineKey] != nil,
+                    colorHex: attrs[colorKey] as? String,
+                    isTodoIcon: false,
+                    checked: false,
+                    monospaced: true
+                )
+                result.addAttributes(target, range: runRange)
+            }
+        }
+    }
 
     private static func converge(_ storage: NSTextStorage, range: NSRange, icons: [(location: Int, checked: Bool)]) {
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
@@ -445,8 +540,8 @@ enum StickyNoteMarkdown {
         var iconIndex = 0
         while iconIndex < icons.count, icons[iconIndex].location < range.location { iconIndex += 1 }
 
-        func record(_ attrs: [NSAttributedString.Key: Any], isIcon: Bool, checked: Bool, start: Int, end: Int) {
-            guard let fix = attributeFix(attrs, isIcon: isIcon, checked: checked) else { return }
+        func record(_ attrs: [NSAttributedString.Key: Any], isIcon: Bool, checked: Bool, start: Int, end: Int, monospaced: Bool = false) {
+            guard let fix = attributeFix(attrs, isIcon: isIcon, checked: checked, monospaced: monospaced) else { return }
             fixes.append((NSRange(location: start, length: end - start), fix.add, fix.remove))
         }
 
@@ -461,7 +556,14 @@ enum StickyNoteMarkdown {
                     end = segmentStart + 1
                 } else {
                     end = iconIndex < icons.count ? min(icons[iconIndex].location, runEnd) : runEnd
-                    record(attrs, isIcon: false, checked: false, start: segmentStart, end: end)
+                    // 一段属性可能跨行：按「段首所在的行是不是示意图行」切到行为止
+                    let lineEnd = min(end, NSMaxRange((storage.string as NSString).lineRange(for: NSRange(location: segmentStart, length: 0))))
+                    record(attrs, isIcon: false, checked: false, start: segmentStart, end: lineEnd,
+                           monospaced: isOnDiagramLine(storage, location: segmentStart))
+                    if lineEnd < end {
+                        record(attrs, isIcon: false, checked: false, start: lineEnd, end: end,
+                               monospaced: isOnDiagramLine(storage, location: lineEnd))
+                    }
                 }
                 segmentStart = end
             }
@@ -473,21 +575,23 @@ enum StickyNoteMarkdown {
         }
     }
 
-    private static func attributeFix(_ attrs: [NSAttributedString.Key: Any], isIcon: Bool, checked: Bool) -> (add: [NSAttributedString.Key: Any], remove: [NSAttributedString.Key])? {
+    private static func attributeFix(_ attrs: [NSAttributedString.Key: Any], isIcon: Bool, checked: Bool, monospaced: Bool) -> (add: [NSAttributedString.Key: Any], remove: [NSAttributedString.Key])? {
         let target = displayAttributes(
             bold: attrs[boldKey] != nil,
             strikethrough: attrs[strikethroughKey] != nil,
             underline: attrs[underlineKey] != nil,
             colorHex: attrs[colorKey] as? String,
             isTodoIcon: isIcon,
-            checked: checked
+            checked: checked,
+            monospaced: monospaced
         )
         var add: [NSAttributedString.Key: Any] = [:]
         var remove: [NSAttributedString.Key] = []
         for key in syncedAttributeKeys {
             if let wanted = target[key] {
                 if !attributesEqual(attrs[key], wanted) { add[key] = wanted }
-            } else if iconOnlyAttributeKeys.contains(key), attrs[key] != nil {
+            } else if (iconOnlyAttributeKeys.contains(key) || key == monospaceKey), attrs[key] != nil {
+                // 行里已经没有框线字符了：等宽标记要摘掉，这一行回到正文字体
                 remove.append(key)
             }
         }
@@ -628,6 +732,7 @@ enum StickyNoteMarkdown {
                 result.append(NSAttributedString(string: text, attributes: attrs))
                 offset += run.length
             }
+            StickyNoteMarkdown.applyDiagramLines(to: result)
             return result
         }
 
