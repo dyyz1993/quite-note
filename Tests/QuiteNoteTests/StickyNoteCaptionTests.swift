@@ -28,7 +28,7 @@ final class StickyNoteCaptionTests: XCTestCase {
 
     func testFirstLineCaptionStripsMarkersAndKeepsTenCharacters() {
         let result = caption(pages: ["[c:FACC15]**采购**~~清单~~ <u>明细</u>一二三四五六七八九十"])
-        XCTAssertEqual(result.text, "采购清单明细一二三四", "去掉标记后取前 10 个字")
+        XCTAssertEqual(result.text, "采购清单 明细一二三", "去掉标记后取前 10 个字（下划线前的空格是原文里的）")
         XCTAssertEqual(result.source, .firstLine)
     }
 

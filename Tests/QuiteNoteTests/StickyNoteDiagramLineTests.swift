@@ -88,7 +88,13 @@ final class StickyNoteDiagramLineTests: XCTestCase {
     func testTodoIconsKeepTheirOwnFontOnADiagramLine() {
         let storage = NSTextStorage(string: "☐ ├── x", attributes: Markdown.baseAttributes)
         Markdown.normalizeLiveParagraph(storage, cursorLocation: storage.length)
-        XCTAssertEqual(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, Markdown.iconFont)
+        // 对照：同一个图标在普通行上是什么字体，示意图行上就该是什么字体
+        //（☐ 在有的系统上由字体回退来画，读回来的字体名不一定是 iconFont）
+        let control = NSTextStorage(string: "☐ x", attributes: Markdown.baseAttributes)
+        Markdown.normalizeLiveParagraph(control, cursorLocation: control.length)
+        XCTAssertEqual(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
+                       control.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        XCTAssertNotEqual(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, Markdown.monospaceFont, "图标不能跟着这一行变成等宽")
         XCTAssertEqual(storage.attribute(.font, at: 4, effectiveRange: nil) as? NSFont, Markdown.monospaceFont)
     }
 
