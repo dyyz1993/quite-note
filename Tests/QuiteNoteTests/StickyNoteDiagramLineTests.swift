@@ -107,7 +107,8 @@ final class StickyNoteDiagramLineTests: XCTestCase {
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: sample, attributes: [.font: Markdown.monospaceFont]))
             let runs = CTLineGetGlyphRuns(line) as! [CTRun]
             for run in runs {
-                let font = try XCTUnwrap((CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName as String] as? CTFont)
+                let value = try XCTUnwrap((CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName as String])
+                let font = value as! CTFont
                 XCTAssertEqual(CTFontCopyPostScriptName(font) as String, CTFontCopyPostScriptName(Markdown.monospaceFont) as String, "「\(sample)」里有字符换到了别的字体")
             }
         }
