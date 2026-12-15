@@ -107,7 +107,7 @@ final class StickyNoteDiagramLineTests: XCTestCase {
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: sample, attributes: [.font: Markdown.monospaceFont]))
             let runs = CTLineGetGlyphRuns(line) as! [CTRun]
             for run in runs {
-                let font = try XCTUnwrap(CTRunGetAttributes(run)[kCTFontAttributeName as NSAttributedString.Key] as? CTFont)
+                let font = try XCTUnwrap((CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName as String] as? CTFont)
                 XCTAssertEqual(CTFontCopyPostScriptName(font) as String, CTFontCopyPostScriptName(Markdown.monospaceFont) as String, "「\(sample)」里有字符换到了别的字体")
             }
         }
@@ -123,9 +123,9 @@ final class StickyNoteDiagramLineTests: XCTestCase {
     }
 
     /// 粘贴进来的目录树用空格缩进；自己敲 Tab 时也按 4 个等宽字符走
-    func testTabInADiagramLineIsFourColumns() {
+    func testTabInADiagramLineIsFourColumns() throws {
         let attrs = Markdown.displayAttributes(bold: false, strikethrough: false, underline: false, colorHex: nil, isTodoIcon: false, checked: false, monospaced: true)
-        let tab = NSAttributedString(string: "\t", attributes: attrs).size().width
+        let tab = try NSAttributedString(string: "\t", attributes: attrs).size().width
         XCTAssertEqual(tab, Markdown.monospaceAdvance * 4, accuracy: 0.6)
         let style = try XCTUnwrap(attrs[.paragraphStyle] as? NSParagraphStyle)
         XCTAssertEqual(style.defaultTabInterval, Markdown.monospaceAdvance * 4, accuracy: 0.01)

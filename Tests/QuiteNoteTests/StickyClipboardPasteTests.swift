@@ -1,4 +1,5 @@
 import XCTest
+import QuiteNoteSharedStorage
 @testable import QuiteNote
 
 /// 便利贴里唤起剪贴板面板（issue #247）：选中的条目直接写进便签，不找原应用、不模拟 ⌘V
