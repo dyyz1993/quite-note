@@ -48,6 +48,8 @@ struct ClipboardLinkLabel: View {
     }
 
     private var label: some View {
+        // 地址没有断行点，很长时会把自己的理想宽度撑满整行：箭头要抢在它前面拿到位置，
+        // 剩下的宽度才轮到地址（中间省略）
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(urlText)
                 .font(.system(size: 12, design: .monospaced))
@@ -55,12 +57,13 @@ struct ClipboardLinkLabel: View {
                 .underline(hovered)
                 .lineLimit(3)
                 .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if url != nil {
                 LucideView(name: .arrowUpRight, size: 13, color: ClipboardPalette.accent)
                     .opacity(hovered ? 1 : 0.75)
+                    .layoutPriority(1)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
