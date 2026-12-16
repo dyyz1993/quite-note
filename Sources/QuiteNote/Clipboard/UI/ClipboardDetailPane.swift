@@ -81,10 +81,7 @@ struct ClipboardDetailPane: View, Equatable {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundColor(ClipboardPalette.textPrimary)
                         }
-                        Text(entry.sourceURL ?? entry.plainText ?? "")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundColor(ClipboardPalette.accent)
-                            .textSelection(.enabled)
+                        ClipboardLinkLabel(urlText: entry.sourceURL ?? entry.plainText ?? "")
                     }
                 case .file:
                     VStack(alignment: .leading, spacing: 8) {
