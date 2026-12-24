@@ -87,6 +87,7 @@ struct ScrollStitcher {
             firstFrameHasFooter = true
             cursorTop = 0
             lastOffset = nil
+            lastFooter = 0
             consecutiveLost = 0
             return .appended(frameHeight)
         }
@@ -96,10 +97,19 @@ struct ScrollStitcher {
             return .lost
         }
         let offset = estimate.offset
-        let footer = estimate.fixedBottom
-        lastFooter = footer
         consecutiveLost = 0
         lastOffset = offset
+
+        // 底栏量出来比上一帧高：多出来的那一截要是清一色的纯色行，先按旧高度切。贴着底栏的一段空白
+        // （另一种底色的斑马行、段落间距）在两帧里和底栏的留白长得一模一样，切了就丢内容里的空白；
+        // 真正的底栏（滚动时才出现的横幅）多出来的一截里一般有文字 / 图标，不是纯色，照常常认。
+        // 从 0 长出来的（第一次量到底栏）无条件认。2026-12-24 单测实锤：斑马页 40 行的底栏有一帧
+        // 量成 56，新行从错误的位置切
+        var footer = estimate.fixedBottom
+        if footer > lastFooter, lastFooter > 0, estimate.bottomUniformRows >= footer {
+            footer = lastFooter
+        }
+        lastFooter = footer
 
         if offset > 0 {
             // 锚点比长图多看到 offset 行，把新增的接上去。

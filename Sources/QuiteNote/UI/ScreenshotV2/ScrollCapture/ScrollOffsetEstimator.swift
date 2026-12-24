@@ -76,6 +76,8 @@ enum ScrollOffsetEstimator {
         let offset: Int
         let fixedTop: Int
         let fixedBottom: Int
+        /// 从最底边往上数，连续有多少行是清一色的纯色行（拼接器判断「底栏是长高了还是旁边贴着空白」用）
+        var bottomUniformRows: Int = 0
     }
 
     /// - Parameters:
@@ -103,8 +105,9 @@ enum ScrollOffsetEstimator {
         // 每一行的背景灰度（众数），算一次反复用
         let prevBg = backgrounds(of: previous, usable: usable)
         let curBg = backgrounds(of: current, usable: usable)
-        // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，上限 1/3（再大就是真没动）
-        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, usable: usable, config: config)
+        // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，封顶半帧（再大就是真没动）
+        let bands = fixedBands(previous: previous, current: current, usable: usable, config: config)
+        let fixedTop = bands.top, fixedBottom = bands.bottom
 
         // 帧级门槛：整帧前景像素占比太低就是纯色页，别往下算了。
         // 没有这一条，两帧几乎全白时偏移 0 会「赢」——别的偏移前景太少被否，只剩它
@@ -148,7 +151,7 @@ enum ScrollOffsetEstimator {
                 if local == nil || beats(m, local!) { local = m }
             }
             if let local, local.mismatchRatio <= config.nearPerfectMismatch {
-                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom)
+                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows)
             }
         }
 
@@ -187,7 +190,7 @@ enum ScrollOffsetEstimator {
         // 周期性内容（时间轴、等高表格行）下几个偏移都能对上一部分，分不出胜负就返回 nil
         func finish(_ winner: Match) -> Estimate? {
             guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
-            return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom)
+            return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows)
         }
         guard let winner = first else { return nil }
         if let runnerUp = second {
@@ -271,7 +274,8 @@ enum ScrollOffsetEstimator {
     /// 「页面背景」= 内容区（两段「相同」之间的行）的众数——不数整帧：实心的栏在整帧里反而
     /// 可能是众数。众数之外还有一种数量不相上下的颜色时它也算背景（页面背景常常两种颜色交替）。
     /// 偏离背景色的实心行才算栏
-    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
+    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config)
+        -> (top: Int, bottom: Int, bottomUniformRows: Int) {
         // 封顶半帧：再大的「固定栏」就没有可比的内容了。以前封顶 1/3，240px 的吸顶栏在 520 高的帧里
         // 有 70px 被当成内容去比，真偏移被扣掉三成多的错配（2026-12-24 云机成品实锤：整场跟丢）
         let limit = previous.height / 2
@@ -337,6 +341,17 @@ enum ScrollOffsetEstimator {
             }
             return textured >= 4
         }
+        func uniformRow(_ image: GrayImage, _ k: Int) -> Bool {
+            let y = image.height - 1 - k
+            let base = y * image.width
+            let v = Int(image.pixels[base])
+            var x = 2
+            while x < usable {
+                if abs(Int(image.pixels[base + x]) - v) > config.pixelTolerance { return false }
+                x += 2
+            }
+            return true
+        }
         func barRow(_ y: Int) -> Bool {
             looksLikeBar(previous, y) || looksLikeBar(current, y)
         }
@@ -352,7 +367,9 @@ enum ScrollOffsetEstimator {
         // （栏顶部有几行透明留白的也认得出来）。全是留白的（时间轴的竖线 + 白）不算
         var realTop = 0
         for y in 0..<top where barRow(y) { realTop = y + 1 }
-        return (realTop > 0 ? top : 0, bottom)
+        var uniform = 0
+        while uniform < limit && uniformRow(previous, uniform) && uniformRow(current, uniform) { uniform += 1 }
+        return (realTop > 0 ? top : 0, bottom, uniform)
     }
 
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
