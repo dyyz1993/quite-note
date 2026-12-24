@@ -36,17 +36,6 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var isRunning = false
     /// 收到过多少帧（诊断：起流后一帧都没来 = 采集没起来）
     private(set) var receivedFrames = 0
-    /// 诊断用：把前 N 帧的原始 BGRA 存盘（环境变量 QN_SCROLL_DUMP=<目录> 时开）。
-    /// 合成测试复现不了真实页面的问题时，拿真帧离线跑估计器
-    /// 诊断用：把滚动中的前 16 帧原始像素存盘。**默认关**——只有 Dev 包的 UserDefaults 设了
-    /// `devScrollFrameDumpDir` 才开。2026-12-24 定位「长图拼接处重叠」就靠它拿到真帧：
-    /// 合成测试复现不了的问题，拿真帧离线算才知道估计器选了 17 而不是 40
-    private var dumpDir: URL? = {
-        // 从 UserDefaults 读（Dev 包的 defaults 可以从外部写）：`open` 启动传不了环境变量
-        let path = UserDefaults.standard.string(forKey: "devScrollFrameDumpDir") ?? ""
-        return path.isEmpty ? nil : URL(fileURLWithPath: path)
-    }()
-    private var dumpCount = 0
 
     func start(parameters: Parameters) async throws {
         let filter = SCContentFilter(
@@ -93,6 +82,7 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         latestBuffer = nil
         slotLock.unlock()
         guard let buffer else { return nil }
+        keepRecentFrame(buffer)
         return Self.image(from: buffer)
     }
 
@@ -108,39 +98,54 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         slotLock.lock()
         latestBuffer = pixelBuffer
         receivedFrames += 1
-        let index = receivedFrames
         slotLock.unlock()
-        dumpFrameIfNeeded(pixelBuffer, index: index)
     }
 
-    /// 上一帧的指纹（隔 4 行 4 列采样的 BGRA 字节）。只在画面变了的时候存帧——
-    /// 起流后的静止帧和「没动」的帧都跳过，16 个名额全留给滚动中的帧
-    private var lastDumpFingerprint: UInt64 = 0
+    // MARK: - 诊断：最近几帧的原始像素
 
-    private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer, index: Int) {
-        guard let dumpDir, dumpCount < 16 else { return }
+    /// 诊断用：保留最近 N 帧的原始像素（环形缓冲）。**默认不存盘**，只在 Dev 包的 UserDefaults 设了
+    /// `devScrollFrameDumpDir` 时、由 `dumpRecentFrames(reason:)` 把它们写出去。
+    /// 2026-12-24 定位「长图拼接处重叠」就靠它：合成测试复现不了的问题，拿真帧离线跑估计器才看得见
+    private static let recentFrameCapacity = 24
+    private let recentLock = NSLock()
+    private var recentFrames: [(index: Int, data: Data)] = []
+    private var recentIndex = 0
+    private var dumpDir: URL? = {
+        // 从 UserDefaults 读（Dev 包的 defaults 可以从外部写）：`open` 启动传不了环境变量
+        let path = UserDefaults.standard.string(forKey: "devScrollFrameDumpDir") ?? ""
+        return path.isEmpty ? nil : URL(fileURLWithPath: path)
+    }()
+
+    /// 把这帧的原始像素按 CVPixelBuffer 的真实行宽拷一份，放进环形缓冲（处理线程调用）
+    private func keepRecentFrame(_ buffer: CVPixelBuffer) {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
         let bpr = CVPixelBufferGetBytesPerRow(buffer)
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         let px = base.assumingMemoryBound(to: UInt8.self)
-
-        var fp: UInt64 = 1_000_003
-        for row in stride(from: 0, to: h, by: 4) {
-            for col in stride(from: 0, to: w, by: 4) {
-                let p = row * bpr + col * 4
-                fp = fp &* 1_000_003 &+ UInt64(px[p]) &+ UInt64(px[p + 1]) << 8 &+ UInt64(px[p + 2]) << 16
-            }
-        }
-        guard fp != lastDumpFingerprint else { return }
-        lastDumpFingerprint = fp
-        dumpCount += 1
-        try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
-        // 按 CVPixelBuffer 的真实行宽拷（有对齐填充），文件名带帧号，和日志对得上
-        var bytes = Data()
+        var bytes = Data(capacity: w * h * 4)
         for row in 0..<h { bytes.append(px.advanced(by: row * bpr), count: w * 4) }
-        try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%04d.%dx%d.bgra", index, w, h)))
+        recentLock.lock()
+        recentIndex += 1
+        recentFrames.append((recentIndex, bytes))
+        if recentFrames.count > Self.recentFrameCapacity { recentFrames.removeFirst() }
+        recentLock.unlock()
+    }
+
+    /// 把环形缓冲里的帧存盘。出事时调（比如拼接器判了「往回」而页面其实在匀速往下滚）。
+    /// 没设 dumpDir 时是空操作
+    func dumpRecentFrames(reason: String) {
+        guard let dumpDir else { return }
+        recentLock.lock()
+        let frames = recentFrames
+        recentLock.unlock()
+        let dir = dumpDir.appendingPathComponent("\(reason)-\(Int(Date().timeIntervalSince1970))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in frames {
+            try? f.data.write(to: dir.appendingPathComponent(String(format: "frame-%04d.bgra", f.index)))
+        }
+        DiagnosticCenter.info("ScrollCapture", "诊断帧已存盘：\(frames.count) 帧 → \(dir.path)")
     }
 
     // MARK: - SCStreamDelegate

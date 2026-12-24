@@ -22,6 +22,10 @@ final class ScrollFrameProcessor {
     private var processedFrames = 0
     private var isProcessing = false
     private var stopped = false
+    /// 「跟丢」现场只存一次，别把盘写满
+    private var consecutiveLostDumped = false
+    /// 「跟丢」现场只存一次，别把盘写满
+    private var consecutiveLostDumped = false
     /// 处理完一帧回调（queue 上）
     var onSnapshot: ((Snapshot) -> Void)?
     /// 空闲了，可以再喂一帧（queue 上）。控制器用它驱动循环
@@ -33,6 +37,7 @@ final class ScrollFrameProcessor {
             self?.processedFrames = 0
             self?.isProcessing = false
             self?.stopped = false
+            self?.consecutiveLostDumped = false
             self?.onIdle?()
         }
     }
@@ -52,6 +57,19 @@ final class ScrollFrameProcessor {
             let outcome = s.push(gray: gray, colorBytes: rgba)
             self.stitcher = s
             self.processedFrames += 1
+            // 出事现场：判了「往回」或「跟丢」就把最近 24 帧存下来（没设 dumpDir 时是空操作）。
+            // 页面匀速往下滚时不该出现「往回」——出现了就是估计器选错了，要拿真帧看
+            switch outcome {
+            case .scrolledBack:
+                engine.dumpRecentFrames(reason: "scrolledback")
+            case .lost:
+                if !self.consecutiveLostDumped {
+                    engine.dumpRecentFrames(reason: "lost")
+                    self.consecutiveLostDumped = true
+                }
+            default:
+                break
+            }
             // 每帧一行：拼没拼上、长了多少。排查「滚了但长图没变长」就靠它
             DiagnosticCenter.info("ScrollCapture", String(format: "帧 %d → %@，长图 %dpx，锚点顶 %d，连续跟丢 %d",
                                                           self.processedFrames, Self.describe(outcome), s.stitchedHeight,
