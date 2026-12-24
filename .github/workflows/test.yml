@@ -3,8 +3,7 @@ name: Tests
 on:
   workflow_dispatch: {}
   push:
-    # 只在主干上跑 push 这一套；PR 分支由 pull_request 触发（两套都跑会让串行的
-    # 自托管 runner 时间翻倍，见 ui-smoke.yml 同处说明）
+    # 只在主干上跑 push 这一套；PR 分支由 pull_request 触发
     branches: [main, master]
   pull_request:
 
@@ -12,33 +11,28 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+# 2026-12-24 起全部跑在 GitHub 托管的 macOS runner 上：开发机上的自托管 runner（标签 macos-heavy）已经删除，
+# 用户要求 CI 不再占这台机器。公开仓库的托管 runner 免费、不限量（arm64 M1，3 核 / 7 GB 内存 / 14 GB 磁盘），
+# 冷编译一轮单测约 5 分钟。镜像选 macos-15——和 release.yml 是同一个，发版同镜像的单测见 unit-tests-hosted。
+
 jobs:
-  unit-tests:
-    runs-on: [self-hosted, macos-heavy]
-    # A pull request from a fork must never run on the self-hosted runners.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  # 发版同镜像上的单测：release.yml 的「运行全部单元测试」跑在托管 macos-15 上。两边系统字体的度量不一样
+  # （同一行中文 20pt：开发机 20pt 高、这里 23pt），测试里写死的度量在本地全绿、打完 tag 才红——
+  # v1.13.0 第一次发版就栽在这（#185，2026-12-10）。这个 job 用同一个镜像、逐字相同的命令先把单测跑一遍；
+  # 命令和镜像由 tools/validate_hosted_unit_tests.py 卡着。macos-15 的 SDK 较老，语音转写那一段靠
+  # LEGACY_CI_SDK 编成空壳（见下面 unit-tests-macos-26 的说明）。
+  unit-tests-hosted:
+    name: Unit tests (GitHub-hosted macos-15)
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 预热背景与实现见 tools/ci-prewarm-swiftpm.sh 头注释（2026-11-28 从三份内联拷贝
-      # 收拢成一份，与 ci-signing.sh 同理；真实目录由开发机维护，见 ERRORS.md 11-19/20）
-      - name: 预热 SwiftPM 依赖缓存（自托管）
-        run: |
-          source "$GITHUB_WORKSPACE/tools/ci-prewarm-swiftpm.sh"
-          ci_swiftpm_prewarm
-
-      - name: 运行全部单元测试
-        # SpeechAnalyzer/SpeechTranscriber require the macOS 26 SDK; GitHub's
-        # macos-15 runner stays on the older SDK. Compile the speech path down
-        # to an unavailable stub there while retaining production availability.
-        # --scratch-path 指到工作区外面（自托管机器常驻，目录不会被下一次检出清掉）：
-        # 构建状态一直在磁盘上，每次只重编改过的文件。此前用 actions/cache 还原一份按
-        # Package.resolved 做键的 .build 快照——还原要 1 分 45 秒，且快照只在依赖变化时
-        # 更新，等于每次都从旧状态重编（2026-11-27 实测：单测 job 6 分钟里测试本身 25 秒）
+      # 命令必须和 release.yml「运行全部单元测试」那一步逐字相同——换编译开关、换镜像时两边一起改
+      - name: 运行全部单元测试（与 release.yml 同一条命令）
         run: >-
           swift test
-          --scratch-path /Users/xuyingzhou/runners/qn-build/debug-tests
           -Xswiftc -D -Xswiftc LEGACY_CI_SDK
           -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
 
@@ -48,7 +42,7 @@ jobs:
         run: |
           python3 tools/validate_edition_guards.py
 
-      # 发版同镜像的单测（下面的 unit-tests-hosted）必须和 release.yml 用同一个镜像、逐字相同的命令；
+      # 双版本护栏：发版同镜像的单测必须和 release.yml 用同一个镜像、逐字相同的命令。
       # 两条命令分别写在两个 workflow 里，改了一处忘另一处就等于没加。坏样本见 tools/test_validate_hosted_unit_tests.py
       - name: 双版本护栏：发版同镜像的单测命令一致
         run: |
@@ -60,32 +54,45 @@ jobs:
         run: |
           python3 -m unittest discover -s tools -p 'test_validate_*.py'
 
-  # 双版本护栏 #3：商店版每个 PR 都要能编译、单测要过。此前只在手动提审时才编，坏了要等
-  # 下次提审才发现（11-19 坏到 12-01）。命令只在 tools/ci_app_store_flavor.sh 一份，不上传产物。
-  app-store-flavor:
-    name: App Store flavor
-    runs-on: [self-hosted, macos-heavy]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  # 新 SDK 上的单测：macos-26 镜像（自带 Xcode 26）。这一份覆盖以前来自开发机上的自托管 job——
+  # SpeechAnalyzer / SpeechTranscriber 要 macOS 26 SDK，macos-15 那边只能靠 LEGACY_CI_SDK 把语音路径
+  # 编成空壳，真实的 API 调用有没有编不过、过不过，只有新 SDK 知道。所以这里**不带** LEGACY_CI_SDK。
+  unit-tests-macos-26:
+    name: Unit tests (GitHub-hosted macos-26)
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 预热背景与实现见 tools/ci-prewarm-swiftpm.sh 头注释（与上面 unit-tests / build-macos 同一份）
-      - name: 预热 SwiftPM 依赖缓存（自托管）
-        run: |
-          source "$GITHUB_WORKSPACE/tools/ci-prewarm-swiftpm.sh"
-          ci_swiftpm_prewarm
+      - name: 运行全部单元测试（macOS 26 SDK，语音路径按真实 API 编译）
+        run: >-
+          swift test
+          -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
+
+  # 双版本护栏 #3：商店版每个 PR 都要能编译、单测要过。此前只在手动提审时才编，坏了要等
+  # 下次提审才发现（11-19 坏到 12-01）。命令只在 tools/ci_app_store_flavor.sh 一份，不上传产物。
+  # scratch 目录用 runner 的临时目录（脚本里的默认值是开发机上的路径，托管 runner 上不存在）。
+  app-store-flavor:
+    name: App Store flavor
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      QN_APP_STORE_SCRATCH_PATH: ${{ runner.temp }}/qn-build/debug-tests-app-store
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
 
       - name: 编译并跑单测（-D APP_STORE，不上传）
         run: |
           bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
 
   # 双版本护栏 #5：发版风味——和 release.yml 同一个 GitHub 托管镜像（macos-15，三处要一起改：release.yml、这里、
-  # 下面的 unit-tests-hosted）、
+  # 上面的 unit-tests-hosted）、
   # 同样跑 `build-app.sh --universal`，打包末尾的产物校验（URL scheme / App Intents 元数据）全走一遍；
   # 没有签名证书就落 ad-hoc 签名，不出 DMG、不发布、不上传。
   # 起因：2026-12-05 发 1.10.0 失败（run 47535974012）——PR #53 新加的「生成 App Intents 元数据」只认开发机
-  # Xcode 的中间产物目录名，托管 macos-15 上找不到。Dev 包和商店版风味都跑在开发机同款 Xcode 上，
+  # Xcode 的中间产物目录名，托管 macos-15 上找不到。
   # 这种「只在托管镜像上出现」的差异此前要等打了 tag、发版构建第一次跑到那一步才暴露。
   release-flavor:
     name: Release flavor (GitHub-hosted macos-15)
@@ -101,37 +108,18 @@ jobs:
           chmod +x build-app.sh
           ./build-app.sh --universal --no-launch
 
-  # 发版同镜像上的单测：release.yml 的「运行全部单元测试」跑在托管 macos-15 上，而上面的 unit-tests
-  # 只在开发机（macOS 26）上跑。两边系统字体的度量不一样（同一行中文 20pt：一边 20pt 高、一边 23pt），
-  # 测试里写死的度量在 PR 上全绿、打完 tag 才红——v1.13.0 第一次发版就栽在这（#185，2026-12-10）。
-  # 这个 job 用同一个镜像、逐字相同的命令先把单测跑一遍；命令和镜像由 tools/validate_hosted_unit_tests.py 卡着。
-  # 托管机上冷编译，一轮约 5 分钟（和发版那一步一样）。
-  unit-tests-hosted:
-    name: Unit tests (GitHub-hosted macos-15)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      # 命令必须和 release.yml「运行全部单元测试」那一步逐字相同——换编译开关、换镜像时两边一起改
-      - name: 运行全部单元测试（与 release.yml 同一条命令）
-        run: >-
-          swift test
-          -Xswiftc -D -Xswiftc LEGACY_CI_SDK
-          -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
-
   feishu-notify:
     name: Feishu Notification
+    # fork 的 PR 拿不到 secrets，通知发不出去，不跑
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    needs: [unit-tests, app-store-flavor, release-flavor, unit-tests-hosted]
+    needs: [unit-tests-hosted, unit-tests-macos-26, app-store-flavor, release-flavor]
     uses: dyyz1993/ci-tools/.github/workflows/feishu-notify.yml@main
     with:
-      jobs: '{"unit-tests":"${{ needs.unit-tests.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}","unit-tests-hosted":"${{ needs.unit-tests-hosted.result }}"}'
-      sha: ${{ github.sha }}
-      ref: ${{ github.ref_name }}
-      actor: ${{ github.actor }}
-      repo: ${{ github.repository }}
-      run-id: ${{ github.run_id }}
+      jobs: '{"unit-tests-hosted":"${{ needs.unit-tests-hosted.result }}","unit-tests-macos-26":"${{ needs.unit-tests-macos-26.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}"}'
+    sha: ${{ github.sha }}
+    ref: ${{ github.ref_name }}
+    actor: ${{ github.actor }}
+    repo: ${{ github.repository }}
+    run-id: ${{ github.run_id }}
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}

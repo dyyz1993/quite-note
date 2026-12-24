@@ -7,8 +7,8 @@
 # 每个 PR 都编一遍商店版，坏了当天就知道。
 #
 # 只留这一份：test.yml 的 job 只调本脚本，workflow 里不要再内联 swift test（改了这里
-# 才不会被两处拷贝漂移坑）。官网版风味的单测命令仍在 test.yml 里（步骤名「运行全部单元测试」
-# 被 tools/ui-smoke/validate_artifact_handoff.py 断言，不要改那一步的文字）。
+# 才不会被两处拷贝漂移坑）。官网版风味的单测命令仍在 test.yml 里（unit-tests-hosted 的步骤
+# 「运行全部单元测试（与 release.yml 同一条命令）」，由 tools/validate_hosted_unit_tests.py 断言，不要改那一步的文字）。
 #
 # 与官网版 job 的差别只有两处：加 -D APP_STORE；--scratch-path 用另一个目录
 # （两套编译条件产物不同，共用一个 scratch 会互相触发全量重编）。
@@ -21,6 +21,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# 这个 job 跑在 GitHub 托管的 macos-15 上（2026-12-24 起；以前在开发机的自托管 runner 上），
+# test.yml 用环境变量 QN_APP_STORE_SCRATCH_PATH 把 scratch 指到 runner 的临时目录；
+# 下面这个默认值是开发机上的路径，只在本机手工跑时用得上
 SCRATCH_PATH="${QN_APP_STORE_SCRATCH_PATH:-/Users/xuyingzhou/runners/qn-build/debug-tests-app-store}"
 
 # 变量后紧跟全角字符时必须写 ${VAR}：macOS 自带的 bash 3.2 会把多字节字符的首字节吞进变量名，
@@ -68,8 +71,12 @@ info = {
 with open(Path(sys.argv[1]) / "Contents" / "Info.plist", "wb") as handle:
     plistlib.dump(info, handle)
 PY
-# 架构目录以中间产物里实际有的为准
-INTENTS_ARCHS="$(ls "$SCRATCH_ROOT/out/Intermediates.noindex/QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal" | tr '\n' ' ')"
+# 架构目录以中间产物里实际有的为准。目录的位置随工具链变：开发机的新 SwiftPM 在
+# <scratch>/out/Intermediates.noindex/…，托管 macos-15 镜像上的老 SwiftPM 在 <scratch>/<配置>/…。
+# 以前写死前一种的完整路径，换个镜像就找不到（2026-12-24 迁到托管 runner 时改）——按目录名搜
+OBJECTS_DIR="$(find "$SCRATCH_ROOT" -type d -path '*QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal' -print -quit 2>/dev/null || true)"
+[ -n "$OBJECTS_DIR" ] || { echo "在 ${SCRATCH_ROOT} 下找不到 QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal（单测没产出中间产物？）" >&2; exit 1; }
+INTENTS_ARCHS="$(ls "$OBJECTS_DIR" | tr '\n' ' ')"
 QN_INTENTS_SEARCH_ROOT="$SCRATCH_ROOT" QN_INTENTS_BUILD_CONFIG=Debug \
     bash tools/build_app_intents_metadata.sh "$PWD" "$INTENTS_BUNDLE/Contents" $INTENTS_ARCHS
 python3 tools/validate_bundle_info_plist.py "$INTENTS_BUNDLE" --edition app-store
