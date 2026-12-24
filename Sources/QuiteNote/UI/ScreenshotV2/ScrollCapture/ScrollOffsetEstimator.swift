@@ -257,7 +257,7 @@ enum ScrollOffsetEstimator {
     }
 
     /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行，从顶部 / 底部
-    /// 各数到第一行不同的为止，各封顶 1/3 帧高。
+    /// 各数到第一行不同的为止，各封顶半帧高。
     ///
     /// 只认到**最里面一条「像栏」的行**为止。「像栏」= 在任一帧里，大半像素是一种不属于页面背景的
     /// 颜色（实心的栏），或偏离自己这行背景的像素够多（带文字 / 边线的栏）。再往里的「相同」行
@@ -271,7 +271,9 @@ enum ScrollOffsetEstimator {
     /// 「页面背景」= 中间三分之一的头两名众数（只数中间：固定栏就住在顶 / 底，实心的栏在整帧里
     /// 反而可能是众数；要两名：页面背景常常两种颜色交替）。偏离它们的实心行才算栏
     private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
-        let limit = previous.height / 3
+        // 封顶半帧：再大的「固定栏」就没有可比的内容了。以前封顶 1/3，240px 的吸顶栏在 520 高的帧里
+        // 有 70px 被当成内容去比，真偏移被扣掉三成多的错配（2026-12-24 云机成品实锤：整场跟丢）
+        let limit = previous.height / 2
         func sameRow(_ y: Int) -> Bool {
             let pa = y * previous.width, pb = y * current.width
             var x = 0

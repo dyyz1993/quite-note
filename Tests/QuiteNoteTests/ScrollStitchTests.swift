@@ -136,6 +136,24 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur)?.offset, 30)
     }
 
+    /// 吸顶栏占帧高的 46%（240px 的栏 / 520 高的帧）：以前固定栏封顶 1/3，栏的下沿 70px 被当成内容，
+    /// 真偏移被扣掉三成多的错配、整场跟丢（2026-12-24 云机成品实锤）。封顶半帧后能算出真值
+    func testTallFixedHeaderIsSkipped() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        var first = crop(page, top: 0, height: frameHeight)
+        var second = crop(page, top: 40, height: frameHeight)
+        let header = frameHeight * 46 / 100
+        for x in 0..<width {
+            for y in 0..<header {
+                // 栏里有一行文字（带内容），其余是实心深色
+                let v = UInt8((90..<104).contains(y) ? (x * 7 + y * 3) % 200 + 30 : 30)
+                first.pixels[y * width + x] = v
+                second.pixels[y * width + x] = v
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: first, current: second)?.offset, 40)
+    }
+
     /// 慢滚（每帧 3px）+ 吸顶栏 + 吸底栏：以前偏移不到 12 就不跳固定栏，吸底栏压在内容行上，
     /// 真偏移被扣成三成错配，每一帧都判丢（2026-12-24 单测实锤）
     func testSmallOffsetWithFixedBarsIsNotLost() {
