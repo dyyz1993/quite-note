@@ -325,11 +325,19 @@ enum ScrollOffsetEstimator {
         while top < limit && sameRow(top) { top += 1 }
         var run = 0
         while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
+
+        // 底栏要切内容，从严：从最底边那一行起连续都是栏，至少 3 行。
+        // 「留白行 + 一条分隔线」碰巧在两帧同一位置（刚好滚了整行）不是栏——认了就会切掉内容
+        // （2026-12-24 云机成品实锤：只有吸顶栏的页面少了 1px）
+        var bottom = 0
+        while bottom < run && barRow(previous.height - 1 - bottom) { bottom += 1 }
+        if bottom < 3 { bottom = 0 }
+
+        // 顶栏只影响比对（跳过它），从宽：这段相同的行里只要有像栏的行，整段都算
+        // （栏顶部有几行透明留白的也认得出来）。全是留白的（时间轴的竖线 + 白）不算
         var realTop = 0
         for y in 0..<top where barRow(y) { realTop = y + 1 }
-        var bottom = 0
-        for k in 0..<run where barRow(previous.height - 1 - k) { bottom = k + 1 }
-        return (realTop, bottom)
+        return (realTop > 0 ? top : 0, bottom)
     }
 
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）

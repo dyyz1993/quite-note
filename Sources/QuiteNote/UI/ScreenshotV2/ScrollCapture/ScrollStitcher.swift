@@ -46,6 +46,8 @@ struct ScrollStitcher {
     private var firstFrameHasFooter = false
     /// 上一次成功的偏移，给估计器当 hint
     private var lastOffset: Int?
+    /// 上一次量到的底部固定栏高度（诊断用）
+    private(set) var lastFooter = 0
     private(set) var isFull = false
     /// 连续 lost 的帧数（诊断 / 提示「跟丢了」）
     private(set) var consecutiveLost = 0
@@ -95,6 +97,7 @@ struct ScrollStitcher {
         }
         let offset = estimate.offset
         let footer = estimate.fixedBottom
+        lastFooter = footer
         consecutiveLost = 0
         lastOffset = offset
 

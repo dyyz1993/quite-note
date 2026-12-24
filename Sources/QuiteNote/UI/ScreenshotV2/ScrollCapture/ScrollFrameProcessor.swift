@@ -70,9 +70,9 @@ final class ScrollFrameProcessor {
                 break
             }
             // 每帧一行：拼没拼上、长了多少。排查「滚了但长图没变长」就靠它
-            DiagnosticCenter.info("ScrollCapture", String(format: "帧 %d → %@，长图 %dpx，锚点顶 %d，连续跟丢 %d",
+            DiagnosticCenter.info("ScrollCapture", String(format: "帧 %d → %@，长图 %dpx，锚点顶 %d，连续跟丢 %d，底栏 %d",
                                                           self.processedFrames, Self.describe(outcome), s.stitchedHeight,
-                                                          s.cursorTop, s.consecutiveLost))
+                                                          s.cursorTop, s.consecutiveLost, s.lastFooter))
             let snapshot = Snapshot(
                 stitchedHeight: s.stitchedHeight,
                 cursorFraction: outcome == .lost ? nil : s.cursorFraction,
