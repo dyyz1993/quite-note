@@ -15,11 +15,48 @@ final class ScrollCaptureResultPanelController {
     /// 用 .floating 的话结果窗口被它盖住，用户以为没出图
     static let windowLevel: NSWindow.Level = .mainMenu + 3
 
+    /// 结果窗口里显示用的缩略图的像素上限（纯函数，单测覆盖）。成品可以到几千万像素（上限 1.28 亿）：
+    /// 整张交给界面去画，要把几百 MB 的位图传给 GPU、还会超过纹理上限，窗口会卡住好几秒。
+    /// 窗口里只显示缩得足够小的一份；复制、保存用的仍是原图
+    static let displayMaxPixels = 4_000_000
+
     private var panel: ScrollCaptureResultPanel?
 
     private init() {}
 
+    /// 显示用的缩略图尺寸：等比缩小到总像素不超过 `maxPixels`；本来就小的原样返回 nil
+    nonisolated static func displaySize(width: Int, height: Int, maxPixels: Int = displayMaxPixels) -> (width: Int, height: Int)? {
+        let pixels = width * height
+        guard pixels > maxPixels, width > 0, height > 0 else { return nil }
+        let scale = (Double(maxPixels) / Double(pixels)).squareRoot()
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    nonisolated static func downsample(_ image: CGImage, to size: (width: Int, height: Int)) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: size.width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        return ctx.makeImage()
+    }
+
     func show(image: NSImage, on screen: NSScreen? = nil) {
+        // 大图先在后台缩一份显示用的，再开窗（缩一张上亿像素的图要一两百毫秒，别占着主线程）
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let size = Self.displaySize(width: cg.width, height: cg.height) {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let thumb = Self.downsample(cg, to: size).map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+                DispatchQueue.main.async {
+                    self?.present(display: thumb ?? image, original: image, on: screen)
+                }
+            }
+            return
+        }
+        present(display: image, original: image, on: screen)
+    }
+
+    private func present(display: NSImage, original: NSImage, on screen: NSScreen?) {
         if panel == nil {
             let p = ScrollCaptureResultPanel(
                 contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
@@ -36,7 +73,7 @@ final class ScrollCaptureResultPanelController {
             p.titlebarAppearsTransparent = true
             panel = p
         }
-        let view = ScrollCaptureResultView(image: image) { [weak self] in
+        let view = ScrollCaptureResultView(image: display, original: original) { [weak self] in
             self?.close()
         }
         panel?.contentView = NSHostingView(rootView: view)
@@ -90,20 +127,23 @@ private final class ScrollCaptureResultPanel: NSPanel {
 
 @available(macOS 14.0, *)
 private struct ScrollCaptureResultView: View {
+    /// 窗口里显示的那一份（大图是缩小的）
     let image: NSImage
+    /// 成品原图：复制、保存都用它，不能用显示用的那一份
+    let original: NSImage
     let onClose: () -> Void
     @State private var saved = false
     @State private var copied = false
 
     func copyImage() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([image])
+        NSPasteboard.general.writeObjects([original])
         copied = true
     }
 
     func saveImage() {
         guard !saved else { return }
-        ScreenshotService.shared.saveScreenshotWithFile(image: image)
+        ScreenshotService.shared.saveScreenshotWithFile(image: original)
         saved = true
     }
 
@@ -119,7 +159,7 @@ private struct ScrollCaptureResultView: View {
             .background(Color.themePanel)
 
             HStack(spacing: 12) {
-                Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
+                Text("\(Int(original.size.width)) × \(Int(original.size.height)) px")
                     .font(.themeCaption)
                     .foregroundColor(.themeTextTertiary)
                 Spacer()

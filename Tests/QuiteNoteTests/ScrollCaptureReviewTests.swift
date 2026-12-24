@@ -130,6 +130,36 @@ final class ScrollCaptureReviewTests: XCTestCase {
         XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 480), "共推了 \(frames) 帧带底栏的帧")
     }
 
+    // MARK: - 结果窗口（审查第 7 条：大图别整张交给界面去画）
+
+    /// 成品可以到几千万像素，整张交给界面渲染要把几百 MB 的位图传给 GPU、还会超过纹理上限。
+    /// 窗口里只显示缩到 400 万像素以内的一份，等比；本来就小的原样显示
+    func testResultWindowDisplayThumbnailCapsPixelsAndKeepsAspectRatio() throws {
+        XCTAssertNil(ScrollCaptureResultPanelController.displaySize(width: 2400, height: 1600, maxPixels: 4_000_000), "不到上限的不缩")
+        let thumb = try XCTUnwrap(ScrollCaptureResultPanelController.displaySize(width: 2400, height: 20_000, maxPixels: 4_000_000))
+        XCTAssertLessThanOrEqual(thumb.width * thumb.height, 4_000_000 + thumb.width + thumb.height, "缩完的总像素要落在上限附近（只差取整）")
+        XCTAssertEqual(Double(thumb.width) / Double(thumb.height), 0.12, accuracy: 0.002, "等比")
+        XCTAssertGreaterThan(thumb.width, 500, "别缩成一条线")
+    }
+
+    func testResultWindowDownsampleProducesTheRequestedSizeAndContent() throws {
+        // 左半深、右半浅的一张 200×100
+        let ctx = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 800,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        ctx.setFillColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1)
+        ctx.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        let source = ctx.makeImage()!
+        let out = try XCTUnwrap(ScrollCaptureResultPanelController.downsample(source, to: (width: 50, height: 25)))
+        XCTAssertEqual(out.width, 50)
+        XCTAssertEqual(out.height, 25)
+        let bytes = rgbaBytes(of: out)
+        XCTAssertLessThan(gray(bytes, x: 5, y: 12, width: 50), 80, "左边还是深色")
+        XCTAssertGreaterThan(gray(bytes, x: 45, y: 12, width: 50), 180, "右边还是浅色")
+    }
+
     // MARK: - 页面中间一大块图经过选区底边（审查没提到、写测试时推演出来的）
 
     /// 带纹理的大图（照片都这样）：第 500~800 行，每一行、每个像素都不一样
