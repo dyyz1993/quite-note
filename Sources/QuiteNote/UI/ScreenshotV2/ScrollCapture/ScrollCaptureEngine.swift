@@ -107,7 +107,7 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// 上一帧的指纹（隔 4 行 4 列采样的 BGRA 字节）。只在画面变了的时候存帧——
     /// 起流后的静止帧和「没动」的帧都跳过，16 个名额全留给滚动中的帧
-    private var lastDumpFingerprint = 0
+    private var lastDumpFingerprint: UInt64 = 0
 
     private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer, index: Int) {
         guard let dumpDir, dumpCount < 16 else { return }
