@@ -119,10 +119,10 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
     }
 
-    /// 固定栏占 45%（90 行 header，偏移只有 30）：两帧 45% 的行相同，分不清是固定栏还是没滚动，
-    /// 不认固定栏，真偏移有 45% 错配过不了线——已知边界，返回 nil 而不是错的值。
-    /// 固定栏 ≤ 40% 的能跳掉（见下一条）
-    func testHugeFixedHeaderIsAKnownLimit() {
+    /// 固定栏占 45%（90 行 header，偏移只有 30）：两帧 45% 的行相同。以前按「相同的行过 40%」
+    /// 不认固定栏，真偏移过不了线、只能返回 nil（云机实测 240px 吸顶栏也是这样）。
+    /// 现在只认「像栏」的行（实心 / 带文字），固定栏照样跳掉，能算出真值
+    func testHugeFixedHeaderIsSkipped() {
         let header = 90
         let page = makePage(width: width, height: 2000)
         var prev = crop(page, top: 0, height: frameHeight)
@@ -133,7 +133,15 @@ final class ScrollStitchTests: XCTestCase {
                 cur.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
             }
         }
-        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: prev, current: cur), "过半数行对不上，宁可返回 nil")
+        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur)?.offset, 30)
+    }
+
+    /// 慢滚（每帧 3px）+ 吸顶栏 + 吸底栏：以前偏移不到 12 就不跳固定栏，吸底栏压在内容行上，
+    /// 真偏移被扣成三成错配，每一帧都判丢（2026-12-24 单测实锤）
+    func testSmallOffsetWithFixedBarsIsNotLost() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        let prev = framed(page, top: 80), cur = framed(page, top: 83)
+        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur)?.offset, 3)
     }
 
     func testHeaderUnderHalfOverlapIsFine() {
@@ -624,7 +632,7 @@ final class ScrollStitchTests: XCTestCase {
     /// 吸顶栏 + 吸底栏（云机实测 2026-12-24：底栏被当成新行拼进长图，每 120px 夹一条底栏、单数行只剩半行）。
     /// 长图 = 顶栏在最上面一次 + 页面内容连续，底栏不出现；往回滚之后再往下也一样
     func testStitchedLongImageMatchesPageWithFixedHeaderAndFooter() {
-        let page = makeStripedPage(width: width, height: 2400, rowHeight: 20)
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
         var top = 0
         stitcher.push(gray: framed(page, top: top), colorBytes: rgbaBytes(of: framed(page, top: top)))

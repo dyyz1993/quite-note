@@ -55,8 +55,6 @@ enum ScrollOffsetEstimator {
         var candidateCount = 12
         /// 上次偏移附近搜多大范围。平滑滚动时步长会变（29→30→0），±2 不够
         var hintRadius = 8
-        /// 偏移不小于这个数时才把「两帧同位置同内容的行」当固定栏跳过
-        var minFixedOffset = 12
     }
 
     /// 一个候选偏移的匹配结果
@@ -255,17 +253,17 @@ enum ScrollOffsetEstimator {
     /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行，从顶部 / 底部
     /// 各数到第一行不同的为止，各封顶 1/3 帧高。
     ///
-    /// 两帧同位置几乎全相同（> 40% 的行）就不认固定栏：那是「没滚动」，或者时间轴那种
-    /// 每行都一样（竖线 + 白）的稀疏页面——那种「相同」不是因为不滚动，跳掉它就把横线全丢了
-    /// （2026-12-24 合成时间轴实锤：fixedBottom 数到上限，29 被判成 −31）。
-    /// 固定导航栏的场景是「一小段相同 + 大段不同」，才该跳。
+    /// 只认到**最里面一条「像栏」的行**为止。「像栏」= 在任一帧里，大半像素是一种不属于页面背景的
+    /// 颜色（实心的栏），或偏离自己这行背景的像素够多（带文字 / 边线的栏）。再往里的「相同」行
+    /// 是分不清身份的空白，不算栏：
+    /// - 栏自己的留白以内、紧贴着栏的内容留白，在两帧里都是「相同」的空白行。当成栏切掉会丢
+    ///   内容里的空白间距；留给下一帧只是多出几行和背景同色的空白。取后者
+    /// - 时间轴那种一行里只有 2px 竖线的留白行，每一行都「相同」——以前按「相同的行过 40%」
+    ///   整体关掉固定栏来躲它（2026-12-24 实锤：fixedBottom 数到上限，29 被判成 −31），
+    ///   现在它本来就不像栏，不需要那条规则；顶栏 + 底栏合计过 40% 的页面也就不会被误伤
     ///
-    /// 「几乎全相同」时，实心的 / 带文字的栏照样要认（顶栏 + 底栏加起来过 40% 的页面，
-    /// 不认的话底栏会被拼进长图）；只有「一行行都长一样」的稀疏页面（时间轴的竖线 + 留白）才不认
-    ///
-    /// **底部只认到最里面一条「有内容」的行为止**：栏自己的留白以内、紧贴着栏的内容留白
-    /// 在两帧里都是「相同」的空白行，分不出是谁的——当成栏切掉就会丢内容里的空白间距，
-    /// 留给下一帧则只是在长图里多出几行和背景同色的空白。取后者
+    /// 「页面背景」= 中间三分之一的头两名众数（只数中间：固定栏就住在顶 / 底，实心的栏在整帧里
+    /// 反而可能是众数；要两名：页面背景常常两种颜色交替）。偏离它们的实心行才算栏
     private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
         let limit = previous.height / 3
         func sameRow(_ y: Int) -> Bool {
@@ -277,11 +275,10 @@ enum ScrollOffsetEstimator {
             }
             return true
         }
-        // 整帧的主背景色（众数）：「实心的栏」= 大半像素都偏离它
         var hist = [Int](repeating: 0, count: 256)
         for image in [previous, current] {
-            var y = 0
-            while y < image.height {
+            var y = image.height / 3
+            while y < image.height * 2 / 3 {
                 var x = 0
                 while x < usable {
                     hist[Int(image.pixels[y * image.width + x])] += 1
@@ -290,51 +287,48 @@ enum ScrollOffsetEstimator {
                 y += 4
             }
         }
-        var dominant = 0
-        for i in 1..<256 where hist[i] > hist[dominant] { dominant = i }
-        // 「有内容」的行：在任一帧里，大半像素偏离整帧背景（实心的栏），
-        // 或偏离自己这行背景的像素够多（带文字 / 边线的栏）。
-        // 时间轴那种一行里只有 2px 竖线的留白行两种都不算
+        let first = (0..<256).max { hist[$0] < hist[$1] } ?? 0
+        let second = (0..<256).filter { $0 != first }.max { hist[$0] < hist[$1] } ?? first
+        // 第二名得像样才算背景（至少有第一名的一成），否则页面只有一种背景
+        let backgrounds = hist[second] * 10 >= hist[first] ? [first, second] : [first]
         let threshold = Int(config.textureThreshold)
-        func contentRow(_ y: Int) -> Bool {
-            for image in [previous, current] {
-                let base = y * image.width
-                var offDominant = 0, total = 0
-                var hist = [Int](repeating: 0, count: 256)
-                var x = 0
-                while x < usable {
-                    let v = Int(image.pixels[base + x])
-                    hist[v] += 1
-                    if abs(v - dominant) >= threshold { offDominant += 1 }
-                    total += 1
-                    x += 2
-                }
-                if offDominant * 2 >= total { return true }
-                var mode = 0
-                for i in 1..<256 where hist[i] > hist[mode] { mode = i }
-                var textured = 0
-                x = 0
-                while x < usable {
-                    if abs(Int(image.pixels[base + x]) - mode) >= threshold { textured += 1 }
-                    x += 2
-                }
-                // 抽样每 2 列取 1 个：4 个采样 = 8 像素
-                if textured >= 4 { return true }
+
+        func looksLikeBar(_ image: GrayImage, _ y: Int) -> Bool {
+            let base = y * image.width
+            var offBackground = 0, total = 0
+            var rowHist = [Int](repeating: 0, count: 256)
+            var x = 0
+            while x < usable {
+                let v = Int(image.pixels[base + x])
+                rowHist[v] += 1
+                if backgrounds.allSatisfy({ abs(v - $0) >= threshold }) { offBackground += 1 }
+                total += 1
+                x += 2
             }
-            return false
+            // 实心：大半像素是背景以外的颜色
+            if offBackground * 2 >= total { return true }
+            // 带文字 / 边线：偏离自己这行背景的像素够多（抽样每 2 列取 1 个，4 个采样 = 8 像素）
+            let mode = (0..<256).max { rowHist[$0] < rowHist[$1] } ?? 0
+            var textured = 0
+            x = 0
+            while x < usable {
+                if abs(Int(image.pixels[base + x]) - mode) >= threshold { textured += 1 }
+                x += 2
+            }
+            return textured >= 4
         }
+        func barRow(_ y: Int) -> Bool {
+            looksLikeBar(previous, y) || looksLikeBar(current, y)
+        }
+
         var top = 0
         while top < limit && sameRow(top) { top += 1 }
         var run = 0
         while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
-        var bottom = 0
-        for k in 0..<run where contentRow(previous.height - 1 - k) { bottom = k + 1 }
-        var sameRows = 0
-        for y in top..<(previous.height - run) where sameRow(y) { sameRows += 1 }
-        let sameFraction = Double(top + run + sameRows) / Double(previous.height)
-        guard sameFraction > 0.4 else { return (top, bottom) }
         var realTop = 0
-        for y in 0..<top where contentRow(y) { realTop = y + 1 }
+        for y in 0..<top where barRow(y) { realTop = y + 1 }
+        var bottom = 0
+        for k in 0..<run where barRow(previous.height - 1 - k) { bottom = k + 1 }
         return (realTop, bottom)
     }
 
@@ -364,9 +358,11 @@ enum ScrollOffsetEstimator {
                                fixedTop: Int, fixedBottom: Int, config: Config) -> Match? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minVoterRows else { return nil }
-        // 固定导航栏 / 底栏：两帧里位置一样、内容一样，只有偏移够大时才可信（偏移 0 时所有行都「相同」）。
+        // 固定导航栏 / 底栏：两帧里位置一样、内容一样。永远跳过，不管偏移多小——吸底栏是不对称的，
+        // 上一帧的底栏压在当前帧的内容行上，慢滚时真偏移会被扣掉底栏那么多的错配（2026-12-24 单测实锤）；
+        // fixedBands 只认像栏的行，偏移 0 时不会把整帧都当成栏。
         // 它们在任何偏移下都对不上，是常量噪声，不算进错配（wayscrollshot fixed.rs 的做法）
-        let skipFixed = abs(offset) >= config.minFixedOffset
+        let skipFixed = true
         var mismatched = 0
         var foreground = 0
         var countedRows = 0

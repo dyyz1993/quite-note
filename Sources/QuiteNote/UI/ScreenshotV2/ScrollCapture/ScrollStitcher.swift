@@ -41,9 +41,9 @@ struct ScrollStitcher {
     /// 上一帧对上时的锚点（灰度）和它当时在长图里的顶部行号
     private var anchorGray: GrayImage?
     private var anchorTop = 0
-    /// 锚点帧的底栏有多少行还留在长图末尾（下一次追加 / 出图时裁掉）。
-    /// nil = 锚点是第一帧，还不知道有没有底栏
-    private var anchorFooter: Int?
+    /// 长图末尾是不是还挂着第一帧的底栏（下一次对上帧时裁掉）。第一帧是整张进的长图，
+    /// 那时还不知道有没有底栏
+    private var firstFrameHasFooter = false
     /// 上一次成功的偏移，给估计器当 hint
     private var lastOffset: Int?
     private(set) var isFull = false
@@ -82,6 +82,7 @@ struct ScrollStitcher {
             appendColor(color, fromRow: 0, rows: frameHeight)
             anchorGray = gray
             anchorTop = 0
+            firstFrameHasFooter = true
             cursorTop = 0
             lastOffset = nil
             consecutiveLost = 0
@@ -110,16 +111,15 @@ struct ScrollStitcher {
                 return .limitReached
             }
             guard newRows >= 0 else { return .lost }
-            // 锚点帧的底栏不能留在长图里。第一帧是整张进的长图，当时不知道有没有底栏——
-            // 按这一帧量出来的算（同一个页面、同一个位置）
-            let stale = anchorFooter ?? footer
-            if stale > 0 {
-                colorBuffer.trimLastRows(stale)
+            // 第一帧是整张进的长图，当时不知道有没有底栏——它末尾那一条要裁掉（同一个页面、
+            // 同一个位置，按这一帧量出来的算）。之后往前追加的新行都取自底栏上方，末尾不再有底栏
+            if firstFrameHasFooter, footer > 0 {
+                colorBuffer.trimLastRows(footer)
             }
+            firstFrameHasFooter = false
             appendColor(color, fromRow: newRows, rows: offset)
             anchorGray = gray
             anchorTop = newTop
-            anchorFooter = footer
             cursorTop = newTop
             return .appended(offset)
         } else if offset == 0 {
@@ -132,9 +132,9 @@ struct ScrollStitcher {
             let newHeight = newTop + frameHeight - footer
             colorBuffer.trimLastRows(max(0, stitchedHeight - newHeight))
             stitchedHeight = min(stitchedHeight, newHeight)
+            firstFrameHasFooter = false
             anchorGray = gray
             anchorTop = newTop
-            anchorFooter = 0
             cursorTop = newTop
             return .scrolledBack(-offset)
         }
@@ -151,11 +151,9 @@ struct ScrollStitcher {
     /// 跟丢了：最近这几帧都没对上。预览里的绿框这时候消失，提示用户往回滚
     var isLost: Bool { consecutiveLost >= 3 }
 
-    /// 结束后取成品。末尾如果还挂着最后一帧的底栏，不带上——长图是内容，底栏下面的内容
-    /// 本来就没被看到过
+    /// 结束后取成品
     func makeImage() -> CGImage? {
-        let footer = min(anchorFooter ?? 0, stitchedHeight)
-        return colorBuffer.makeImage(height: stitchedHeight - footer)
+        colorBuffer.makeImage()
     }
 
     /// 预览用的缩略图：按 `maxHeight` 等比缩小。实时预览每帧都调，不能每次重画整张长图——
