@@ -129,30 +129,30 @@ final class ScrollCaptureReviewTests: XCTestCase {
         // 最后一帧：可见内容是页面 [320, 480)
         XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 480), "共推了 \(frames) 帧带底栏的帧")
     }
-}
 
-// MARK: - 审查没提到、写测试时推演出来的：一大块纯色经过选区底边
+    // MARK: - 审查没提到、写测试时推演出来的：一大块纯色经过选区底边
 
-/// 页面中间有一大块纯色（深色大图、整块色块都这样）。它经过选区底边的那几帧，两帧底部若干行
-/// 恰好相同，被「底栏从 0 长出来无条件认」当成了吸底栏——那几行内容被重复拼进去
-func testSolidBlockPassingTheBottomEdgeIsNotMistakenForAFooter() {
-    var pixels = [UInt8](repeating: 255, count: width * 1200)
-    for y in 0..<1200 {
-        for x in 0..<width {
-            // 白底上每 30 行一条文字一样的细纹；第 500~800 行是一整块深色
-            let text = ((y % 30) < 8 && (x * 7 + y * 3) % 11 < 5) ? 60 : 255
-            pixels[y * width + x] = (500..<800).contains(y) ? UInt8(30 + (y - 500) % 3) : UInt8(text)
+    /// 页面中间有一大块纯色（深色大图、整块色块都这样）。它经过选区底边的那几帧，两帧底部若干行
+    /// 恰好相同，被「底栏从 0 长出来无条件认」当成了吸底栏——那几行内容被重复拼进去
+    func testSolidBlockPassingTheBottomEdgeIsNotMistakenForAFooter() {
+        var pixels = [UInt8](repeating: 255, count: width * 1200)
+        for y in 0..<1200 {
+            for x in 0..<width {
+                // 白底上每 30 行一条文字一样的细纹；第 500~800 行是一整块深色
+                let text = ((y % 30) < 8 && (x * 7 + y * 3) % 11 < 5) ? 60 : 255
+                pixels[y * width + x] = (500..<800).contains(y) ? UInt8(30 + (y - 500) % 3) : UInt8(text)
+            }
         }
+        let page = GrayImage(width: width, height: 1200, pixels: pixels)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        for top in stride(from: 0, through: 600, by: 40) {
+            let f = crop(page, top: top, height: frameHeight)
+            _ = stitcher.push(gray: f, colorBytes: rgba(f))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 800),
+                     "纯色大块经过底边时被当成了吸底栏")
     }
-    let page = GrayImage(width: width, height: 1200, pixels: pixels)
-    var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
-    for top in stride(from: 0, through: 600, by: 40) {
-        let f = crop(page, top: top, height: frameHeight)
-        _ = stitcher.push(gray: f, colorBytes: rgba(f))
-    }
-    guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
-    XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 800),
-                 "纯色大块经过底边时被当成了吸底栏")
 }
 
 // MARK: - 帧处理器（审查第 2、13 条）
