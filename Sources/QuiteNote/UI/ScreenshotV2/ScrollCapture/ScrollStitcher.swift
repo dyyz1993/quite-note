@@ -14,9 +14,11 @@ import CoreGraphics
 struct ScrollStitcher {
 
     enum Outcome: Equatable {
-        /// 对上了，长图长了 n 行（n = 0 表示对上了但没动）
+        /// 对上了，长图长了 n 行
         case appended(Int)
-        /// 对上了，但是往回滚：长图没变，当前位置前移了 |n| 行
+        /// 对上了，没动
+        case idle
+        /// 对上了，但是往回滚：长图没变，当前位置前移了 n 行
         case scrolledBack(Int)
         /// 对不上：没有重叠或画面纯色。锚点不动，等用户滚回来
         case lost
@@ -50,7 +52,7 @@ struct ScrollStitcher {
     static let defaultMaxPixels = 128_000_000
 
     init(width: Int, frameHeight: Int, maxPixels: Int = ScrollStitcher.defaultMaxPixels,
-         config: ScrollOffsetEstimator.Config = Config()) {
+         config: ScrollOffsetEstimator.Config = ScrollOffsetEstimator.Config()) {
         self.width = width
         self.frameHeight = frameHeight
         self.maxPixels = maxPixels

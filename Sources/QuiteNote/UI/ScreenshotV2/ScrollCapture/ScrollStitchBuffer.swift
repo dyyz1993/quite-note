@@ -38,23 +38,6 @@ struct ScrollStitchBuffer {
         height += 1
     }
 
-    /// 追加一块 RGBA 像素（`source` 是 `sourceStride` 字节一行、`rows` 行的连续内存）的前 `rows` 行。
-    /// 用来把一帧 CGImage 的新增部分整块拷进来。
-    mutating func appendRows(from source: UnsafeRawBufferPointer, sourceStride: Int, rows: Int) {
-        guard rows > 0 else { return }
-        ensureCapacity(height + rows)
-        for r in 0..<rows {
-            let dstStart = (height + r) * rowStride
-            let srcStart = r * sourceStride
-            guard srcStart + rowStride <= source.count, dstStart + rowStride <= bytes.count else { break }
-            bytes.withUnsafeMutableBytes { dst in
-                source.baseAddress!.advanced(by: srcStart).copyMemory(
-                    to: dst.baseAddress!.advanced(by: dstStart), byteCount: rowStride)
-            }
-        }
-        height += rows
-    }
-
     /// 从末尾裁掉 `n` 行（不会缩容量）
     mutating func trimLastRows(_ n: Int) {
         height = max(0, height - n)

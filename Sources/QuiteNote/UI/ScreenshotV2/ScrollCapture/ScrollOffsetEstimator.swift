@@ -61,7 +61,7 @@ enum ScrollOffsetEstimator {
             for candidate in neighbourhood(hint, radius: 2) {
                 if let verified = verify(candidate, previous: previous, current: current,
                                          usable: usable, prevTextured: prevTextured, config: config) {
-                    return verified
+                    return verified.offset
                 }
             }
         }
