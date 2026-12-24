@@ -44,7 +44,6 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         return path.isEmpty ? nil : URL(fileURLWithPath: path)
     }()
     private var dumpCount = 0
-    private let dumpSkip = UserDefaults.standard.integer(forKey: "devScrollFrameDumpSkip")
 
     func start(parameters: Parameters) async throws {
         let filter = SCContentFilter(
@@ -106,19 +105,32 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         dumpFrameIfNeeded(pixelBuffer, index: index)
     }
 
+    /// 上一帧的指纹（隔 4 行 4 列采样的 BGRA 字节）。只在画面变了的时候存帧——
+    /// 起流后的静止帧和「没动」的帧都跳过，16 个名额全留给滚动中的帧
+    private var lastDumpFingerprint = 0
+
     private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer, index: Int) {
-        // 前 dumpSkip 帧是启动时的静止画面，跳过；存滚动中的帧才有用。文件名带帧号，和日志对得上
-        guard let dumpDir, index > dumpSkip, dumpCount < 16 else { return }
-        dumpCount += 1
-        try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
-        // 直接按 CVPixelBuffer 的真实行宽拷（有对齐填充），并记下 bytesPerRow / 宽 / 高
+        guard let dumpDir, dumpCount < 16 else { return }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
         let bpr = CVPixelBufferGetBytesPerRow(buffer)
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
-        var bytes = Data()
         let px = base.assumingMemoryBound(to: UInt8.self)
+
+        var fp: UInt64 = 1_000_003
+        for row in stride(from: 0, to: h, by: 4) {
+            for col in stride(from: 0, to: w, by: 4) {
+                let p = row * bpr + col * 4
+                fp = fp &* 1_000_003 &+ UInt64(px[p]) &+ UInt64(px[p + 1]) << 8 &+ UInt64(px[p + 2]) << 16
+            }
+        }
+        guard fp != lastDumpFingerprint else { return }
+        lastDumpFingerprint = fp
+        dumpCount += 1
+        try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
+        // 按 CVPixelBuffer 的真实行宽拷（有对齐填充），文件名带帧号，和日志对得上
+        var bytes = Data()
         for row in 0..<h { bytes.append(px.advanced(by: row * bpr), count: w * 4) }
         try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%04d.%dx%d.bgra", index, w, h)))
     }
