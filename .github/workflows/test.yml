@@ -47,6 +47,12 @@ jobs:
         run: |
           QN_APP_STORE_SCRATCH_PATH="$RUNNER_TEMP/qn-build/debug-tests-app-store" bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
 
+      # 下面三个护栏步骤用的校验脚本要 PyYAML；托管 macOS 的 python 不带（2026-12-24 日志实锤：No module named 'yaml'）。
+      # 装法只在 tools/ci-python-deps.sh 一份，workflow 里不要内联 pip
+      - name: 安装校验脚本要的 Python 包
+        run: |
+          bash "$GITHUB_WORKSPACE/tools/ci-python-deps.sh"
+
       # 双版本护栏 #1：`#if APP_STORE` 只许出现在能力表 + 白名单文件里。规则与白名单在脚本里，
       # 坏样本证明见 tools/test_validate_edition_guards.py（下一个步骤连同其它 validate_* 自测一起跑）
       - name: 双版本护栏：编译开关白名单
