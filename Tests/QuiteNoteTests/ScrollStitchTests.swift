@@ -364,12 +364,25 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
 
     /// 主面板默认不随截图收起（用户 2026-12-06 拍板）：它挡住右侧时预览窗去左边
     func testAvoidsObstacleOnTheRight() {
-        let selection = CGRect(x: 100, y: 500, width: 330, height: 400)
-        let mainPanel = CGRect(x: 500, y: 300, width: 520, height: 640)   // 盖住了右侧位置
+        // 选区在屏幕中间，两边都有地方放
+        let selection = CGRect(x: 400, y: 200, width: 330, height: 400)
+        let mainPanel = CGRect(x: 760, y: 100, width: 520, height: 640)   // 盖住了右侧位置
         let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420),
                                                          visible: visible, obstacles: [mainPanel])
         XCTAssertFalse(frame.intersects(mainPanel), "不能被主面板盖住")
         XCTAssertLessThan(frame.maxX, selection.minX, "右边被挡就去左边")
+    }
+
+    func testBothSidesBlockedPicksLessOverlap() {
+        // 两边都放不下：取重叠面积小的那边，至少别出屏
+        let selection = CGRect(x: 500, y: 200, width: 300, height: 400)
+        let hugeLeft = CGRect(x: 0, y: 0, width: 480, height: 900)       // 左边全挡
+        let smallRight = CGRect(x: 820, y: 200, width: 60, height: 100)  // 右边只挡一点
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420),
+                                                         visible: visible, obstacles: [hugeLeft, smallRight])
+        XCTAssertGreaterThan(frame.minX, selection.maxX, "右边挡得少就去右边")
+        XCTAssertGreaterThanOrEqual(frame.minX, visible.minX)
+        XCTAssertLessThanOrEqual(frame.maxX, visible.maxX)
     }
 
     func testStaysOnRightWhenObstacleDoesNotOverlap() {
