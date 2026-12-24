@@ -3,6 +3,9 @@ name: Build macOS App
 # 纯构建流水线：push/PR 时云端构建 + 打 DMG + 上传产物（ad-hoc 签名，仅自测用）
 # ⚠️ 正式的「签名 + 公证 + Release」由 release.yml 负责（打 v*.*.* 标签触发）
 #   本 workflow 不再创建 GitHub Release，避免未签名版本与签名版本混淆
+#
+# 2026-12-24 起跑在 GitHub 托管的 macos-15 上（和 release.yml 同一个镜像、同一个自带的 Xcode）：
+# 开发机上的自托管 runner 已删除，用户要求 CI 不再占这台机器。
 
 on:
   push:
@@ -17,18 +20,17 @@ concurrency:
 
 jobs:
   build-macos:
-    runs-on: [self-hosted, macos-heavy]
-    # A pull request from a fork must never run on the self-hosted runners.
+    runs-on: macos-15
+    timeout-minutes: 60
+    # fork 的 PR 拿不到签名证书（secrets），这个 job 只会在导入证书那一步失败——干脆不跑
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
     - name: 检出代码
       uses: actions/checkout@v4
 
-    # 自托管 runner 的 job 上下文访问不了登录钥匙串的私钥（签名报
-    # errSecInternalComponent，2026-11-25 实锤）：把仓库 secrets 里的 Developer ID 证书
-    # 导入临时钥匙串（job 结束销毁，不落盘）。实现与 release.yml / ui-smoke.yml 共用
-    # tools/ci-signing.sh（钥匙串搜索列表那个坑写在那里的注释里）
+    # 把仓库 secrets 里的 Developer ID 证书导入临时钥匙串（job 结束销毁，不落盘）。实现与
+    # release.yml / ui-smoke.yml 共用 tools/ci-signing.sh（钥匙串搜索列表那个坑写在那里的注释里）
     - name: Prepare CI keychain for codesigning
       env:
         QN_BUILD_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
@@ -37,26 +39,14 @@ jobs:
         source "$GITHUB_WORKSPACE/tools/ci-signing.sh"
         ci_signing_prepare "$QN_BUILD_CERTIFICATE_P12_BASE64" "$QN_BUILD_CERTIFICATE_PASSWORD" "$QN_BUILD_CERTIFICATE_PASSWORD"
 
-    - name: 设置Xcode
-      uses: maxim-lobanov/setup-xcode@v1
-      with:
-        xcode-version: latest-stable
-
     - name: 安装ImageMagick（用于图标转换）
       run: |
-        # 自托管机器是常驻的：装过就别再碰 brew（brew install 对已安装的包也要 30 多秒）
+        # 托管镜像自带就不碰 brew（brew install 要一两分钟）
         if command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1; then
           echo "ImageMagick 已安装：$(command -v magick || command -v convert)"
         else
           brew install imagemagick
         fi
-
-    # 预热背景与实现见 tools/ci-prewarm-swiftpm.sh 头注释（2026-11-28 从三份内联拷贝
-    # 收拢成一份，与 ci-signing.sh 同理；真实目录由开发机维护，见 ERRORS.md 11-19/20）
-    - name: 预热 SwiftPM 依赖缓存（自托管）
-      run: |
-        source "$GITHUB_WORKSPACE/tools/ci-prewarm-swiftpm.sh"
-        ci_swiftpm_prewarm
 
     - name: 验证Swift Package
       run: |
@@ -67,7 +57,7 @@ jobs:
     - name: 创建应用包结构
       run: |
         chmod +x build-app.sh
-        ./build-app.sh --no-launch
+        ./build-app.sh --universal --no-launch
 
     - name: 验证应用包
       run: |

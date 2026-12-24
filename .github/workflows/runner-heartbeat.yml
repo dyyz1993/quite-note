@@ -69,7 +69,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCENARIO: ${{ inputs.scenario }}
-          RUNNERS: macos-heavy-main=macos-heavy,quitenote-ui-xyz=quitenote-ui
+          # 只剩测试机上的冒烟 runner（quitenote-ui-xyz）。开发机上的 macos-heavy-main 已于 2026-12-24 删除，
+          # 构建 / 单测全部改到 GitHub 托管 runner 上，这里不用再盯它。
+          # 注意：冒烟 job 由仓库变量 UI_SMOKE_ENABLED 开关（见 ui-smoke.yml），没开的时候不会有 job
+          # 排给这台 runner，这里也就看不出它离线——开了之后才有人接没人接可查。
+          RUNNERS: quitenote-ui-xyz=quitenote-ui
         run: |
           args=()
           IFS=',' read -r -a pairs <<< "$RUNNERS"
