@@ -154,6 +154,39 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.measure(previous: first, current: second)?.offset, 40)
     }
 
+    /// 像真网页的长文：白底，中间一大块深色代码块（横跨帧的中间三分之一、占内容区三成)，
+    /// 下面是深色的吸底栏，颜色和代码块差不多。以前页面背景色只数帧的中间三分之一，深色成了
+    /// 「背景色」，深色的底栏就不算栏：41 行量成 11，新行从错误的位置切、随后整场跟丢
+    /// （2026-12-24 云机成品实锤）
+    func testDarkCodeBlockDoesNotHideDarkFooter() {
+        let w = 240, h = 600
+        // 白底页面：每 24 行有 4 行「文字」
+        var pixels = [UInt8](repeating: 255, count: w * 3000)
+        for y in 0..<3000 {
+            for x in 0..<w where (y % 24) < 4 && (10..<170).contains(x) {
+                pixels[y * w + x] = UInt8(40 + (x * 7 + y * 3) % 100)
+            }
+        }
+        let page = GrayImage(width: w, height: 3000, pixels: pixels)
+        func frame(_ top: Int) -> GrayImage {
+            var f = crop(page, top: top, height: h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var v = f.pixels[y * w + x]
+                    if y < 50 { v = 20 }                                   // 吸顶栏
+                    else if y >= h - 41 { v = y == h - 41 ? 85 : 34 }     // 吸底栏：1px 边线 + 深色
+                    // 代码块（页面坐标，跟着内容滚）：170 行，占内容区三成、和真实页面一样；两帧里都横跨帧的中间三分之一
+                    else if (735..<905).contains(top + y) { v = ((top + y) % 9 == 0 && x < 60) ? 200 : 30 }
+                    f.pixels[y * w + x] = v
+                }
+            }
+            return f
+        }
+        let estimate = ScrollOffsetEstimator.measure(previous: frame(500), current: frame(540))
+        XCTAssertEqual(estimate?.offset, 40)
+        XCTAssertEqual(estimate?.fixedBottom, 41, "深色的吸底栏不能被深色代码块当成背景色")
+    }
+
     /// 慢滚（每帧 3px）+ 吸顶栏 + 吸底栏：以前偏移不到 12 就不跳固定栏，吸底栏压在内容行上，
     /// 真偏移被扣成三成错配，每一帧都判丢（2026-12-24 单测实锤）
     func testSmallOffsetWithFixedBarsIsNotLost() {

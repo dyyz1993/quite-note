@@ -268,8 +268,9 @@ enum ScrollOffsetEstimator {
     ///   整体关掉固定栏来躲它（2026-12-24 实锤：fixedBottom 数到上限，29 被判成 −31），
     ///   现在它本来就不像栏，不需要那条规则；顶栏 + 底栏合计过 40% 的页面也就不会被误伤
     ///
-    /// 「页面背景」= 中间三分之一的头两名众数（只数中间：固定栏就住在顶 / 底，实心的栏在整帧里
-    /// 反而可能是众数；要两名：页面背景常常两种颜色交替）。偏离它们的实心行才算栏
+    /// 「页面背景」= 内容区（两段「相同」之间的行）的众数——不数整帧：实心的栏在整帧里反而
+    /// 可能是众数。众数之外还有一种数量不相上下的颜色时它也算背景（页面背景常常两种颜色交替）。
+    /// 偏离背景色的实心行才算栏
     private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
         // 封顶半帧：再大的「固定栏」就没有可比的内容了。以前封顶 1/3，240px 的吸顶栏在 520 高的帧里
         // 有 70px 被当成内容去比，真偏移被扣掉三成多的错配（2026-12-24 云机成品实锤：整场跟丢）
@@ -283,22 +284,33 @@ enum ScrollOffsetEstimator {
             }
             return true
         }
+        var top = 0
+        while top < limit && sameRow(top) { top += 1 }
+        var run = 0
+        while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
+
+        // 页面背景色：只数内容区（两段「相同」之间），两帧一起数。
+        // 以前只数中间三分之一，一大块深色代码块正好在中间时深色成了「背景」，深色的吸底栏就不算栏了
+        // （2026-12-24 云机成品实锤：像真网页的长文，41 行的底栏量成 11，随后整场跟丢）
         var hist = [Int](repeating: 0, count: 256)
         for image in [previous, current] {
-            var y = image.height / 3
-            while y < image.height * 2 / 3 {
+            var y = top
+            while y < image.height - run {
                 var x = 0
                 while x < usable {
                     hist[Int(image.pixels[y * image.width + x])] += 1
                     x += 2
                 }
-                y += 4
+                y += 1
             }
         }
         let first = (0..<256).max { hist[$0] < hist[$1] } ?? 0
         let second = (0..<256).filter { $0 != first }.max { hist[$0] < hist[$1] } ?? first
-        // 第二名得像样才算背景（至少有第一名的一成），否则页面只有一种背景
-        let backgrounds = hist[second] * 10 >= hist[first] ? [first, second] : [first]
+        // 第二名只有在和第一名几乎平分秋色（至少八成）时才算「另一种背景色」——那是两种底色
+        // 交替的页面。线不能松：像真网页的长文里有一大块深色代码块时，深色能占到内容区的三四成，
+        // 松一点它就成了「背景色」，深色的吸底栏不算栏、底栏高度量成只剩一行文字
+        // （2026-12-24 云机成品实锤：41 行的底栏量成 11，新行从错误的位置切，随后整场跟丢）
+        let backgrounds = hist[second] * 5 >= hist[first] * 4 ? [first, second] : [first]
         let threshold = Int(config.textureThreshold)
 
         func looksLikeBar(_ image: GrayImage, _ y: Int) -> Bool {
@@ -328,11 +340,6 @@ enum ScrollOffsetEstimator {
         func barRow(_ y: Int) -> Bool {
             looksLikeBar(previous, y) || looksLikeBar(current, y)
         }
-
-        var top = 0
-        while top < limit && sameRow(top) { top += 1 }
-        var run = 0
-        while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
 
         // 底栏要切内容，从严：从最底边那一行起连续都是栏，至少 3 行。
         // 「留白行 + 一条分隔线」碰巧在两帧同一位置（刚好滚了整行）不是栏——认了就会切掉内容
