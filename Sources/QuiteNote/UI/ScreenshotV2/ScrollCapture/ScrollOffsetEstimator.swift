@@ -11,11 +11,11 @@ import Foundation
 /// 算法（行比对一族，OhMyShot / ScrollSnap / wayscrollshot 都是这个路数）：
 /// 1. 只用「有纹理」的行参与：整行几乎一个颜色的行比了也没意义，否则空白页到处都能匹配
 /// 2. 对一个候选偏移，重叠区里每一对有纹理的行算平均绝对差
-/// 3. 行误差排序后**丢掉最差的三分之一**再平均——固定导航栏、GIF、光标闪烁
-///    只会牺牲它们所在的那几行，不会把整帧带偏
+/// 3. 取这些行误差的**中位数**——固定导航栏、GIF、光标闪烁只会让少数行的误差很大，
+///    中位数只看「过半数行对不对得上」，少数行怎么坏都不影响
 /// 4. 粗搜在横向压缩的窄图上做（省时间），最好的几个候选再到原图上精搜
 ///
-/// 判定通过的条件：丢行后的平均误差 ≤ `acceptError`。亚像素抗锯齿会让同一行文字在相邻两帧里
+/// 判定通过的条件：行误差的中位数 ≤ `acceptError`。亚像素抗锯齿会让同一行文字在相邻两帧里
 /// 差一两个灰阶，阈值留到 6（和 ScrollSnap 一致）。
 enum ScrollOffsetEstimator {
 
@@ -26,10 +26,8 @@ enum ScrollOffsetEstimator {
         var ignoreRightRatio: Double = 0.04
         /// 行内最大最小差不少于它才算「有纹理」
         var textureThreshold: UInt8 = 6
-        /// 丢行后的行误差不超过它算匹配上
+        /// 行误差（中位数）不超过它算匹配上
         var acceptError: Double = 6
-        /// 丢掉最差的多少比例的行
-        var dropWorstRatio: Double = 1.0 / 3.0
         /// 至少要有这么多对有纹理的重叠行才敢下结论
         var minTexturedRows = 8
         /// 粗搜留下多少个候选去精搜
@@ -79,7 +77,7 @@ enum ScrollOffsetEstimator {
         scored.reserveCapacity(maxOffset - minOffset + 1)
         for offset in minOffset...maxOffset {
             guard let err = rowError(narrowPrev, narrowCur, offset: offset, usable: narrowPrev.width,
-                                     textured: narrowPrevTextured, dropWorstRatio: 0, config: config) else { continue }
+                                     textured: narrowPrevTextured, config: config) else { continue }
             scored.append((offset, err))
         }
         guard !scored.isEmpty else { return nil }
@@ -87,11 +85,13 @@ enum ScrollOffsetEstimator {
         // 最好的几个候选，各带邻域到原图上精搜
         let top = scored.sorted { $0.error < $1.error }.prefix(config.candidateCount)
         var verified: [(offset: Int, error: Double)] = []
+        var seen = Set<Int>()
         for entry in top {
-            for candidate in neighbourhood(entry.offset, radius: 2) {
-                if let (offset, err) = verify(candidate, previous: previous, current: current,
-                                               usable: usable, prevTextured: prevTextured, config: config) {
-                    verified.append((offset, err))
+            for candidate in neighbourhood(entry.offset, radius: 2) where !seen.contains(candidate) {
+                seen.insert(candidate)
+                if let result = verify(candidate, previous: previous, current: current,
+                                       usable: usable, prevTextured: prevTextured, config: config) {
+                    verified.append(result)
                 }
             }
         }
@@ -174,7 +174,7 @@ enum ScrollOffsetEstimator {
     /// 某个偏移下的误差：重叠区里每一对「previous 侧有纹理」的行各算一个平均绝对差，
     /// 丢掉最差的 `dropWorstRatio` 之后取平均。有效行不够返回 nil。
     private static func rowError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
-                                 textured: Set<Int>, dropWorstRatio: Double, config: Config) -> Double? {
+                                 textured: Set<Int>, config: Config) -> Double? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minTexturedRows else { return nil }
         var counted: [Double] = []
@@ -191,7 +191,7 @@ enum ScrollOffsetEstimator {
             counted.append(Double(sum) / Double(usable))
         }
         guard counted.count >= config.minTexturedRows else { return nil }
-        return trimAndMean(counted, dropWorstRatio: dropWorstRatio)
+        return median(counted)
     }
 
     /// 在原图上校验一个候选偏移。返回 (偏移, 误差)，不匹配返回 nil
@@ -199,16 +199,18 @@ enum ScrollOffsetEstimator {
                                usable: Int, prevTextured: Set<Int>, config: Config) -> (offset: Int, error: Double)? {
         guard abs(offset) < previous.height - config.minTexturedRows else { return nil }
         guard let err = rowError(previous, current, offset: offset, usable: usable,
-                                 textured: prevTextured, dropWorstRatio: config.dropWorstRatio, config: config) else { return nil }
+                                 textured: prevTextured, config: config) else { return nil }
         return err <= config.acceptError ? (offset, err) : nil
     }
 
-    /// 丢掉最差的一定比例后取平均
-    private static func trimAndMean(_ values: [Double], dropWorstRatio: Double) -> Double {
+    /// 中位数，不是均值：固定导航栏、GIF、光标闪烁会让少数行的误差很大，
+    /// 均值会被它们拉过去；中位数只看「过半数行对不对得上」，少数行怎么坏都不影响——
+    /// 导航栏占三成还是四成都一样，不用像按比例丢行那样去猜它有多大。
+    /// 代价是对「空白页碰巧对上」没有免疫力，所以 texturedRows 的门槛要守住。
+    private static func median(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return .infinity }
         let sorted = values.sorted()
-        let keep = max(1, sorted.count - Int(Double(sorted.count) * dropWorstRatio))
-        let kept = sorted.prefix(keep)
-        return kept.reduce(0, +) / Double(kept.count)
+        let n = sorted.count
+        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2
     }
 }

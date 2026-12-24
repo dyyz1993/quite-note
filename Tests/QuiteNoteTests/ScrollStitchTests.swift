@@ -119,6 +119,40 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
     }
 
+    func testHugeFixedHeaderStillWorks() {
+        // 固定栏占到 45%：选「中位数」而不是「按比例丢行」就是为了这种情形——
+        // 导航栏多大都不用猜，过半数行对得上就行
+        let header = 90
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 30, height: frameHeight)
+        for x in 0..<width {
+            for y in 0..<header {
+                // 导航栏不是纯色：有文字、有图标，所以「有纹理」但对不上
+                prev.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
+                cur.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 30)
+    }
+
+    func testMostlyBlankFrameWithSmallContentIsNotMisjudged() {
+        // 中位数的代价：大面积空白时容易碰巧对上。守住 texturedRows 的门槛——
+        // 一帧只有中间一小块有内容（其余纯白），有纹理的行不够多，不该下结论
+        var a = [UInt8](repeating: 255, count: width * frameHeight)
+        var b = [UInt8](repeating: 255, count: width * frameHeight)
+        for x in 40..<80 {
+            for y in 95..<105 {           // 只有一块 10 行高的内容
+                a[y * width + x] = UInt8(x % 200)
+                b[y * width + x] = UInt8((x + 1) % 200)
+            }
+        }
+        XCTAssertNil(ScrollOffsetEstimator.estimate(
+            previous: GrayImage(width: width, height: frameHeight, pixels: a),
+            current: GrayImage(width: width, height: frameHeight, pixels: b)),
+            "只有 10 行有纹理，不够下结论")
+    }
+
     func testFixedFooterDoesNotBreakOffset() {
         let page = makePage(width: width, height: 2000)
         var prev = crop(page, top: 0, height: frameHeight)
