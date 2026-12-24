@@ -1,0 +1,51 @@
+name: "Probe: SwiftPM intermediates layout (hosted macOS)"
+
+# 一次性诊断（issue #260）：CI 从自托管 runner 挪到 GitHub 托管 macOS 之后，发版构建里
+# tools/build_app_intents_metadata.sh 在 .build 下找不到 *.swiftconstvalues。把托管机上默认工具链编出来的
+# 中间产物的真实位置打出来，照着改脚本的查找逻辑；改完就删掉这个文件。
+#
+# 推送前跑 python3 tools/validate_workflow_structure.py。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: "Probe intermediates layout (GitHub-hosted ${{ matrix.image }})"
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Release 构建（只要中间产物，不签名不打包）
+        run: |
+          set -o pipefail
+          swift build -c release 2>&1 | tail -5
+
+      - name: 中间产物的真实位置
+        run: |
+          echo "== *.swiftconstvalues"
+          find .build -name '*.swiftconstvalues' | head -30
+          echo "== 叫 Objects* 的目录"
+          find .build -type d -name 'Objects*' | head -30
+          echo "== .build 顶层"
+          ls -la .build
+          echo "== 各 triple 目录的下一层"
+          find .build -mindepth 2 -maxdepth 3 -not -path '*/checkouts/*' -not -path '*/repositories/*' -not -path '*/artifacts/*' | head -60
+          echo "== 按脚本现在的找法"
+          find .build -type f -name '*.swiftconstvalues' -path '*QuiteNote.build/Release/*' | head -5
+          echo "== 脚本的自测入口"
+          QN_INTENTS_DISCOVERY_ONLY=1 bash tools/build_app_intents_metadata.sh "$GITHUB_WORKSPACE" /tmp/none arm64 || echo "（脚本没找到，看上面的真实位置）"
