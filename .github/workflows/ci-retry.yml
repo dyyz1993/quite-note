@@ -4,9 +4,14 @@ name: "CI: retry hosted jobs that were never acquired"
 # 高峰时段排队满约 15 分钟还没分到机器的 job 会被 GitHub 直接取消，当天下午 24 个里 13 个，
 # GitHub 自己不会重试）。
 #
-# 每 20 分钟扫一次最近两小时更新过的 run：有「一步没跑就被取消」的 job、分支没有新提交、
-# 这个 run 还没跑满三趟的，对它重跑失败的 job。
-# 定时 workflow 只从默认分支触发：合并进 main 之后才生效。
+# 扫最近两小时更新过的 run：有「一步没跑就被取消」的 job、分支没有新提交、
+# 这个 run 还没跑满八趟的，对它重跑失败的 job。
+#
+# 两种触发，主要靠第二种：
+# - workflow_run：Tests / Build macOS App / UI Smoke 任何一个跑完就扫一遍。没被接走的 job 被取消时，
+#   它所在的 run 也就结束了，紧接着就能重跑。workflow_run 用的是默认分支上的这份文件和代码
+# - schedule：兜底。2026-12-24 实测 GitHub 的定时触发很不可靠——心跳工作流写的是每小时，
+#   18 小时里只触发了 3 次；这份的第一跳（19:20）也没来。别指望它
 #
 # 改这个文件：推送前跑 python3 tools/validate_workflow_structure.py
 #           和 python3 -m unittest tools/test_ci_retry_unacquired.py
@@ -15,6 +20,14 @@ on:
   schedule:
     - cron: "*/20 * * * *"
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Tests", "Build macOS App", "UI Smoke"]
+    types: [completed]
+
+# 几个工作流前后脚跑完会连着来几轮：只留最新的那一轮，正在跑的那轮被取消也无妨（重跑接口是幂等的，下一轮接着扫）
+concurrency:
+  group: ci-retry
+  cancel-in-progress: true
 
 permissions:
   actions: write
@@ -29,7 +42,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: 扫最近的 run，重跑没被接走的
-        run: python3 tools/ci_retry_unacquired.py --since-minutes 120
+        run: python3 tools/ci_retry_unacquired.py --since-minutes 120 --max-attempts 8
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
