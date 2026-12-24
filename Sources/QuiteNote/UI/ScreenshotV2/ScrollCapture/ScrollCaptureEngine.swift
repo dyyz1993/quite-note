@@ -13,8 +13,17 @@ import ScreenCaptureKit
 /// 光标不截（否则指针会出现在长图里）。
 ///
 /// 线程模型：start/stop 由 MainActor 发起；帧回调在 SCK 的队列上；最新帧的槽用锁保护。
+/// 帧源：处理器从这里取「最新的一帧」。引擎实现它；单测给假的
 @available(macOS 14.0, *)
-final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
+protocol ScrollFrameSource: AnyObject {
+    /// 取走最新的帧（取走即清）。没有新帧返回 nil
+    func takeLatestFrame() -> CGImage?
+    /// 出事时把最近几帧存盘（没开诊断时是空操作）
+    func dumpRecentFrames(reason: String)
+}
+
+@available(macOS 14.0, *)
+final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, ScrollFrameSource {
 
     struct Parameters {
         let display: SCDisplay

@@ -40,8 +40,8 @@ final class ScrollFrameProcessor {
         }
     }
 
-    /// 取一帧来处理。引擎的「取走即清」保证了不会重复处理同一帧
-    func processNext(from engine: ScrollCaptureEngine) {
+    /// 取一帧来处理。帧源的「取走即清」保证了不会重复处理同一帧
+    func processNext(from engine: ScrollFrameSource) {
         queue.async { [weak self] in
             guard let self, !self.stopped, !self.isProcessing, let stitcher = self.stitcher else { return }
             self.isProcessing = true
