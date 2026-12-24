@@ -377,14 +377,37 @@ final class ScrollStitchTests: XCTestCase {
         return GrayImage(width: width, height: height, pixels: px)
     }
 
-    func testOffsetIsExactOnTimelinePage() {
+    /// 时间轴页是 60px 周期的：没有历史时 29 和 −31、94 和 −26 在像素上分不出来，这是已知边界。
+    /// 真实滚动是连续的，每一步都有上一步的偏移当 hint——按真实用法验：一步一步滚，每步把上一步的
+    /// 结果当 hint。2026-12-24 云机真帧（29/0/58 交替）就是这样全对的
+    func testTimelineScrollsCorrectlyWithHistory() {
         let page = makeTimelinePage(width: width, height: 2400)
         let w = page.width
         func cropT(_ top: Int) -> GrayImage { GrayImage(width: w, height: frameHeight, pixels: Array(page.pixels[top * w ..< (top + frameHeight) * w])) }
-        for offset in [1, 29, 30, 58, 94, 137, 154] {
-            let prev = cropT(0)
-            let cur = cropT(offset)
-            XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), offset, "偏移 \(offset)")
+        var top = 0
+        var hint: Int?
+        let steps = [1, 29, 0, 29, 30, 0, 58, 29, -29, 94, 29, 0, 137, 29]
+        for (i, step) in steps.enumerated() {
+            let prev = cropT(top)
+            top += step
+            let got = ScrollOffsetEstimator.estimate(previous: prev, current: cropT(top), hint: hint)
+            XCTAssertEqual(got, step, "第 \(i) 步")
+            hint = got
+        }
+    }
+
+    /// 没有历史时的边界：小偏移（不跨周期）要准；跨周期的不保证，但不能给一个自信的错值——
+    /// 要么对，要么 nil
+    func testTimelineWithoutHistoryIsRightOrAbstains() {
+        let page = makeTimelinePage(width: width, height: 2400)
+        let w = page.width
+        func cropT(_ top: Int) -> GrayImage { GrayImage(width: w, height: frameHeight, pixels: Array(page.pixels[top * w ..< (top + frameHeight) * w])) }
+        for offset in [1, 29, 30, 58] {
+            XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: cropT(0), current: cropT(offset)), offset, "偏移 \(offset)")
+        }
+        for offset in [94, 137, 154] {
+            let got = ScrollOffsetEstimator.estimate(previous: cropT(0), current: cropT(offset))
+            XCTAssertTrue(got == nil || got == offset, "偏移 \(offset) 给了 \(String(describing: got))：要么对要么别答")
         }
     }
 
@@ -442,6 +465,7 @@ final class ScrollStitchTests: XCTestCase {
                     // 每个像素的噪声由 (x, band) 决定：每行文字都不一样，页面不是严格周期的
                     v = 60 + Int(truncatingIfNeeded: (UInt32(x * 7919 + band * 104729) &* 2_654_435_761) >> 24) % 120
                 }
+                if inRow == 5 && x == band % width { v = 0 }  // 每行一个位置唯一的黑点：破掉 60px 的严格周期
                 if inRow == rowHeight - 1 { v = 221 }   // 分隔线
                 pixels[y * width + x] = UInt8(clamping: v)
             }

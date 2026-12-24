@@ -42,9 +42,10 @@ enum ScrollOffsetEstimator {
         /// 几条线碰巧对上就是「零错配」——2026-12-24 实锤：真偏移 94 重叠 106 行、前景 294 像素，
         /// 被固定的 400 像素门槛否掉，3.6% 错配的假偏移 −26 成了赢家）
         var minForegroundRatio: Double = 0.005
-        /// 除此之外至少要有这么多前景像素。两帧几乎全白、只有十来行一小块内容时，
-        /// 偏移 0 会「赢」（别的偏移前景太少被否）——证据这么少不该下结论，返回 nil
-        var minForegroundPixels = 400
+        /// 除此之外至少要有这么多前景像素
+        var minForegroundPixels = 60
+        /// 整帧的前景像素至少占这个比例，否则是纯色页，不比（见 estimate 里的帧级门槛）
+        var minFrameForegroundRatio: Double = 0.005
         /// 重叠区里至少要有这么多个有纹理的行才敢比（极小选区也不至于拿两三行下结论）
         var minVoterRows = 24
         /// 粗搜留下多少个候选去精搜
@@ -85,6 +86,15 @@ enum ScrollOffsetEstimator {
         let curBg = backgrounds(of: current, usable: usable)
         // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，上限 1/3（再大就是真没动）
         let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, usable: usable, config: config)
+
+        // 帧级门槛：整帧前景像素占比太低就是纯色页，别往下算了。
+        // 没有这一条，两帧几乎全白时偏移 0 会「赢」——别的偏移前景太少被否，只剩它
+        // （testMostlyBlankFrame / testReturnsNilOnBlankFrames 实测）
+        let prevForeground = foregroundCount(of: previous, backgrounds: prevBg, usable: usable, config: config)
+        let curForeground = foregroundCount(of: current, backgrounds: curBg, usable: usable, config: config)
+        let framePixels = Double(height * usable)
+        guard Double(prevForeground) >= framePixels * config.minFrameForegroundRatio,
+              Double(curForeground) >= framePixels * config.minFrameForegroundRatio else { return nil }
 
         // 同一个偏移只评一次；记住前两名
         var seen = Set<Int>()
@@ -204,6 +214,21 @@ enum ScrollOffsetEstimator {
             out[y] = (best << 4) + 8
         }
         return out
+    }
+
+    /// 整帧有多少前景像素（偏离该行背景的）
+    private static func foregroundCount(of image: GrayImage, backgrounds: [Int], usable: Int, config: Config) -> Int {
+        var n = 0
+        for y in 0..<image.height {
+            let base = y * image.width
+            let bg = backgrounds[y]
+            var x = 0
+            while x < usable {
+                if abs(Int(image.pixels[base + x]) - bg) >= Int(config.textureThreshold) { n += 1 }
+                x += 2
+            }
+        }
+        return n * 2
     }
 
     /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行。
