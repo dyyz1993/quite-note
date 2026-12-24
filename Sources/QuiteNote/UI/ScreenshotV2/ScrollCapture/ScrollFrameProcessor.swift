@@ -22,8 +22,18 @@ final class ScrollFrameProcessor {
     private var processedFrames = 0
     private var isProcessing = false
     private var stopped = false
+    /// 跟丢之后一次尝试至少歇多久（秒）；再按这次尝试花的时间乘 `lostCooldownFactor`
+    static let lostCooldownMinimum: CFTimeInterval = 0.1
+    static let lostCooldownFactor: CFTimeInterval = 4
+    /// 歇着的时候隔多久看一眼到点没有（不取帧）
+    static let lostCooldownPoll: TimeInterval = 0.05
+
     /// 处理完一帧回调（queue 上）：控制器用它驱动循环——处理期间来的帧别漏掉
     var onSnapshot: ((Snapshot) -> Void)?
+    /// 跟丢之后，到这个时间点之前不再碰帧源（queue 上）。见 lostCooldown
+    private var lostCooldownUntil: CFAbsoluteTime = 0
+    /// 时钟（queue 上读）。单测换成假的，降频的判定就是确定的
+    var now: () -> CFAbsoluteTime = { CFAbsoluteTimeGetCurrent() }
     /// 「空了，可以再喂一帧」（queue 上）。**只在处理完一帧之后叫**；取不到帧时不叫——
     /// 以前取不到也叫，控制器立刻再喂、又取不到、又叫，整个会话都在空转，吃掉约一个核，
     /// 画面静止时也一样（2026-12-24 发布前审查实锤）。新帧到了由引擎的 onFrame 叫控制器来喂
@@ -37,6 +47,7 @@ final class ScrollFrameProcessor {
             self?.processedFrames = 0
             self?.isProcessing = false
             self?.stopped = false
+            self?.lostCooldownUntil = 0
             self?.onIdle?()
         }
     }
@@ -45,12 +56,23 @@ final class ScrollFrameProcessor {
     func processNext(from source: ScrollFrameSource) {
         queue.async { [weak self] in
             guard let self, !self.stopped, !self.isProcessing, let stitcher = self.stitcher else { return }
+            // 跟丢期间降频（2026-12-24 云机实锤：选区下面有动画 / 视频时每一帧都全量搜，处理队列一直满的、
+            // 吃掉一个核，可这时候反正什么都拼不上）。一次尝试花了多久，接下来至少空它的四倍再试，
+            // 最多占两成 CPU；帧留在槽里不动，到时候再来取（中间来了新帧就取最新的）
+            if stitcher.isLost, self.now() < self.lostCooldownUntil {
+                self.queue.asyncAfter(deadline: .now() + Self.lostCooldownPoll) { [weak self] in self?.processNext(from: source) }
+                return
+            }
+            let started = self.now()
             guard let frame = source.takeLatestFrame() else { return }   // 没帧：等引擎通知，不空转
             self.isProcessing = true
             defer { self.isProcessing = false }
             guard let (gray, rgba) = ScrollFrameConverter.convert(frame) else { return }
             var s = stitcher
             let outcome = s.push(gray: gray, colorBytes: rgba)
+            if s.isLost {
+                self.lostCooldownUntil = self.now() + max(Self.lostCooldownMinimum, (self.now() - started) * Self.lostCooldownFactor)
+            }
             self.stitcher = s
             self.processedFrames += 1
             // 出事现场：判了「往回」或「跟丢」就把最近 24 帧存下来（没设 dumpDir 时是空操作）。

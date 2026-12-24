@@ -150,6 +150,7 @@ final class ScrollCaptureController: ObservableObject {
                 guard self.startGate.isCurrent(token) else { return }
                 self.processor.prepare(width: pixelWidth, frameHeight: pixelHeight, pixelScale: scale)
                 self.phase = .capturing
+                DiagnosticCenter.info("ScrollCapture", "起流完成，开始采集")
                 // 起流期间已经到了的帧没人取过（那时还不让喂）：先取一次
                 self.pump()
             } catch is CancellationError {
@@ -192,6 +193,7 @@ final class ScrollCaptureController: ObservableObject {
 
     /// 用户按 Esc / 点完成：出图。「启动中」也能按——这一轮起流作废，回调回来也不会再启动
     func finish() {
+        DiagnosticCenter.info("ScrollCapture", "结束会话，当前阶段 \(Self.name(of: phase))")
         guard isActive else { return }
         phase = .finishing
         let screen = sessionScreen
@@ -360,6 +362,7 @@ final class ScrollCaptureController: ObservableObject {
         removeEscapeMonitor()
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return event }
+            DiagnosticCenter.info("ScrollCapture", "Esc（本 App 在前台）")
             Task { @MainActor in self?.finish() }
             return nil
         }
@@ -377,6 +380,7 @@ final class ScrollCaptureController: ObservableObject {
     static var scrollEscapeHotkey: (install: () -> Bool, remove: () -> Void) = (
         install: {
             GlobalHotkeyManager.shared.register(key: "esc", modifiers: [], id: escapeHotkeyID) {
+                DiagnosticCenter.info("ScrollCapture", "Esc（全局热键，在别的 App 里按的）")
                 Task { @MainActor in ScrollCaptureController.shared.finish() }
             }
         },
@@ -384,6 +388,15 @@ final class ScrollCaptureController: ObservableObject {
             GlobalHotkeyManager.shared.unregister(id: escapeHotkeyID)
         }
     )
+
+    private nonisolated static func name(of phase: Phase) -> String {
+        switch phase {
+        case .idle: return "空闲"
+        case .starting: return "启动中"
+        case .capturing: return "采集中"
+        case .finishing: return "收尾中"
+        }
+    }
 
     private func beginSessionActivity() {
         guard sessionActivity == nil else { return }

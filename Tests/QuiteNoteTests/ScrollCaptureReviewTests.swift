@@ -281,8 +281,16 @@ final class ScrollFrameProcessorTests: XCTestCase {
     /// 假的帧源：往里塞帧，处理器来取
     private final class FakeFrameSource: ScrollFrameSource {
         var frames: [CGImage] = []
+        /// takeLatestFrame 被调了几次（包括没取到帧的）
         var takes = 0
-        func takeLatestFrame() -> CGImage? { takes += 1; return frames.isEmpty ? nil : frames.removeFirst() }
+        /// 真正交出去几帧
+        var served = 0
+        func takeLatestFrame() -> CGImage? {
+            takes += 1
+            guard !frames.isEmpty else { return nil }
+            served += 1
+            return frames.removeFirst()
+        }
         func dumpRecentFrames(reason: String) {}
     }
 
@@ -371,5 +379,54 @@ final class ScrollFrameProcessorTests: XCTestCase {
         // 第 2、3 帧：连续对不上 1 次、2 次——不算丢；第 4 帧：3 次，算丢
         XCTAssertEqual(lostFlags.dropFirst().filter { !$0 }.count, 2, "前两帧对不上不算丢：\(lostFlags)")
         XCTAssertEqual(lostFlags.last, true, "连续第三帧对不上才算丢：\(lostFlags)")
+    }
+
+    /// 跟丢之后降频：对不上的时候每次都是全量搜，很贵，连着来会把处理队列打满（2026-12-24 云机实锤：
+    /// 选区下面有动画，Dev 包一个核被吃满）。跟丢期间没到点之前不碰帧源——帧留在槽里；到点了照常取
+    func testLostStitcherBacksOffBeforeTouchingTheFrameSource() {
+        let processor = ScrollFrameProcessor()
+        let source = FakeFrameSource()
+        var clock: CFAbsoluteTime = 1000
+        processor.now = { clock }
+        processor.prepare(width: width, frameHeight: frameHeight)
+        let prepared = expectation(description: "prepare")
+        processor.onIdle = { prepared.fulfill() }
+        wait(for: [prepared], timeout: 5)
+        processor.onIdle = {}
+
+        // 第一帧正常，再三帧对不上 → 跟丢
+        let four = expectation(description: "4 frames")
+        four.expectedFulfillmentCount = 4
+        let fifth = expectation(description: "5th frame")
+        var processed = 0
+        // 一个回调从头数到底（中途换回调会漏数）
+        processor.onSnapshot = { _ in
+            processed += 1
+            if processed <= 4 { four.fulfill() }
+            if processed == 5 { fifth.fulfill() }
+        }
+        source.frames = [cgImage(pagePixels(top: 0), width: width, height: frameHeight)]
+        for _ in 0..<3 { source.frames.append(cgImage(pagePixels(top: 9000 + Int.random(in: 0..<50)), width: width, height: frameHeight)) }
+        for _ in 0..<4 { processor.processNext(from: source) }
+        wait(for: [four], timeout: 10)
+        XCTAssertEqual(source.takes, 4)
+
+        // 没到点：处理器不取帧（同一个串行队列上排在它后面的一块跑完时再数，顺序是确定的）
+        func servedAfterQueueDrains() -> Int {
+            var served = 0
+            let drained = expectation(description: "queue drained")
+            processor.preview(maxHeight: 10) { _ in served = source.served; drained.fulfill() }
+            wait(for: [drained], timeout: 5)
+            return served
+        }
+        source.frames = [cgImage(pagePixels(top: 40), width: width, height: frameHeight)]
+        processor.processNext(from: source)
+        XCTAssertEqual(servedAfterQueueDrains(), 4, "跟丢期间没到点就去取帧了")
+
+        // 到点了：照常取、照常处理，而且这一帧只交出来一次
+        clock += 1
+        processor.processNext(from: source)
+        wait(for: [fifth], timeout: 10)
+        XCTAssertEqual(servedAfterQueueDrains(), 5, "到点后第 5 帧应该恰好交出来一次")
     }
 }
