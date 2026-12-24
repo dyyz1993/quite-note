@@ -361,6 +361,9 @@ final class ScrollStitchTests: XCTestCase {
     /// 2026-12-24 云机实锤：真实滚 29，估计器给 −407——因为几乎每个偏移的行误差都是 0，
     /// 粗搜按误差排序取候选时真偏移挤不进去
     private func makeTimelinePage(width: Int, height: Int) -> GrayImage {
+        // 宽度要够横线展开：120 宽时横线全被截成 34px、彼此一样，整页成严格 60px 周期，
+        // 29 和 −31 在像素上无法区分（不是算法问题）。真机页面 420 宽有十几种长度
+        let width = max(width, 240)
         var px = [UInt8](repeating: 250, count: width * height)
         for y in 0..<height {
             px[y * width + 79] = 100; px[y * width + 80] = 100      // 竖轴
@@ -376,9 +379,11 @@ final class ScrollStitchTests: XCTestCase {
 
     func testOffsetIsExactOnTimelinePage() {
         let page = makeTimelinePage(width: width, height: 2400)
-        for offset in [1, 29, 30, 58, 94, 137] {
-            let prev = crop(page, top: 0, height: frameHeight)
-            let cur = crop(page, top: offset, height: frameHeight)
+        let w = page.width
+        func cropT(_ top: Int) -> GrayImage { GrayImage(width: w, height: frameHeight, pixels: Array(page.pixels[top * w ..< (top + frameHeight) * w])) }
+        for offset in [1, 29, 30, 58, 94, 137, 154] {
+            let prev = cropT(0)
+            let cur = cropT(offset)
             XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), offset, "偏移 \(offset)")
         }
     }
@@ -386,13 +391,15 @@ final class ScrollStitchTests: XCTestCase {
     /// 时间轴页 + 下上下：成品必须和页面逐像素一致（竖线不能断）
     func testStitchedTimelineMatchesPageAfterScrollBackAndForth() {
         let page = makeTimelinePage(width: width, height: 2400)
-        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
-        stitcher.push(gray: crop(page, top: 0, height: frameHeight), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
+        let w = page.width
+        func cropT(_ top: Int) -> GrayImage { GrayImage(width: w, height: frameHeight, pixels: Array(page.pixels[top * w ..< (top + frameHeight) * w])) }
+        var stitcher = ScrollStitcher(width: w, frameHeight: frameHeight)
+        stitcher.push(gray: cropT(0), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
         var top = 0
         let steps = Array(repeating: 29, count: 18) + Array(repeating: -29, count: 6) + Array(repeating: 29, count: 10)
         for step in steps {
             top += step
-            _ = stitcher.push(gray: crop(page, top: top, height: frameHeight), colorBytes: rgbaRows(page, from: top, count: frameHeight))
+            _ = stitcher.push(gray: cropT(top), colorBytes: rgbaRows(page, from: top, count: frameHeight))
         }
         guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
         let expectedHeight = top + frameHeight
@@ -432,9 +439,8 @@ final class ScrollStitchTests: XCTestCase {
                 // 每行文字占 20..58 这一段（模拟 #123 行 · 滚动截图测试 item-123）
                 if inRow >= 20 && inRow <= 40 && x >= 24 && x <= 380 {
                     state = state &* 1_664_525 &+ 1_013_904_223
-                    v = 60 + Int(truncatingIfNeeded: state >> 24) % 120
-                    // 让每个 band 的文字不一样
-                    if (x / 7 + band * 13) % 3 == 0 { v = 30 }
+                    // 每个像素的噪声由 (x, band) 决定：每行文字都不一样，页面不是严格周期的
+                    v = 60 + Int(truncatingIfNeeded: (UInt32(x * 7919 + band * 104729) &* 2_654_435_761) >> 24) % 120
                 }
                 if inRow == rowHeight - 1 { v = 221 }   // 分隔线
                 pixels[y * width + x] = UInt8(clamping: v)
