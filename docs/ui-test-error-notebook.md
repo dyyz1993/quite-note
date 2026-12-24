@@ -602,3 +602,28 @@
 - Prevention: 依赖的守护进程开跑前探活，**探活别写成 `… | grep -q`**（这条命令吐 1.7 MB，`grep -q` 一匹配就关管道，命令吃 SIGPIPE，`pipefail` 下活着也判成死的）；回执要查，别让工具坏了变成产品用例变红。守护进程不在时跑出来的那几轮不作数
 - Evidence: issue #235（两轮对照的逐项耗时）；账本 ERR-20261210-004 的复发记录
 - Status: fixed（套件 1.12.0）
+
+## 2026-12-25 · 冒烟 runner 没了之后恢复：注册卡在「already configured」，闸门被一条看不见的「后台项目已添加」挡住
+- Symptom: 仓库里没有任何自托管 runner（#261 之后），冒烟 job 一直不排队。在 xyz-mac 上重新注册时 `config.sh` 报 `Cannot configure the runner because it is already configured`；注册好以后 `check_host_idle.py` 一直报「屏幕上有别的应用的窗口：通知中心的通知横幅（1 个）」，而 `screencapture` 截出来的屏幕是干净的
+- Root cause: ① 旧注册的凭据有四份文件（`.runner`、`.credentials`、`.credentials_rsaparams`、`.runner_migrated`），只挪开前两份不够；② 通知中心在屏的整屏画布背后是一条 `BTMNotificationAgent` 的固定提醒（「后台项目已添加 — GoogleUpdater」，Chrome 的更新器留下的），**ssh 里的 `screencapture` 没有屏幕录制权限时只拍得到桌面和菜单栏，别的进程的窗口一律拍不到**——截图干净不等于屏幕干净；通知中心的辅助功能树在 Ventura 上是 `AXOpaqueProviderGroup`，也读不到内容
+- Fix: 四份文件全挪开再注册，`./svc.sh start` 起服务，`gh variable set UI_SMOKE_ENABLED --body true`；看真实屏幕改用 `cua-driver call get_desktop_state`（驱动有屏幕录制权限），确认是那条提醒后点掉它（会打开「系统设置 → 登录项」，再退出），等 120 秒输入计时过了闸门放行（#262）
+- Prevention: 闸门报「通知中心的横幅」而截图里看不见时，先用驱动截图或系统日志（`log show --predicate 'process == "NotificationCenter"'` 里的 `displaying as alert`）确认是什么，别信 ssh 的 `screencapture`；**优先用现成的 `peek_notification.py` / `close_background_item_notice.py`**，别点横幅本体
+- Evidence: #262；账本 ERRORS.md 的 2026-12-25 段；`~/.agents/docs/gha-selfhosted-runner.md`
+- Status: fixed
+
+## 2026-12-25 · 冒烟 12/12 全过，job 却报「GUI smoke launcher did not finish」
+- Symptom: PR #259 的冒烟 report.md 是 PASS、12 条全过，`run_ui_smoke.sh` 以 BLOCKED 退出
+- Root cause: 等启动器回执的时限写死 300 秒。测试机当时被别的会话拿去编 Rust（4 核负载 5~8、交换区 1.3G），整套跑了 338 秒（`screenshot-toolbar` 一条就 124 秒），回执比时限晚 38 秒写出来
+- Fix: 等待改成看进度——时间线文件在长就接着等，最多 `QN_SMOKE_MAX_WAIT`（默认 1200 秒）；`QN_SMOKE_STALL`（默认 300 秒）没有新动静才算卡住（PR #259 的 `88ad18c`）
+- Prevention: 冒烟「超时」先看测试机负载和 `timeline.jsonl` 的相邻间隔，是机器慢就别动套件；等待别的进程干活时别用固定秒数，看它的进度
+- Evidence: run 51664430296（红的那一轮，报告 PASS）；run 51669756120（修后 12/12）
+- Status: fixed
+
+## 2026-12-25 · 为了新按钮改的冒烟常量，在 macOS 13 的测试机上直接红
+- Symptom: 恢复冒烟后的第一轮，`screenshot-toolbar`、`screenshot-text` 都报「主栏右端出屏（录制钮 1332）」，画面其实是对的
+- Root cause: 工具栏新加了滚动截图钮（#258），我把 `RECORD_TO_RIGHT_EDGE` 从 99 改成 145；但那个钮只在 macOS 14+ 显示，测试机是 macOS 13.7.8，工具栏里没有它。改的时候冒烟没地方跑，我也没把这条标成「没验」
+- Fix: 常量按系统版本取值（macOS 13 是 99，14+ 是 145，PR #259 的 `47785d2`）
+- Prevention: 改冒烟里按像素量的常量，要么当场在测试机上跑那一条，要么在提交说明和汇报里写明「没验」；按钮 / 菜单项带系统版本条件的，先看目标机器的版本
+- Evidence: 账本 ERR-20261225-003
+- Status: fixed
+
