@@ -1,8 +1,10 @@
 name: "Probe: SwiftPM intermediates layout (hosted macOS)"
 
 # 一次性诊断（issue #260）：CI 从自托管 runner 挪到 GitHub 托管 macOS 之后，发版构建里
-# tools/build_app_intents_metadata.sh 在 .build 下找不到 *.swiftconstvalues。把托管机上默认工具链编出来的
-# 中间产物的真实位置打出来，照着改脚本的查找逻辑；改完就删掉这个文件。
+# tools/build_app_intents_metadata.sh 在 .build 下找不到 *.swiftconstvalues。
+# 2026-12-24 第一轮已知：macos-26（Xcode 26.6）单架构 swift build 之后 .build 里没有这类文件；
+# 通用架构（--arch x86_64 --arch arm64）有，在 Intermediates.noindex 下。这一轮找单架构的到底在哪、
+# 或者换构建系统能不能让它出来。改完脚本文就删掉这个文件。
 #
 # 推送前跑 python3 tools/validate_workflow_structure.py。
 # 触发：只在这个文件改动并推到 ci/github-hosted-runners 时（workflow_dispatch 的工作流要先在默认分支上才认得）。
@@ -17,13 +19,9 @@ permissions:
 
 jobs:
   probe:
-    name: "Probe intermediates layout (GitHub-hosted ${{ matrix.image }})"
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [macos-15, macos-26]
+    name: "Probe intermediates layout (GitHub-hosted macos-26)"
+    runs-on: macos-26
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -32,23 +30,31 @@ jobs:
           xcode-select -p
           xcodebuild -version
           swift --version
+          swift build --help 2>&1 | grep -A4 -- --build-system || true
 
-      - name: Release 构建（只要中间产物，不签名不打包）
+      - name: 常规 release 构建（swiftbuild，默认）
         run: |
           set -o pipefail
-          swift build -c release 2>&1 | tail -5
+          swift build -c release 2>&1 | tail -3
 
       - name: 中间产物的真实位置
         run: |
-          echo "== *.swiftconstvalues"
-          find .build -name '*.swiftconstvalues' | head -30
-          echo "== 叫 Objects* 的目录"
-          find .build -type d -name 'Objects*' | head -30
-          echo "== .build 顶层"
-          ls -la .build
-          echo "== 各 triple 目录的下一层"
-          find .build -mindepth 2 -maxdepth 3 -not -path '*/checkouts/*' -not -path '*/repositories/*' -not -path '*/artifacts/*' | head -60
+          echo "== .build 里所有 swiftconstvalues（跟符号链接）"
+          find -L .build -name '*.swiftconstvalues' | head -20
+          echo "== QuiteNote.build 往下 4 层"
+          find .build/arm64-apple-macosx/release/QuiteNote.build -maxdepth 4 | head -40
+          echo "== .build 里名字带 const 或 Intermediates 的"
+          find .build \( -iname '*const*' -o -iname '*Intermediates*' \) | head -20
+          echo "== home / 临时目录里这次新建的 swiftconstvalues"
+          find "$HOME" /private/tmp /private/var/folders -name '*.swiftconstvalues' -mmin -40 2>/dev/null | head -20
           echo "== 按脚本现在的找法"
-          find .build -type f -name '*.swiftconstvalues' -path '*QuiteNote.build/Release/*' | head -5
-          echo "== 脚本的自测入口"
           QN_INTENTS_DISCOVERY_ONLY=1 bash tools/build_app_intents_metadata.sh "$GITHUB_WORKSPACE" /tmp/none arm64 || echo "（脚本没找到，看上面的真实位置）"
+
+      - name: native 构建系统（另开一个 scratch）
+        run: |
+          set -o pipefail
+          swift build -c release --build-system native --scratch-path "$RUNNER_TEMP/native-build" 2>&1 | tail -3
+          echo "== native 的 swiftconstvalues"
+          find "$RUNNER_TEMP/native-build" -name '*.swiftconstvalues' | head -10
+          echo "== 脚本在 native 的产物里能不能找到"
+          QN_INTENTS_SEARCH_ROOT="$RUNNER_TEMP/native-build" QN_INTENTS_DISCOVERY_ONLY=1 bash tools/build_app_intents_metadata.sh "$GITHUB_WORKSPACE" /tmp/none arm64 || echo "（native 里也没找到）"
