@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import ScreenCaptureKit
 
 /// 滚动截图会话的编排者：从截图会话接手选区 → 起采集 → 后台拼 → 实时预览 → 结束出图。
 ///
