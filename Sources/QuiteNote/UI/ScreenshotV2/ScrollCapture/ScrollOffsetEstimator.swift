@@ -25,11 +25,12 @@ enum ScrollOffsetEstimator {
     struct Config {
         /// 粗搜用的窄图宽度
         var reducedWidth = 96
-        /// 右边忽略的列数（overlay 滚动条的位置），按宽度比例算，最窄 4 列。
-        /// macOS 26 的浮动滚动条是约 30pt 宽的滑块 + 左侧约 30pt 的柔和阴影，Retina 上共 120px：
-        /// 4% 在 2 倍屏只有 33px，盖不住——滑块被算成错配、阴影被算成「对得上的前景」稀释了比例，
-        /// 真偏移刚好过不了线，每一帧都判丢（2026-12-24 云机 2x 实测）
-        var ignoreRightRatio: Double = 0.08
+        /// 右边忽略多宽（单位是点）：overlay 滚动条的位置。macOS 26 的浮动滚动条是约 24pt 宽的滑块，
+        /// 左侧还有约 65pt 的柔和阴影，滑块一动阴影跟着动——连阴影一起让开。
+        /// 是固定的点数、不随选区宽度变：按比例算的话窄选区够用、宽选区就不够
+        var ignoreRightPoints: Double = 96
+        /// 每个点几个像素（屏幕的倍率，Retina 是 2）。由拼接器按实际的屏传进来
+        var pixelsPerPoint: Double = 1
         /// 偏离背景不少于它算「前景」
         var textureThreshold: UInt8 = 6
         /// 一个像素两侧差不超过它算「对得上」（亚像素抗锯齿会让同一行文字差一两个灰阶）
@@ -205,8 +206,9 @@ enum ScrollOffsetEstimator {
 
     // MARK: - 零件
 
+    /// 最多让掉五分之二：再窄的选区也得留够比对的像素
     private static func ignoreRightCount(width: Int, config: Config) -> Int {
-        max(4, Int(Double(width) * config.ignoreRightRatio))
+        min(width * 2 / 5, max(4, Int(config.ignoreRightPoints * config.pixelsPerPoint)))
     }
 
     private static func neighbourhood(_ center: Int, radius: Int) -> [Int] {

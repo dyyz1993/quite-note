@@ -115,7 +115,7 @@ final class ScrollCaptureController: ObservableObject {
                     pixelWidth: pixelWidth, pixelHeight: pixelHeight,
                     excludedApplications: selfApp.map { [$0] } ?? [])
                 try await self.engine.start(parameters: params)
-                self.processor.prepare(width: pixelWidth, frameHeight: pixelHeight)
+                self.processor.prepare(width: pixelWidth, frameHeight: pixelHeight, pixelScale: scale)
                 self.phase = .capturing
             } catch {
                 DiagnosticCenter.error("ScrollCapture", "起流失败：\(error.localizedDescription)")

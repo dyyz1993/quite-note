@@ -487,11 +487,14 @@ final class ScrollStitchTests: XCTestCase {
     /// 滑块被算成错配、不动的阴影被算成「对得上的前景」把比例稀释了，真偏移刚好过不了线，每一帧都判丢
     func testRetinaScrollbarDoesNotBreakOffset() {
         let w = 840, h = 688
-        // 页面：每 120px 一行，每行三条 3px 粗的横线（错位 1px 时约三分之一像素对不上，和真文字的边缘一样）
+        // 页面：每 120px 一行，每行三条 3px 粗的横线（错位 1px 时约三分之一像素对不上，和真文字的边缘一样）。
+        // 线从 x=100 起；长度见 pageRow
         func pageRow(_ y: Int, _ x: Int) -> UInt8 {
             let inBand = y % 120
             let onLine = (30..<60).contains(inBand) && (inBand - 30) % 20 < 3
-            return (onLine && (100..<500).contains(x)) ? 40 : 255
+            // 每行的线长一点不一样：页面不能是严格周期的（否则 80 和 −40 模 120 等价）
+            let length = 300 + (y / 120) * 37
+            return (onLine && (100..<(100 + length)).contains(x)) ? 40 : 255
         }
         func frame(_ top: Int, thumb: UInt8?) -> GrayImage {
             var p = [UInt8](repeating: 255, count: w * h)
@@ -508,7 +511,10 @@ final class ScrollStitchTests: XCTestCase {
         }
         let prev = frame(0, thumb: nil)
         let cur = frame(80, thumb: 231)
-        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur)?.offset, 80, "滑块和阴影不能把真偏移挤掉")
+        var retina = ScrollOffsetEstimator.Config(); retina.pixelsPerPoint = 2
+        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur, config: retina)?.offset, 80, "滑块和阴影不能把真偏移挤掉")
+        // 不告诉它这是 2 倍屏（按 1 倍算只让开 96px）：滑块还落在比对范围里
+        XCTAssertNil(ScrollOffsetEstimator.measure(previous: prev, current: cur), "1 倍的让位宽度盖不住 2 倍屏的滚动条")
     }
 
     func testWorksOnDoubleResolutionFrames() {

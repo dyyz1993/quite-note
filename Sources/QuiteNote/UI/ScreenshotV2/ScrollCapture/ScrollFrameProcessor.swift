@@ -27,9 +27,12 @@ final class ScrollFrameProcessor {
     /// 空闲了，可以再喂一帧（queue 上）。控制器用它驱动循环
     var onIdle: (() -> Void)?
 
-    func prepare(width: Int, frameHeight: Int) {
+    /// - Parameter pixelScale: 屏幕的倍率（每点几个像素）。估计器里按点数让开滚动条，要知道这个
+    func prepare(width: Int, frameHeight: Int, pixelScale: Double = 1) {
         queue.async { [weak self] in
-            self?.stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+            var config = ScrollOffsetEstimator.Config()
+            config.pixelsPerPoint = pixelScale
+            self?.stitcher = ScrollStitcher(width: width, frameHeight: frameHeight, config: config)
             self?.processedFrames = 0
             self?.isProcessing = false
             self?.stopped = false
