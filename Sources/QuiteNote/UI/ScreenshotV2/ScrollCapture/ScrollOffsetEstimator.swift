@@ -10,13 +10,13 @@ import Foundation
 ///
 /// 算法（行比对一族，OhMyShot / ScrollSnap / wayscrollshot 都是这个路数）：
 /// 1. 只用「有纹理」的行参与：整行几乎一个颜色的行比了也没意义，否则空白页到处都能匹配
-/// 2. 对一个候选偏移，重叠区里每一对有纹理的行算平均绝对差
-/// 3. 取这些行误差的**中位数**——固定导航栏、GIF、光标闪烁只会让少数行的误差很大，
-///    中位数只看「过半数行对不对得上」，少数行怎么坏都不影响
-/// 4. 粗搜在横向压缩的窄图上做（省时间），最好的几个候选再到原图上精搜
+/// 2. 对一个候选偏移，重叠区里**两侧都有纹理**的每一对行算平均绝对差
+/// 3. 一个候选的**票数 = 误差 ≤ `acceptError` 的行对数**；票数最多的候选赢，并列再比中位误差
 ///
-/// 判定通过的条件：行误差的中位数 ≤ `acceptError`。亚像素抗锯齿会让同一行文字在相邻两帧里
-/// 差一两个灰阶，阈值留到 6（和 ScrollSnap 一致）。
+/// **为什么不选「误差最小」也不选「偏移最小」**（2026-12-24 云机真帧实锤）：页面每次滚 40px，
+/// 偏移 17 靠 9 条分隔线碰巧对上（误差 0），偏移 40 有 184 行文字对得上（误差也是 0）。
+/// 只比误差两者并列；选偏移最小的就拿 17——每次滚动都估少 23 行，长图被切得乱七八糟。
+/// 真实偏移几乎总是「对得上的行最多」的那个，所以按票数选。
 enum ScrollOffsetEstimator {
 
     struct Config {
@@ -26,23 +26,34 @@ enum ScrollOffsetEstimator {
         var ignoreRightRatio: Double = 0.04
         /// 行内最大最小差不少于它才算「有纹理」
         var textureThreshold: UInt8 = 6
-        /// 行误差（中位数）不超过它算匹配上
+        /// 一对行的误差不超过它算「对得上」（一张票）。亚像素抗锯齿会让同一行文字差一两个灰阶
         var acceptError: Double = 6
-        /// 重叠区里至少要有这个比例的行对可以投票才敢下结论。
-        /// 固定行数不够：一帧只有 10 行内容、其余空白，10 对误差 ≈ 0 的行就能凑够门槛，
-        /// 把任何偏移都判成「对得上」（testMostlyBlankFrameWithSmallContentIsNotMisjudged 实测）。
-        /// 要按重叠区的比例算——半屏空白 + 半屏文字的页面，重叠一半后仍有 25% 的行能比
+        /// 一个候选要赢，过线的行对要占到「能投票的行对」的这个比例以上。
+        /// 真实偏移通常 > 90%；靠几条分隔线碰巧对上的假候选远低于这个数
+        var minAgreeRatio: Double = 0.6
+        /// 重叠区里至少要有这个比例的行对可以投票才敢下结论（固定行数不够，见 minVoterRows）
         var minVoterRatio: Double = 0.25
         /// 比例之外再兜一个最少行数，极小的选区也不至于拿两三行下结论
         var minVoterRows = 8
-        /// 粗搜留下多少个候选去精搜
+        /// 粗搜留下多少个候选去精搜（再乘 4 是上限）
         var candidateCount = 12
+    }
+
+    /// 一个候选偏移在原图上的匹配结果
+    struct Match: Equatable {
+        let offset: Int
+        /// 误差 ≤ acceptError 的行对数（票数）
+        let agreeing: Int
+        /// 参与比对的行对总数
+        let voters: Int
+        /// 全部行对误差的中位数
+        let medianError: Double
     }
 
     /// - Parameters:
     ///   - previous: 锚点帧（上一帧对得上的那一帧）
     ///   - current: 刚截到的帧
-    ///   - hint: 上一次的偏移。用户滚动是连续的，先在它附近找能省掉全量粗搜
+    ///   - hint: 上一次的偏移。只是候选之一，要和全量搜索的最佳比——不因为「上次是它」就直接信
     /// - Returns: 滚动量（像素，向下为正），判断不了返回 nil
     static func estimate(previous: GrayImage, current: GrayImage,
                          hint: Int? = nil, config: Config = Config()) -> Int? {
@@ -60,18 +71,21 @@ enum ScrollOffsetEstimator {
         guard prevTextured.count >= config.minVoterRows,
               curTextured.count >= config.minVoterRows else { return nil }
 
-        // 先看上次偏移附近：连续滚动时一步就能命中，省掉全量粗搜
-        if let hint {
-            for candidate in neighbourhood(hint, radius: 2) {
-                if let verified = verify(candidate, previous: previous, current: current,
-                                         usable: usable, prevTextured: prevTextured, curTextured: curTextured,
-                                         config: config) {
-                    return verified.offset
-                }
-            }
+        var best: Match?
+        func consider(_ candidate: Int) {
+            guard let m = verify(candidate, previous: previous, current: current,
+                                 usable: usable, prevTextured: prevTextured, curTextured: curTextured,
+                                 config: config) else { return }
+            if let b = best, !Self.beats(m, b) { return }
+            best = m
         }
 
-        // 粗搜：窄图上对每个偏移算误差
+        // 上次偏移附近：连续滚动时它多半就是对的。先算它，后面的候选要赢它得票更多
+        if let hint {
+            for candidate in neighbourhood(hint, radius: 2) { consider(candidate) }
+        }
+
+        // 粗搜：窄图上对每个偏移算一个粗略误差
         let step = max(1, usable / config.reducedWidth)
         let narrowPrev = reduce(previous, usable: usable, step: step)
         let narrowCur = reduce(current, usable: usable, step: step)
@@ -85,36 +99,30 @@ enum ScrollOffsetEstimator {
         var scored: [(offset: Int, error: Double)] = []
         scored.reserveCapacity(maxOffset - minOffset + 1)
         for offset in minOffset...maxOffset {
-            guard let err = rowError(narrowPrev, narrowCur, offset: offset, usable: narrowPrev.width,
-                                     prevTextured: narrowPrevTextured, curTextured: narrowCurTextured,
-                                     config: config) else { continue }
+            guard let err = coarseError(narrowPrev, narrowCur, offset: offset, usable: narrowPrev.width,
+                                        prevTextured: narrowPrevTextured, curTextured: narrowCurTextured,
+                                        config: config) else { continue }
             scored.append((offset, err))
         }
-        guard !scored.isEmpty else { return nil }
 
-        // 最好的几个候选，各带邻域到原图上精搜
-        let top = scored.sorted { $0.error < $1.error }.prefix(config.candidateCount)
-        var verified: [(offset: Int, error: Double)] = []
+        // 粗搜按误差排序会把真偏移和假偏移并排放（都是 0），所以候选要取得够多：
+        // 把所有「粗误差 ≤ 阈值」的都拿去精搜，上限 candidateCount × 4
+        let top = scored.sorted { $0.error < $1.error }
+        let promising = top.prefix(config.candidateCount * 4).filter { $0.error <= config.acceptError }
         var seen = Set<Int>()
-        for entry in top {
+        for entry in promising {
             for candidate in neighbourhood(entry.offset, radius: 2) where !seen.contains(candidate) {
                 seen.insert(candidate)
-                if let result = verify(candidate, previous: previous, current: current,
-                                       usable: usable, prevTextured: prevTextured, curTextured: curTextured,
-                                       config: config) {
-                    verified.append(result)
-                }
+                consider(candidate)
             }
         }
-        guard !verified.isEmpty else { return nil }
-
-        // 多个候选都对得上（周期性图案、重复的表格行）：取 |偏移| 最小的——
-        // 用户一次滚一格，真实偏移几乎总是候选里最小的；并列再比误差
-        let best = verified.min { lhs, rhs in
-            let l = abs(lhs.offset), r = abs(rhs.offset)
-            return l != r ? l < r : lhs.error < rhs.error
-        }
         return best?.offset
+    }
+
+    /// m 要赢 b：票多者胜；票一样多比中位误差
+    private static func beats(_ m: Match, _ b: Match) -> Bool {
+        if m.agreeing != b.agreeing { return m.agreeing > b.agreeing }
+        return m.medianError < b.medianError
     }
 
     // MARK: - 零件
@@ -132,15 +140,9 @@ enum ScrollOffsetEstimator {
         return out
     }
 
-    /// 偏移为 offset 时两帧的重叠行数
-    private static func overlap(offset: Int, height: Int) -> Int {
-        height - abs(offset)
-    }
-
     /// 重叠区里至少要多少行对能投票。重叠小到连最少行数都容不下时返回 nil
     private static func minVoters(forOverlap rows: Int, config: Config) -> Int? {
-        let byRatio = Int(Double(rows) * config.minVoterRatio)
-        let needed = max(byRatio, config.minVoterRows)
+        let needed = max(Int(Double(rows) * config.minVoterRatio), config.minVoterRows)
         return needed <= rows ? needed : nil
     }
 
@@ -189,16 +191,9 @@ enum ScrollOffsetEstimator {
         offset >= 0 ? (offset, 0, height - offset) : (0, -offset, height + offset)
     }
 
-    /// 某个偏移下的误差：重叠区里每一对「previous 侧有纹理」的行各算一个平均绝对差，
-    /// 丢掉最差的 `dropWorstRatio` 之后取平均。有效行不够返回 nil。
-    /// 某个偏移下的误差：重叠区里，**previous 侧和 current 侧都有纹理**的行对才有投票权，
-    /// 每对算一个平均绝对差，取中位数。
-    ///
-    /// 为什么要两边都有纹理：大面积空白的一帧里，空白行和空白行永远「对得上」（误差 0）。
-    /// 只看一边的话，几行有内容的凑够门槛就能下结论，中位数被一堆 0 拉过去，什么偏移都判成对。
-    /// 有效行不够返回 nil。
-    private static func rowError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
-                                 prevTextured: Set<Int>, curTextured: Set<Int>, config: Config) -> Double? {
+    /// 粗搜用：窄图上重叠区的行误差中位数（只为排序，不看比例）
+    private static func coarseError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
+                                    prevTextured: Set<Int>, curTextured: Set<Int>, config: Config) -> Double? {
         let align = alignment(offset: offset, height: previous.height)
         guard let needed = minVoters(forOverlap: align.rows, config: config) else { return nil }
         var counted: [Double] = []
@@ -207,33 +202,45 @@ enum ScrollOffsetEstimator {
             let prevRow = align.prevStart + i
             let curRow = align.curStart + i
             guard prevTextured.contains(prevRow), curTextured.contains(curRow) else { continue }
-            let pa = prevRow * previous.width
-            let pb = curRow * current.width
-            var sum = 0
-            for x in 0..<usable {
-                sum += abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x]))
-            }
-            counted.append(Double(sum) / Double(usable))
+            counted.append(rowDifference(previous, current, prevRow: prevRow, curRow: curRow, usable: usable))
         }
-        // 投票行要和重叠区成比例：空白行再多也不能替有内容的行说话
         guard counted.count >= needed else { return nil }
         return median(counted)
     }
 
-    /// 在原图上校验一个候选偏移。返回 (偏移, 误差)，不匹配返回 nil
+    /// 在原图上校验一个候选偏移。不匹配返回 nil
     private static func verify(_ offset: Int, previous: GrayImage, current: GrayImage,
                                usable: Int, prevTextured: Set<Int>, curTextured: Set<Int>,
-                               config: Config) -> (offset: Int, error: Double)? {
+                               config: Config) -> Match? {
         guard abs(offset) < previous.height - config.minVoterRows else { return nil }
-        guard let err = rowError(previous, current, offset: offset, usable: usable,
-                                 prevTextured: prevTextured, curTextured: curTextured, config: config) else { return nil }
-        return err <= config.acceptError ? (offset, err) : nil
+        let align = alignment(offset: offset, height: previous.height)
+        guard let needed = minVoters(forOverlap: align.rows, config: config) else { return nil }
+        var counted: [Double] = []
+        counted.reserveCapacity(align.rows)
+        for i in 0..<align.rows {
+            let prevRow = align.prevStart + i
+            let curRow = align.curStart + i
+            // 两侧都要有纹理：空白行彼此永远「对得上」，不能让它们替有内容的行说话
+            guard prevTextured.contains(prevRow), curTextured.contains(curRow) else { continue }
+            counted.append(rowDifference(previous, current, prevRow: prevRow, curRow: curRow, usable: usable))
+        }
+        guard counted.count >= needed else { return nil }
+        let agreeing = counted.filter { $0 <= config.acceptError }.count
+        // 过线的行对要占到能投票的行对的 minAgreeRatio 以上：靠几条分隔线碰巧对上的候选过不了这关
+        guard Double(agreeing) >= Double(counted.count) * config.minAgreeRatio else { return nil }
+        return Match(offset: offset, agreeing: agreeing, voters: counted.count, medianError: median(counted))
     }
 
-    /// 中位数，不是均值：固定导航栏、GIF、光标闪烁会让少数行的误差很大，
-    /// 均值会被它们拉过去；中位数只看「过半数行对不对得上」，少数行怎么坏都不影响——
-    /// 导航栏占三成还是四成都一样，不用像按比例丢行那样去猜它有多大。
-    /// 代价是对「空白页碰巧对上」没有免疫力，所以 texturedRows 的门槛要守住。
+    private static func rowDifference(_ a: GrayImage, _ b: GrayImage, prevRow: Int, curRow: Int, usable: Int) -> Double {
+        let pa = prevRow * a.width
+        let pb = curRow * b.width
+        var sum = 0
+        for x in 0..<usable {
+            sum += abs(Int(a.pixels[pa + x]) - Int(b.pixels[pb + x]))
+        }
+        return Double(sum) / Double(usable)
+    }
+
     private static func median(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return .infinity }
         let sorted = values.sorted()

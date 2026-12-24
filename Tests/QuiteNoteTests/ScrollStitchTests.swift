@@ -265,6 +265,96 @@ final class ScrollStitchTests: XCTestCase {
     }
 
     /// 整数滚动也必须是准的——这是下限
+    /// **唯一的评判标准**（用户 2026-12-24：长图拼接处重叠，这个是唯一的评判标准）：
+    /// 拼出来的长图必须和页面原样逐像素一致——不是「行号连续」、不是「日志说追加了 N 行」。
+    /// 2026-12-24 云机成品实锤：行高本该全是 60，实际 53–61 都有、还有 111/112，行被切掉边。
+    func testStitchedLongImageMatchesPagePixelForPixel() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        let step = 40
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
+        var top = 0
+        var hint: Int?
+        while top + frameHeight + step <= page.height {
+            top += step
+            let frame = crop(page, top: top, height: frameHeight)
+            _ = stitcher.push(gray: frame, colorBytes: rgbaRows(page, from: top, count: frameHeight))
+            hint = step
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+
+        // 长图 = 页面 [0, top+frameHeight)；逐行比对灰度
+        let expectedHeight = top + frameHeight
+        XCTAssertEqual(image.height, expectedHeight, "长图高度必须正好是滚过的总长度")
+        XCTAssertEqual(image.width, page.width)
+        let bytes = rgbaBytes(of: image)
+        var mismatchedRows = 0
+        var firstBad: Int?
+        for y in 0..<expectedHeight {
+            for x in stride(from: 0, to: page.width, by: 3) {
+                let got = gray(bytes, x: x, y: y, width: page.width)
+                let want = page.pixels[y * page.width + x]
+                if abs(Int(got) - Int(want)) > 2 {
+                    mismatchedRows += 1
+                    if firstBad == nil { firstBad = y }
+                    break
+                }
+            }
+        }
+        XCTAssertEqual(mismatchedRows, 0, "有 \(mismatchedRows) 行和页面对不上，第一行在 y=\(String(describing: firstBad))")
+    }
+
+    /// 滚动量不是整数像素、每次不一样，也必须逐像素对上
+    func testStitchedLongImageMatchesPageWithIrregularScroll() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
+        var top = 0
+        let steps = [40, 37, 61, 23, 80, 45, 52, 19, 66, 33, 40]
+        for step in steps where top + frameHeight + step <= page.height {
+            top += step
+            let frame = crop(page, top: top, height: frameHeight)
+            _ = stitcher.push(gray: frame, colorBytes: rgbaRows(page, from: top, count: frameHeight))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        XCTAssertEqual(image.height, top + frameHeight)
+        let bytes = rgbaBytes(of: image)
+        for y in 0..<image.height {
+            for x in stride(from: 0, to: page.width, by: 5) where abs(Int(gray(bytes, x: x, y: y, width: page.width)) - Int(page.pixels[y * page.width + x])) > 2 {
+                return XCTFail("y=\(y) x=\(x) 和页面对不上：got \(gray(bytes, x: x, y: y, width: page.width)) want \(page.pixels[y * page.width + x])")
+            }
+        }
+    }
+
+    /// 从页面取 count 行，包成 RGBA（灰度复制到 RGB，alpha 255）
+    private func rgbaRows(_ page: GrayImage, from top: Int, count: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 255, count: page.width * count * 4)
+        for y in 0..<count {
+            for x in 0..<page.width {
+                let v = page.pixels[(top + y) * page.width + x]
+                let i = (y * page.width + x) * 4
+                out[i] = v; out[i + 1] = v; out[i + 2] = v
+            }
+        }
+        return out
+    }
+
+    /// 整张 CGImage 一次读成 RGBA 字节（row-major）
+    private func rgbaBytes(of image: CGImage) -> [UInt8] {
+        let w = image.width, h = image.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return buf
+    }
+
+    private func gray(_ rgba: [UInt8], x: Int, y: Int, width: Int) -> UInt8 {
+        let i = (y * width + x) * 4
+        return UInt8((Int(rgba[i]) * 299 + Int(rgba[i + 1]) * 587 + Int(rgba[i + 2]) * 114) / 1000)
+    }
+
     func testOffsetIsExactOnStripedPage() {
         let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
         for offset in [1, 7, 36, 40, 61, 120] {
