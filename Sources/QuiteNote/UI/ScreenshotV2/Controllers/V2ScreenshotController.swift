@@ -469,6 +469,10 @@ class V2ScreenshotController {
                 manager.finishTextEditing()
                 NotificationCenter.default.post(name: NSNotification.Name("RecordScreenshot"), object: nil)
                 return nil
+            case .scrollCapture:
+                manager.finishTextEditing()
+                NotificationCenter.default.post(name: NSNotification.Name("ScrollCaptureScreenshot"), object: nil)
+                return nil
             }
         }
 
@@ -553,7 +557,7 @@ class V2ScreenshotController {
     /// 编辑文字时：Esc / ⌘S / ⌘O / ⌘R 被截图会话拿走（先落稿再执行），其余键（⌘C 选中文字时、
     /// ⌘V / ⌘A / ⌘Z、字母…）原样放行归文本框；不编辑文字时一切照旧
     enum ScreenshotKeyAction: Equatable {
-        case passThrough, finishTextEditing, globalExit, save, copy, ocr, record
+        case passThrough, finishTextEditing, globalExit, save, copy, ocr, record, scrollCapture
     }
 
     static func keyAction(keyCode: UInt16, commandOnly: Bool, characters: String?,
@@ -572,6 +576,7 @@ class V2ScreenshotController {
             return (isEditingText && textSelectionActive) ? .passThrough : .copy
         case "o": return .ocr
         case "r": return .record
+        case "l": return .scrollCapture   // 滚动截图，和 PixPin 同键位（#258）
         default: return .passThrough   // ⌘V / ⌘A / ⌘Z 等归文本框（或原本就无行为）
         }
     }

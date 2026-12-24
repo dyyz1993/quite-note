@@ -252,7 +252,7 @@ struct V2AnnotationToolbar: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .modifier(ToolbarHoverTooltip(text: "滚动截图", tooltipText: $tooltipText, showTooltip: $showTooltip))
+                .modifier(ToolbarHoverTooltip(text: "滚动截图 (⌘L)", tooltipText: $tooltipText, showTooltip: $showTooltip))
             }
 
             // 音频快选 ▾：选择本次录制的音频来源（两路独立开关，与设置页共用存储）

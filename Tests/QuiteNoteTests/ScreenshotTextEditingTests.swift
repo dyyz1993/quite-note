@@ -334,6 +334,23 @@ final class ScreenshotTextEditingTests: XCTestCase {
             .record)
     }
 
+    /// ⌘L → 滚动截图（#258，和 PixPin 同一个键位）。编辑中也照常触发
+    func testKeyActionCommandLIsScrollCapture() {
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 37, commandOnly: true, characters: "l",
+                                             isEditingText: false, textSelectionActive: false),
+            .scrollCapture)
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 37, commandOnly: true, characters: "l",
+                                             isEditingText: true, textSelectionActive: true),
+            .scrollCapture, "编辑中也照常触发（monitor 会先落稿）")
+        // 不带 ⌘ 的 L 归文本框
+        XCTAssertEqual(
+            V2ScreenshotController.keyAction(keyCode: 37, commandOnly: false, characters: "l",
+                                             isEditingText: true, textSelectionActive: false),
+            .passThrough)
+    }
+
     /// 其余键一律放行：⌘V / ⌘A / ⌘Z 归文本框，普通字母归输入
     func testKeyActionOtherKeysPassThrough() {
         XCTAssertEqual(
