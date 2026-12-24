@@ -31,6 +31,15 @@ extension QuickEntryService.Environment {
             startScreenshot: {
                 ScreenshotService.shared.startScreenshot()
             },
+            startScrollCapture: { rect in
+                // 开发变体的 quitenote://scrollcapture 路由（#258）：跳过框选，直接对矩形拼接。
+                // 矩形按主屏局部坐标解释（这个路由是给自动化 / 快捷指令用的，多屏取主屏）
+                let screen = NSScreen.main ?? NSScreen.screens.first
+                guard let screen else { return }
+                if #available(macOS 14.0, *) {
+                    ScrollCaptureController.shared.start(selection: rect, screen: screen)
+                }
+            },
             showPanel: {
                 floatingPanel?.ensureVisibleOnLaunch()
             },

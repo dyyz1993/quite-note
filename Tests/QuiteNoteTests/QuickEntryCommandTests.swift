@@ -93,6 +93,46 @@ final class QuickEntryCommandTests: XCTestCase {
                        "外部入口没有删除：只能往里加")
     }
 
+    // MARK: - scrollcapture：只在开发变体里认（#258）
+
+    /// 正式版里这个路由必须不存在：不需要用户框选就能持续截屏，滥用面比 screenshot 大
+    func testScrollCaptureIsUnknownRouteOutsideDevBuild() {
+        XCTAssertEqual(parse("quitenote://scrollcapture?x=10&y=20&w=400&h=600").failureValue,
+                       .unknownRoute("scrollcapture"),
+                       "正式版 / 商店版里不认这个路由")
+        XCTAssertFalse(QuickEntryCommand.allRoutes.contains("scrollcapture"), "不进对外契约")
+    }
+
+    func testScrollCaptureParsesInDevBuild() throws {
+        let command = try QuickEntryCommand.parse(
+            url("quitenote://scrollcapture?x=10&y=20&w=400&h=600"), isDevBuild: true).get()
+        guard case .scrollCapture(let rect, let callback) = command else { return XCTFail("应为 scrollCapture，实际 \(command)") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 10, y: 20, width: 400, height: 600))
+        XCTAssertEqual(callback, .none)
+    }
+
+    func testScrollCaptureRejectsBadRects() {
+        let bad = [
+            "quitenote://scrollcapture",                                   // 全缺
+            "quitenote://scrollcapture?x=10&y=20&w=400",                   // 缺 h
+            "quitenote://scrollcapture?x=a&y=20&w=400&h=600",              // 非数字
+            "quitenote://scrollcapture?x=10&y=20&w=10&h=600",              // 太窄
+            "quitenote://scrollcapture?x=10&y=20&w=400&h=nan",             // NaN
+            "quitenote://scrollcapture?x=inf&y=20&w=400&h=600",            // inf
+        ]
+        for raw in bad {
+            XCTAssertEqual(QuickEntryCommand.parse(url(raw), isDevBuild: true).failureValue,
+                           .invalidParameter("rect"), raw)
+        }
+    }
+
+    func testScrollCaptureAcceptsFractionalAndClampedAtMinimum() throws {
+        let small = try QuickEntryCommand.parse(
+            url("quitenote://scrollcapture?x=0&y=0&w=32&h=32"), isDevBuild: true).get()
+        guard case .scrollCapture(let rect, _) = small else { return XCTFail("32×32 是下限，应该接受") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: 32, height: 32))
+    }
+
     func testMissingRouteFails() {
         XCTAssertEqual(parse("quitenote://").failureValue, .missingRoute)
         XCTAssertEqual(parse("quitenote:///").failureValue, .missingRoute)
