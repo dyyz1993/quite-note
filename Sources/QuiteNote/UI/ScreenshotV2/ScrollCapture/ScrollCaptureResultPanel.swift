@@ -10,7 +10,7 @@ import AppKit
 @MainActor
 final class ScrollCaptureResultPanelController {
     static let shared = ScrollCaptureResultPanelController()
-    private var panel: NSPanel?
+    private var panel: ScrollCaptureResultPanel?
 
     private init() {}
 
@@ -34,6 +34,8 @@ final class ScrollCaptureResultPanelController {
             self?.close()
         }
         panel?.contentView = NSHostingView(rootView: view)
+        panel?.copyAction = { [weak view] in view?.copyImage() }
+        panel?.saveAction = { [weak view] in view?.saveImage() }
         if let panel {
             if let frame = screen?.visibleFrame {
                 panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2,
@@ -52,12 +54,27 @@ final class ScrollCaptureResultPanelController {
     }
 }
 
-/// Esc 直接关
+/// Esc 直接关、⌘S 保存到闪记、⌘C 复制。后两个动作由当前展示的视图注册（视图才知道图）
 @available(macOS 14.0, *)
 private final class ScrollCaptureResultPanel: NSPanel {
+    var saveAction: (() -> Void)?
+    var copyAction: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) {
         ScrollCaptureResultPanelController.shared.close()
+    }
+    override func keyDown(with event: NSEvent) {
+        let isCommand = event.modifierFlags.contains(.command)
+        if isCommand, event.keyCode == 1 {           // ⌘S
+            saveAction?()
+            return
+        }
+        if isCommand, event.keyCode == 8 {           // ⌘C
+            copyAction?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }
 
@@ -67,6 +84,18 @@ private struct ScrollCaptureResultView: View {
     let onClose: () -> Void
     @State private var saved = false
     @State private var copied = false
+
+    func copyImage() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+        copied = true
+    }
+
+    func saveImage() {
+        guard !saved else { return }
+        ScreenshotService.shared.saveScreenshotWithFile(image: image)
+        saved = true
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,16 +113,8 @@ private struct ScrollCaptureResultView: View {
                     .font(.themeCaption)
                     .foregroundColor(.themeTextTertiary)
                 Spacer()
-                ResultButton(title: copied ? "已复制" : "复制", icon: .copy, prominent: copied) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.writeObjects([image])
-                    copied = true
-                }
-                ResultButton(title: saved ? "已保存" : "保存到闪记", icon: .save, prominent: saved) {
-                    guard !saved else { return }
-                    ScreenshotService.shared.saveScreenshotWithFile(image: image)
-                    saved = true
-                }
+                ResultButton(title: copied ? "已复制" : "复制", icon: .copy, prominent: copied, action: copyImage)
+                ResultButton(title: saved ? "已保存" : "保存到闪记 ⌘S", icon: .save, prominent: saved, action: saveImage)
                 ResultButton(title: "关闭", icon: .x, prominent: false, action: onClose)
             }
             .padding(.horizontal, 16)
