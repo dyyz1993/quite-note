@@ -124,10 +124,13 @@ class _API(BaseHTTPRequestHandler):
         else:
             self._send({"message": "nope"}, 404)
 
+    busy = set()      # 这些 run「已经在重跑了」：回 409
+
     def do_POST(self):
         self.posts.append(self.path)
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self._send(None, 201)
+        run = self.path.split("/")[-2]
+        self._send(None, 409 if run in self.busy else 201)
 
 
 class RunTests(unittest.TestCase):
@@ -137,6 +140,7 @@ class RunTests(unittest.TestCase):
         thread.start()
         _API.posts = []
         _API.fail = set()
+        _API.busy = set()
         _API.runs = [run_(1), run_(2, run_attempt=3), run_(3, head_branch="gone"), run_(4, status="queued")]
         _API.jobs = {"1": [UNACQUIRED], "2": [UNACQUIRED], "3": [UNACQUIRED], "4": [UNACQUIRED]}
         _API.heads = {"ci/x": HEAD}
@@ -168,6 +172,16 @@ class RunTests(unittest.TestCase):
             c.run(self.api, NOW - dt.timedelta(hours=2), NOW, 3, 10)
         self.assertEqual(_API.posts, [])
         self.assertEqual(out.getvalue(), "")
+
+    def testARunThatIsAlreadyBeingRerunIsLeftAlone(self):
+        # workflow_run 会让几轮重试前后脚到：GitHub 对同一个 run 的第二次重跑请求回 409，不算错
+        _API.busy = {"1"}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rerun, skipped = c.run(self.api, NOW - dt.timedelta(hours=2), NOW, 3, 10)
+        self.assertEqual(_API.posts, ["/repos/owner/repo/actions/runs/1/rerun-failed-jobs"])
+        self.assertEqual((rerun, skipped), (0, 3), "已经在重跑的不算这一轮重跑的")
+        self.assertIn("已经在重跑", out.getvalue())
 
     def testApiErrorsSurfaceInsteadOfBeingSwallowed(self):
         _API.fail = {"/repos/owner/repo/actions/runs/1/jobs"}

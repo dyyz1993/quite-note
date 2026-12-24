@@ -19,7 +19,9 @@ GitHub 自己不会重试，流水线就停在红上，要人手动点「Re-run 
 重跑的条件，缺一不重跑：
   - run 已经结束（没结束的不动：里面可能还有 job 在排队，让它自己跑）
   - push / pull_request 触发的（定时、手动的各有各的节奏）
-  - run_attempt 还没到 --max-attempts（默认 3，即每个 run 最多跑三趟）：一直接不到活的也不无限重试
+  - run_attempt 还没到 --max-attempts（默认 3，workflow 里给的是 8）：一直接不到活的也不无限重试。
+       一趟排队到被取消是 15 分钟，8 趟约两个小时——2026-12-24 下午那次抢不到机器持续了三个半小时，
+       再长就人工看一眼
   - 这个分支现在的 head 还是这个 run 的 head_sha：有新提交的旧 run 不重跑，新提交自己会触发新一轮
     （查不到分支时——分支已删——按「有新提交」处理，不重跑）
 
@@ -30,6 +32,7 @@ GitHub 自己不会重试，流水线就停在红上，要人手动点「Re-run 
 
     python3 tools/ci_retry_unacquired.py                       # 查真实 API 并重跑
     python3 tools/ci_retry_unacquired.py --dry-run             # 只打印会重跑哪些
+                                                                 #   --max-attempts N  每个 run 最多跑几趟（默认 3）
     python3 tools/ci_retry_unacquired.py --verbose             # 不重跑的也打印一行原因
     python3 tools/ci_retry_unacquired.py --scenario mixed      # 用内置样本走一遍判定，不查 API
 
@@ -135,7 +138,14 @@ class GitHub:
             raise
 
     def rerun_failed(self, run_id):
-        self._request("POST", f"/repos/{self.repo}/actions/runs/{run_id}/rerun-failed-jobs")
+        """重跑失败的 job。这个 run 已经在重跑了（前后两轮撞车）时 GitHub 回 409 / 422，不算错，返回 False"""
+        try:
+            self._request("POST", f"/repos/{self.repo}/actions/runs/{run_id}/rerun-failed-jobs")
+            return True
+        except urllib.error.HTTPError as error:
+            if error.code in (409, 422):
+                return False
+            raise
 
 
 def run(api, since, now, max_attempts, wait_minutes, dry_run=False, verbose=False, out=None):
@@ -153,8 +163,9 @@ def run(api, since, now, max_attempts, wait_minutes, dry_run=False, verbose=Fals
             continue
         print(f"重跑 {run_['name']} #{run_['run_number']}（{run_['head_branch']} {run_['head_sha'][:7]}）：{reason}；"
               f"没被接走：{'、'.join(names)}{'（演练，不真跑）' if dry_run else ''}", file=out)
-        if not dry_run:
-            api.rerun_failed(run_["id"])
+        if not dry_run and not api.rerun_failed(run_["id"]):
+            print(f"  {run_['name']} #{run_['run_number']} 已经在重跑了，这一轮不动它", file=out)
+            continue
         rerun += 1
     return rerun, skipped
 
