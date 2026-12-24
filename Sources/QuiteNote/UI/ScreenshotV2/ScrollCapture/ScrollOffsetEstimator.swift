@@ -57,6 +57,8 @@ enum ScrollOffsetEstimator {
         var hintRadius = 8
         /// 偏移不小于这个数时才把「两帧同位置同内容的行」当固定栏跳过
         var minFixedOffset = 12
+        /// 一行至少要有这么多前景像素，才能当「固定栏」的证据（没内容的行两帧天然相同）
+        var fixedRowMinForeground = 40
     }
 
     /// 一个候选偏移的匹配结果
@@ -88,7 +90,8 @@ enum ScrollOffsetEstimator {
         let prevBg = backgrounds(of: previous, usable: usable)
         let curBg = backgrounds(of: current, usable: usable)
         // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，上限 1/3（再大就是真没动）
-        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, usable: usable, config: config)
+        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, prevBackgrounds: prevBg, curBackgrounds: curBg,
+                                                  usable: usable, config: config)
 
         // 帧级门槛：整帧前景像素占比太低就是纯色页，别往下算了。
         // 没有这一条，两帧几乎全白时偏移 0 会「赢」——别的偏移前景太少被否，只剩它
@@ -118,21 +121,18 @@ enum ScrollOffsetEstimator {
             first = m
         }
 
-        // 上次偏移附近：滚动是连续的，这一步多半在上一步附近。
-        // **只在 hint 窗口里找，找到近乎完美的就用，不做全量搜**——周期性内容
-        // （60px 一格的时间轴、等高的表格行）只在全局搜时才有歧义：58 vs −2 vs 118
-        // 在全量搜里错配差不了多少，但离上一步 29 最近的只有 58。
-        // wayscrollshot 的「偏移预测 + 三候选区精化」是同一个思路
+        // 上次偏移附近：滚动是连续的，这一步多半在上一步附近，也多半在「停住」（0）附近——
+        // 减速、停顿、反向都从这里经过。**窗口以 0 和 hint 为两端**，两边都评，选错配最少的；
+        // 只看 hint 一侧的话，往回滚之后再往下，周期性内容会在 hint 那侧找到「近乎完美」的
+        // 假匹配（2026-12-24 实锤：−29 之后滚 +29，被判成 −31 = 29 − 60）
         if let hint {
+            let lo = min(0, hint) - config.hintRadius
+            let hi = max(0, hint) + config.hintRadius
             var local: Match?
-            let window = max(config.hintRadius, abs(hint) * 3 / 2)
-            for candidate in hint..<(hint + window) {   // 向下：含 0（停住）到 hint×2.5
-                if let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                  usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config), local == nil || beats(m, local!) { local = m }
-            }
-            for candidate in (hint - window)..<hint {   // 向上（减速 / 回弹）
-                if let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                  usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config), local == nil || beats(m, local!) { local = m }
+            for candidate in lo...hi {
+                guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
+                                      usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config) else { continue }
+                if local == nil || beats(m, local!) { local = m }
             }
             if let local, local.mismatchRatio <= config.nearPerfectMismatch {
                 return local.offset
@@ -240,16 +240,25 @@ enum ScrollOffsetEstimator {
 
     /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行。
     /// 从顶部往下数到第一行不同的，从底部往上同理；各封顶 1/3 帧高
-    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
+    private static func fixedBands(previous: GrayImage, current: GrayImage, prevBackgrounds: [Int], curBackgrounds: [Int],
+                                   usable: Int, config: Config) -> (Int, Int) {
         let limit = previous.height / 3
+        // 「相同」的行还得是有内容的：稀疏页面（时间轴）里「竖线 + 白」的行两帧天然相同，
+        // 不要求内容的话从底部往上全被当成固定栏，横线所在的行被跳掉
+        // （2026-12-24 合成时间轴实锤：29 被判成 −31）
         func sameRow(_ y: Int) -> Bool {
             let pa = y * previous.width, pb = y * current.width
             var diff = 0
+            var fg = 0
+            let bgA = prevBackgrounds[y], bgB = curBackgrounds[y]
             var x = 0
             while x < usable {
-                if abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x])) > config.pixelTolerance { diff += 1 }
+                let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
+                if abs(va - bgA) >= Int(config.textureThreshold) || abs(vb - bgB) >= Int(config.textureThreshold) { fg += 1 }
+                if abs(va - vb) > config.pixelTolerance { diff += 1 }
                 x += 2
             }
+            guard fg * 2 >= config.fixedRowMinForeground else { return false }   // 没内容的行不算证据
             return diff == 0
         }
         var top = 0
@@ -302,8 +311,13 @@ enum ScrollOffsetEstimator {
             let bgA = prevBg[prevRow], bgB = curBg[curRow]
             for x in 0..<usable {
                 let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
-                // 只看前景：背景对背景不算（否则稀疏页面每个偏移都「完美匹配」）
-                guard abs(va - bgA) >= Int(config.textureThreshold) || abs(vb - bgB) >= Int(config.textureThreshold) else { continue }
+                // 只看前景：背景对背景不算（否则稀疏页面每个偏移都「完美匹配」）。
+                // **偏离任一侧的背景都算前景**：横线占了一行的大半时，横线自己成了那行的「众数背景」，
+                // 对面的白就被当成「背景对背景」跳掉——错位对齐的两条横线于是零错配
+                // （2026-12-24 合成时间轴实锤：−31 被判成 0 错配）
+                let t = Int(config.textureThreshold)
+                let isForeground = abs(va - bgA) >= t || abs(vb - bgA) >= t || abs(va - bgB) >= t || abs(vb - bgB) >= t
+                guard isForeground else { continue }
                 foreground += 1
                 if abs(va - vb) > config.pixelTolerance { mismatched += 1 }
             }
