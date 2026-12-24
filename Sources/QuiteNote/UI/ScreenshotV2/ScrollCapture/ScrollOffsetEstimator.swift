@@ -31,8 +31,13 @@ enum ScrollOffsetEstimator {
         var textureThreshold: UInt8 = 6
         /// 一个像素两侧差不超过它算「对得上」（亚像素抗锯齿会让同一行文字差一两个灰阶）
         var pixelTolerance = 6
-        /// 候选偏移要过线，错配前景像素的占比最多这么多。真偏移 ≈ 0，假的 ≥ 4%（实测）
-        var maxMismatchRatio: Double = 0.02
+        /// 赢家要明确：它的错配占比最多是第二名的这个倍数（且自己 ≤ maxWinnerMismatch）。
+        /// 不分胜负（周期性内容、空白页）就返回 nil，宁可不拼也不拼错
+        var winnerMargin = 0.5
+        /// 赢家自己的错配占比上限。固定导航栏会让真偏移也有 20% 左右的行全错，留到这
+        var maxWinnerMismatch: Double = 0.25
+        /// 错配占比不超过这个就算「几乎没错」，不用再和第二名比
+        var nearPerfectMismatch: Double = 0.02
         /// 判定至少要 build 在这么多前景像素上：太少的话几条线碰巧对上就能过
         var minForegroundPixels = 400
         /// 重叠区里至少要有这么多个有纹理的行才敢比（极小选区也不至于拿两三行下结论）
@@ -72,12 +77,21 @@ enum ScrollOffsetEstimator {
         let prevBg = backgrounds(of: previous, usable: usable)
         let curBg = backgrounds(of: current, usable: usable)
 
-        var best: Match?
+        // 同一个偏移只评一次；记住前两名
+        var seen = Set<Int>()
+        var first: Match?
+        var second: Match?
         func consider(_ candidate: Int) {
+            guard !seen.contains(candidate) else { return }
+            seen.insert(candidate)
             guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
                                  usable: usable, config: config) else { return }
-            if let b = best, !Self.beats(m, b) { return }
-            best = m
+            if let f = first, !Self.beats(m, f) {
+                if second == nil || Self.beats(m, second!) { second = m }
+                return
+            }
+            second = first
+            first = m
         }
 
         // 上次偏移附近：连续滚动时它多半就是对的。先算它，后面的候选要赢它得错配更少
@@ -111,14 +125,20 @@ enum ScrollOffsetEstimator {
 
         // 错配最少的几个候选，各带邻域到原图上精搜
         let promising = scored.sorted { beats($0, $1) }.prefix(config.candidateCount)
-        var seen = Set<Int>()
         for entry in promising {
-            for candidate in neighbourhood(entry.offset, radius: 2) where !seen.contains(candidate) {
-                seen.insert(candidate)
-                consider(candidate)
-            }
+            for candidate in neighbourhood(entry.offset, radius: 2) { consider(candidate) }
         }
-        return best?.offset
+
+        // 赢家要明确：固定导航栏下真偏移也有 ~20% 错配，但假偏移只会更多；
+        // 时间轴下真偏移 0%、假偏移 29%。两类都靠「比第二名好一大截」分开
+        guard let winner = first else { return nil }
+        guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
+        if let runnerUp = second {
+            // 要么比第二名好一大截，要么自己本来就几乎没错
+            let allowed = max(runnerUp.mismatchRatio * config.winnerMargin, config.nearPerfectMismatch)
+            guard winner.mismatchRatio <= allowed else { return nil }
+        }
+        return winner.offset
     }
 
     /// m 要赢 b：错配占比小的赢；一样再比前景多的（证据更足）
@@ -200,7 +220,6 @@ enum ScrollOffsetEstimator {
             }
         }
         guard foreground >= config.minForegroundPixels else { return nil }
-        let m = Match(offset: offset, mismatched: mismatched, foreground: foreground)
-        return m.mismatchRatio <= config.maxMismatchRatio ? m : nil
+        return Match(offset: offset, mismatched: mismatched, foreground: foreground)
     }
 }
