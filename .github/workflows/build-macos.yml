@@ -57,7 +57,7 @@ jobs:
     - name: 创建应用包结构
       run: |
         chmod +x build-app.sh
-        ./build-app.sh --no-launch
+        ./build-app.sh --universal --no-launch
 
     - name: 验证应用包
       run: |

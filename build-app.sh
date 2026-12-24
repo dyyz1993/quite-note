@@ -138,6 +138,7 @@ if [ "$SKIP_BUILD" = false ]; then
     # file crawling). The Developer ID/open-source build keeps those optional
     # power-user integrations.
     SWIFT_BUILD_ARGS=(-c release --product QuiteNote)
+    HARVEST_ARGS=()     # 不带 --arch 的那一份：单架构构建没产出元数据原料时，补通用架构构建用
     if [ "$APP_STORE_MODE" = true ]; then
         SWIFT_BUILD_ARGS+=(-Xswiftc -D -Xswiftc APP_STORE)
     fi
@@ -161,7 +162,10 @@ if [ "$SKIP_BUILD" = false ]; then
         # 只有带 --arch 的构建才走 Xcode 式的中间产物布局（Intermediates.noindex/…/Objects-normal/<架构>/），
         # 「快捷指令」元数据要的 *.swiftconstvalues 只在那里产出；不带 --arch 的普通构建一个都不产出
         # （三台机器实测：托管 macos-15 / macos-26、云机 Xcode 27.2），下面生成元数据那一步直接失败、终止构建。
-        # 产物位置和通用架构同一种布局，下面的查找早就兼容
+        # 产物位置和通用架构同一种布局，下面的查找早就兼容。
+        # 更老的工具链（Xcode 16.4 的原生构建系统，托管 macos-15 的默认）单架构带不带 --arch 都不产出，
+        # 靠下面元数据那一步的兜底
+        HARVEST_ARGS=("${SWIFT_BUILD_ARGS[@]}")
         SWIFT_BUILD_ARGS+=(--arch "$(uname -m)")
     fi
     if [ "$BUNDLE_ID" = "com.quitenote.app.dev" ]; then
@@ -569,8 +573,22 @@ if [ "$BINARY_CHANGED" = false ] && command -v codesign >/dev/null 2>&1 \
 fi
 echo "生成 App Intents 元数据（快捷指令动作）..."
 if ! bash "$SCRIPT_DIR/tools/build_app_intents_metadata.sh" "$SCRIPT_DIR" "$CONTENTS" $INTENTS_ARCHS; then
-    echo "错误：App Intents 元数据生成失败，终止构建（「快捷指令」里会查不到 Quite Note 的动作）。"
-    exit 1
+    if [ "$UNIVERSAL" = true ] || [ ${#HARVEST_ARGS[@]} -eq 0 ]; then
+        echo "错误：App Intents 元数据生成失败，终止构建（「快捷指令」里会查不到 Quite Note 的动作）。"
+        exit 1
+    fi
+    # 单架构构建没有产出 *.swiftconstvalues（Xcode 16.4 的原生构建系统就是这样，2026-12-24 托管 macos-15 实测：
+    # 带不带 --arch 都没有）。多架构构建会写：补一次通用架构构建只为了取它。产物在 .build/apple/… 下，
+    # 和单架构的产物（已经复制进包了）互不影响，包里的二进制还是上面那份
+    echo "单架构构建没有产出 *.swiftconstvalues，补一次通用架构构建来取元数据原料（只有多架构构建才写它）..."
+    swift build "${HARVEST_ARGS[@]}" --arch x86_64 --arch arm64 || {
+        echo "错误：补通用架构构建失败，App Intents 元数据生成不了，终止构建。"
+        exit 1
+    }
+    bash "$SCRIPT_DIR/tools/build_app_intents_metadata.sh" "$SCRIPT_DIR" "$CONTENTS" $INTENTS_ARCHS || {
+        echo "错误：App Intents 元数据生成失败，终止构建（「快捷指令」里会查不到 Quite Note 的动作）。"
+        exit 1
+    }
 fi
 METADATA_CHANGED=false
 [ "$METADATA_BEFORE" = "$(intents_metadata_digest)" ] || METADATA_CHANGED=true
