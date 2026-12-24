@@ -36,6 +36,14 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var isRunning = false
     /// 收到过多少帧（诊断：起流后一帧都没来 = 采集没起来）
     private(set) var receivedFrames = 0
+    /// 诊断用：把前 N 帧的原始 BGRA 存盘（环境变量 QN_SCROLL_DUMP=<目录> 时开）。
+    /// 合成测试复现不了真实页面的问题时，拿真帧离线跑估计器
+    private var dumpDir: URL? = {
+        // 从 UserDefaults 读（Dev 包的 defaults 可以从外部写）：`open` 启动传不了环境变量
+        let path = UserDefaults.standard.string(forKey: "devScrollFrameDumpDir") ?? ""
+        return path.isEmpty ? nil : URL(fileURLWithPath: path)
+    }()
+    private var dumpCount = 0
 
     func start(parameters: Parameters) async throws {
         let filter = SCContentFilter(
@@ -93,6 +101,15 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         latestBuffer = pixelBuffer
         receivedFrames += 1
         slotLock.unlock()
+        dumpFrameIfNeeded(pixelBuffer)
+    }
+
+    private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer) {
+        guard let dumpDir, dumpCount < 12, let image = Self.image(from: buffer),
+              let data = image.dataProvider?.data as Data? else { return }
+        dumpCount += 1
+        try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
+        try? data.write(to: dumpDir.appendingPathComponent(String(format: "frame-%02d.raw", dumpCount)))
     }
 
     // MARK: - SCStreamDelegate
