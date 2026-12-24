@@ -40,12 +40,13 @@ extension QuickEntryService.Environment {
                     ScrollCaptureController.shared.start(selection: rect, screen: screen)
                 }
             },
-            startDevRecording: { rect in
+            startDevRecording: { rect, includeSelf in
                 // 开发变体的 quitenote://dev-record：给「录下来给我看」的验证用。
-                // 走正式的录屏流程（ScreenCaptureKit、权限稳定）。不动用户的倒计时偏好
+                // 走正式的录屏流程（ScreenCaptureKit、权限稳定）。不动用户的倒计时偏好。
+                // includeSelf = true 时本应用的界面也录进去（录 App 自己的 UI 时用）
                 let screen = NSScreen.main ?? NSScreen.screens.first
                 guard let screen else { return }
-                V2RecordingController.shared.start(selection: rect, screen: screen)
+                V2RecordingController.shared.start(selection: rect, screen: screen, excludeSelf: !includeSelf)
             },
             stopDevRecording: {
                 V2RecordingController.shared.stop()

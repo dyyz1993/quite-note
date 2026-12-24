@@ -37,7 +37,7 @@ enum QuickEntryCommand: Equatable {
     case scrollCapture(rect: ScrollCaptureRect, callback: Callback)
     /// 对一块矩形录屏 / 停止录屏。**只在开发变体里认**：给「录下来给我看」的验证用——
     /// 云机上只有本 App 有录屏权限（ffmpeg / screencapture 是裸二进制，TCC 不认）
-    case devRecord(rect: ScrollCaptureRect, callback: Callback)
+    case devRecord(rect: ScrollCaptureRect, includeSelf: Bool, callback: Callback)
     case devRecordStop(callback: Callback)
 
     /// URL scheme 名（与 build-app.sh 写进 Info.plist 的 CFBundleURLSchemes 一致，
@@ -299,7 +299,9 @@ extension QuickEntryCommand {
                                                 w: query.first("w"), h: query.first("h")) else {
                 return .failure(.invalidParameter("rect"))
             }
-            return .success(.devRecord(rect: rect, callback: callback))
+            // self=1：把本应用自己的界面也录进去（录 App 自己的 UI 时用）
+            let includeSelf = query.first("self") == "1"
+            return .success(.devRecord(rect: rect, includeSelf: includeSelf, callback: callback))
 
         case "dev-record-stop":
             return .success(.devRecordStop(callback: callback))

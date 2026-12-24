@@ -69,6 +69,8 @@ final class V2RecordingController: ObservableObject {
     /// 录屏会话期间的 App Nap 断言（start 持有、teardown 释放）。「再录一次」不激活本 App、全程在后台跑，
     /// 控制条的计时和电平靠主线程定时器（#200）
     private var sessionActivity: NSObjectProtocol?
+    /// 这一场录屏排不排除本应用窗口（见 start 的 excludeSelf）
+    private var excludeSelfFromCapture = true
     /// 倒计时里按 Esc 改去框选：录屏界面收掉后前台直接交给马上立起来的截图会话，不先还给上一个应用（#200）
     private var skipsFocusHandoff = false
 
@@ -103,7 +105,10 @@ final class V2RecordingController: ObservableObject {
     /// - Parameters:
     ///   - selection: 选区（所在屏幕局部坐标，左上原点 points——与截图会话口径一致）
     ///   - screen: 选区所在屏幕
-    func start(selection localRect: CGRect, screen: NSScreen) {
+    /// - Parameter excludeSelf: 把本应用自己的窗口排除出画面（默认是，红框 / 控制条 / 浮球永不入画）。
+    ///   只有 Dev 专属的 `quitenote://dev-record` 路由会传 false——它录的就是 App 自己的界面
+    func start(selection localRect: CGRect, screen: NSScreen, excludeSelf: Bool = true) {
+        self.excludeSelfFromCapture = excludeSelf
         guard !isRunning else {
             DiagnosticCenter.warning("Recording", "已有录制在进行，忽略重复启动")
             return
@@ -209,10 +214,10 @@ final class V2RecordingController: ObservableObject {
                                   userInfo: [NSLocalizedDescriptionKey: "SCShareableContent 中找不到目标显示器"])
                 }
                 // 从 SCK 的应用列表里找本应用，排除后红框/控制条/浮球永不入画
-                let selfApp = content.applications.first {
+                let selfApp = excludeSelfFromCapture ? content.applications.first {
                     $0.bundleIdentifier == Bundle.main.bundleIdentifier
-                }
-                if selfApp == nil {
+                } : nil
+                if selfApp == nil && excludeSelfFromCapture {
                     // 排除失败时自己的 UI 可能入画（含遮罩残影），落日志便于排查
                     DiagnosticCenter.warning("Recording", "未能在 SCShareableContent 中定位本应用（bundleID=\(Bundle.main.bundleIdentifier ?? "nil")），窗口排除未生效")
                 }

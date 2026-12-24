@@ -136,8 +136,12 @@ final class QuickEntryCommandTests: XCTestCase {
 
     func testDevRecordParsesInDevBuild() throws {
         let start = try QuickEntryCommand.parse(url("quitenote://dev-record?x=0&y=0&w=1280&h=800"), isDevBuild: true).get()
-        guard case .devRecord(let rect, _) = start else { return XCTFail("应为 devRecord，实际 \(start)") }
+        guard case .devRecord(let rect, let includeSelf, _) = start else { return XCTFail("应为 devRecord，实际 \(start)") }
         XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: 1280, height: 800))
+        XCTAssertFalse(includeSelf, "默认不录本应用界面")
+        let withSelf = try QuickEntryCommand.parse(url("quitenote://dev-record?x=0&y=0&w=10&h=10&self=1"), isDevBuild: true).get()
+        guard case .devRecord(_, let includeSelf2, _) = withSelf else { return XCTFail("self=1 没解析出来") }
+        XCTAssertTrue(includeSelf2)
         let stop = try QuickEntryCommand.parse(url("quitenote://dev-record-stop"), isDevBuild: true).get()
         guard case .devRecordStop = stop else { return XCTFail("应为 devRecordStop，实际 \(stop)") }
     }

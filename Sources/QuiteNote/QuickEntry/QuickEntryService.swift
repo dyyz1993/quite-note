@@ -20,7 +20,7 @@ final class QuickEntryService {
         /// 对固定矩形开始滚动截图（开发变体才有；正式版里这个环境闭包是空的）
         var startScrollCapture: (CGRect) -> Void = { _ in }
         /// 对固定矩形录屏 / 停止（开发变体才有）
-        var startDevRecording: (CGRect) -> Void = { _ in }
+        var startDevRecording: (CGRect, Bool) -> Void = { _, _ in }
         var stopDevRecording: () -> Void = {}
         /// 显示主面板并展开（浮球 → 面板）
         var showPanel: () -> Void
@@ -109,9 +109,9 @@ final class QuickEntryService {
             environment.log("info", "\(source.logName) 触发滚动截图 \(Int(rect.width))×\(Int(rect.height))")
             finish(callback)
             return .scrollCapture
-        case .devRecord(let rect, let callback):
-            environment.startDevRecording(rect.cgRect)
-            environment.log("info", "\(source.logName) 开始录屏 \(Int(rect.width))×\(Int(rect.height))")
+        case .devRecord(let rect, let includeSelf, let callback):
+            environment.startDevRecording(rect.cgRect, includeSelf)
+            environment.log("info", "\(source.logName) 开始录屏 \(Int(rect.width))×\(Int(rect.height))\(includeSelf ? "（含本应用界面）" : "")")
             finish(callback)
             return .devRecord
         case .devRecordStop(let callback):
