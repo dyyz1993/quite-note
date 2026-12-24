@@ -210,51 +210,89 @@ final class ScrollCaptureController: ObservableObject {
 
         // 预览窗贴在选区旁边。先量内容的实际尺寸再定面板大小（写死宽度会把文字压成 "…"）
         let aspect = CGFloat(pixelHeight) / CGFloat(pixelWidth)
-        let hosting = NSHostingView(rootView: ScrollCapturePreviewView(controller: self, aspect: aspect))
-        let fitting = hosting.fittingSize
-        hosting.sizingOptions = []
-        let size = CGSize(width: max(260, ceil(fitting.width)), height: max(420, ceil(fitting.height)))
-        let preview = NSPanel(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        configurePanel(preview, ignoresMouse: false)
-        preview.contentView = hosting
-        previewPanel = preview
+        let probe = NSHostingView(rootView: ScrollCapturePreviewView(controller: self, aspect: aspect, maxHeight: 320))
+        let fitting = probe.fittingSize
+        let fullSize = CGSize(width: max(260, ceil(fitting.width)), height: max(420, ceil(fitting.height)))
         // 主面板可见时它是障碍物：预览窗别被它盖住（主面板默认不随截图收起）
         var obstacles: [CGRect] = []
         if let main = NSApp.windows.first(where: { $0.isVisible && $0.level >= .mainMenu && $0.frame.width > 300 }) {
             obstacles.append(main.frame)
         }
-        preview.setFrame(Self.previewFrame(selection: globalRect, size: size, visible: screen.visibleFrame, obstacles: obstacles), display: false)
+        let layout = Self.previewLayout(selection: globalRect, fullSize: fullSize, visible: screen.visibleFrame, obstacles: obstacles)
+        let hosting = NSHostingView(rootView: ScrollCapturePreviewView(controller: self, aspect: aspect, maxHeight: layout.previewHeight))
+        hosting.sizingOptions = []
+        let size = layout.frame.size
+        let preview = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        configurePanel(preview, ignoresMouse: false)
+        preview.contentView = hosting
+        previewPanel = preview
+        preview.setFrame(layout.frame, display: false)
         preview.orderFrontRegardless()
     }
 
-    /// 预览窗位置：选区右侧留 12pt；放不下或被挡就放左侧；两侧都被挡就取挡得少的。
+    /// 预览窗位置（纯函数，单测覆盖）。用户 2026-12-24 定的两条：
+    /// - **预览不放在选区框里，放在旁边**；只有全屏选区才在里面
+    /// - 高度固定，内容越长预览越窄（等比缩，不压扁——见 ScrollCapturePreviewView）
     ///
-    /// 「挡」= 主面板（默认不随截图收起，用户 2026-12-06 拍板「默认展示出来」）。
-    /// 预览窗被它盖住的话，绿框这个核心交互就看不见了。
+    /// 顺序：选区右侧 → 左侧 → 下方 → 上方，各留 12pt。
+    /// 1. 先找完全不挡的位置：在屏内、不压选区、不压障碍物（主面板默认不随截图收起，挡住的话绿框看不见）
+    /// 2. 都没有：可以压障碍物——那是本应用自己的窗口，压了不影响拼接；但不压选区、不出屏
+    /// 3. 四周都放不下（选区就是全屏）：才放进选区里，贴选区右上角往里缩 12pt
     ///
-    /// **绝不能压住选区**：选区是正在被采集的画面，预览窗压上去采到的就是它自己——
-    /// 长图永远停在第一帧（2026-12-24 录屏实锤：预览显示 #40–43 不动，底下页面在滚）。
-    /// 选区算头号障碍物；连它都躲不开的话宁可直接放右边，至少不会拍到自己。
-    /// 纯函数，单测覆盖
+    /// **选区是头号障碍物**：预览窗压上去，采集到的就是它自己（2026-12-24 录屏实锤：选区贴屏幕左边、
+    /// 右边被主面板挡住，旧逻辑比「哪边压得少」把预览窗放回了选区上）
     nonisolated static func previewFrame(selection: CGRect, size: CGSize, visible: CGRect,
                                          obstacles: [CGRect] = []) -> CGRect {
         let gap: CGFloat = 12
-        let y = max(visible.minY, min(selection.maxY, visible.maxY) - size.height)
-        let everything = [selection] + obstacles
-        let right = CGRect(x: selection.maxX + gap, y: y, width: size.width, height: size.height)
-        if fits(right, in: visible, obstacles: everything) { return right }
-        let left = CGRect(x: selection.minX - gap - size.width, y: y,
-                          width: size.width, height: size.height)
-        if fits(left, in: visible, obstacles: everything) { return left }
-        // 两侧都放不下：先保证不压选区，再看和别的障碍物重叠多少
-        let leftHitsSelection = left.intersects(selection)
-        let rightHitsSelection = right.intersects(selection)
-        if leftHitsSelection != rightHitsSelection { return leftHitsSelection ? right : left }
-        // 还要夹到屏内
-        let clampedLeft = CGRect(x: max(visible.minX, left.minX), y: y, width: size.width, height: size.height)
-        let clampedRight = CGRect(x: min(visible.maxX - size.width, right.minX), y: y, width: size.width, height: size.height)
-        return overlapArea(clampedLeft, everything) < overlapArea(clampedRight, everything) ? clampedLeft : clampedRight
+        let sideY = max(visible.minY, min(selection.maxY, visible.maxY) - size.height)
+        let stackedX = min(max(visible.minX, selection.minX), visible.maxX - size.width)
+        let candidates = [
+            CGRect(x: selection.maxX + gap, y: sideY, width: size.width, height: size.height),
+            CGRect(x: selection.minX - gap - size.width, y: sideY, width: size.width, height: size.height),
+            CGRect(x: stackedX, y: selection.minY - gap - size.height, width: size.width, height: size.height),
+            CGRect(x: stackedX, y: selection.maxY + gap, width: size.width, height: size.height),
+        ]
+        func inside(_ frame: CGRect) -> Bool {
+            frame.minX >= visible.minX && frame.maxX <= visible.maxX && frame.minY >= visible.minY && frame.maxY <= visible.maxY
+        }
+        if let clean = candidates.first(where: { inside($0) && fits($0, in: visible, obstacles: [selection] + obstacles) }) {
+            return clean
+        }
+        if let beside = candidates.first(where: { inside($0) && !$0.intersects(selection) }) {
+            return beside
+        }
+        // 全屏：放进选区里，贴右上角
+        let x = min(max(visible.minX, selection.minX), selection.maxX - gap - size.width)
+        let y = min(max(visible.minY, selection.minY), selection.maxY - gap - size.height)
+        return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    /// 预览窗的整体摆法：位置 + 预览图最多能有多高。
+    ///
+    /// `previewFrame` 按整块面板找位置。左右都放不下时（选区横向占满），上下往往也不够放整块
+    /// 420 高的面板——但那不是全屏，按用户的规矩不能进选区。这时把面板压矮放到上 / 下
+    /// （预览图跟着变矮，最少 40pt）；上下连 180 高都没有，才当全屏放进选区
+    nonisolated static func previewLayout(selection: CGRect, fullSize: CGSize, visible: CGRect,
+                                          obstacles: [CGRect] = []) -> (frame: CGRect, previewHeight: CGFloat) {
+        let frame = previewFrame(selection: selection, size: fullSize, visible: visible, obstacles: obstacles)
+        let fullPreview: CGFloat = 320
+        if !frame.intersects(selection) { return (frame, fullPreview) }
+        // 面板里预览图以外的部分（状态行、按钮、留白）的高度
+        let chrome = max(60, fullSize.height - fullPreview)
+        let gap: CGFloat = 12
+        let roomBelow = selection.minY - visible.minY
+        let roomAbove = visible.maxY - selection.maxY
+        let room = max(roomBelow, roomAbove)
+        let shortestPanel: CGFloat = 180
+        guard room - gap >= shortestPanel else { return (frame, fullPreview) }   // 全屏：进选区
+        let panelHeight = min(fullSize.height, (room - gap).rounded(.down))
+        let previewHeight = max(40, min(fullPreview, panelHeight - chrome))
+        let x = min(max(visible.minX, selection.minX), visible.maxX - fullSize.width)
+        let placed = roomBelow >= roomAbove
+            ? CGRect(x: x, y: selection.minY - gap - panelHeight, width: fullSize.width, height: panelHeight)
+            : CGRect(x: x, y: selection.maxY + gap, width: fullSize.width, height: panelHeight)
+        return (placed, previewHeight)
     }
 
     /// 「放得下」= 在屏内，且不压任何障碍物
@@ -262,14 +300,6 @@ final class ScrollCaptureController: ObservableObject {
         guard frame.minX >= visible.minX, frame.maxX <= visible.maxX,
               frame.minY >= visible.minY, frame.maxY <= visible.maxY else { return false }
         return obstacles.allSatisfy { !$0.intersects(frame) }
-    }
-
-    /// 和一组矩形的重叠面积之和
-    private nonisolated static func overlapArea(_ a: CGRect, _ others: [CGRect]) -> CGFloat {
-        others.reduce(0) { sum, other in
-            let overlap = a.intersection(other)
-            return sum + (overlap.isNull ? 0 : overlap.width * overlap.height)
-        }
     }
 
     private func configurePanel(_ panel: NSPanel, ignoresMouse: Bool) {

@@ -863,6 +863,34 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
                        ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible, obstacles: []))
     }
 
+    /// 用户 2026-12-24：「预览的内容最好不要在这个框里面，放在旁边是最好的。除非是全屏，否则不要在它里面。」
+    /// 选区横向占满、上下还有空间：左右放不下，就把面板压矮放到上 / 下，不进选区
+    func testFullWidthSelectionGoesAboveWithShorterPanelInsteadOfInside() {
+        let selection = CGRect(x: 0, y: 200, width: 1440, height: 400)     // 上面 300、下面 200
+        let layout = ScrollCaptureController.previewLayout(selection: selection, fullSize: CGSize(width: 260, height: 420),
+                                                           visible: visible)
+        XCTAssertFalse(layout.frame.intersects(selection), "不是全屏就不进选区")
+        XCTAssertGreaterThanOrEqual(layout.frame.minY, visible.minY)
+        XCTAssertLessThanOrEqual(layout.frame.maxY, visible.maxY)
+        XCTAssertEqual(layout.frame.height, 288, "面板压到刚好放进上面的 300pt")
+        XCTAssertEqual(layout.previewHeight, 188, "预览图跟着变矮")
+    }
+
+    /// 全屏选区：四周都放不下，才放进选区里，贴右上角
+    func testFullscreenSelectionGoesInsideTopRight() {
+        let layout = ScrollCaptureController.previewLayout(selection: visible, fullSize: CGSize(width: 260, height: 420), visible: visible)
+        XCTAssertEqual(layout.frame, CGRect(x: 1440 - 12 - 260, y: 900 - 12 - 420, width: 260, height: 420))
+        XCTAssertEqual(layout.previewHeight, 320, "全屏时预览不用压矮")
+    }
+
+    /// 只留一点点边（20pt）和全屏是一回事
+    func testTinyMarginsCountAsFullscreen() {
+        let selection = visible.insetBy(dx: 20, dy: 20)
+        let layout = ScrollCaptureController.previewLayout(selection: selection, fullSize: CGSize(width: 260, height: 420), visible: visible)
+        XCTAssertTrue(layout.frame.intersects(selection), "边上放不下，进选区")
+        XCTAssertTrue(visible.contains(layout.frame), "不出屏")
+    }
+
     func testNeverLeavesTheScreenVertically() {
         let selection = CGRect(x: 100, y: 800, width: 600, height: 95)    // 贴着屏幕顶
         let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)

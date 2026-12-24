@@ -20,14 +20,15 @@ struct ScrollCapturePreviewView: View {
     @ObservedObject var controller: ScrollCaptureController
     /// 选区的高宽比，绿框在缩略图里的高度按它算
     let aspect: CGFloat
+    /// 预览图最多多高：面板要放到选区上 / 下、地方不够时会比 320 矮（见控制器的 previewLayout）
+    var maxHeight: CGFloat = 320
 
     @State private var thumbnail: CGImage?
     @State private var timer: Timer?
     @State private var inFlight = false
 
-    /// 缩略图的固定宽度
-    private let width: CGFloat = 220
-    private let maxHeight: CGFloat = 320
+    /// 预览图最宽 220；最高见 maxHeight
+    private let maxWidth: CGFloat = 220
 
     var body: some View {
         VStack(spacing: 10) {
@@ -43,7 +44,7 @@ struct ScrollCapturePreviewView: View {
                     CursorBox(fraction: fraction, boxHeight: boxHeight, travel: travel)
                 }
             }
-            .frame(width: width, height: previewHeight)
+            .frame(width: previewSize.width, height: previewSize.height)
             .background(Color.themePanel)
             .cornerRadius(ThemeRadius.md.rawValue)
             .overlay(RoundedRectangle(cornerRadius: ThemeRadius.md.rawValue).stroke(Color.themeBorderSubtle))
@@ -65,10 +66,21 @@ struct ScrollCapturePreviewView: View {
 
     // MARK: - 派生
 
-    private var previewHeight: CGFloat {
-        guard let thumbnail, thumbnail.width > 0 else { return 140 }
-        return min(maxHeight, width * CGFloat(thumbnail.height) / CGFloat(thumbnail.width))
+    /// 预览图的显示尺寸：**等比缩放**。高度到上限后不再长，宽度随内容变窄——
+    /// 用户 2026-12-24：「内容越长，而设定的高度是一样的，那么宽度缩得越小就可以了，而不是去压缩」。
+    /// 以前是把只抽行不缩列的缩略图塞进固定 220 宽的框，越拼越扁
+    private var previewSize: CGSize {
+        guard let thumbnail, thumbnail.width > 0, controller.stitchedHeight > 0 else {
+            return CGSize(width: maxWidth, height: 140)
+        }
+        // 缩略图只抽行不缩列（Stitcher.makePreview）：它的宽 = 长图的像素宽，长宽比要按长图算
+        let longWidth = CGFloat(thumbnail.width)
+        let longHeight = CGFloat(controller.stitchedHeight)
+        let scale = min(maxWidth / longWidth, maxHeight / longHeight)
+        return CGSize(width: max(2, longWidth * scale), height: max(2, longHeight * scale))
     }
+
+    private var previewHeight: CGFloat { previewSize.height }
 
     /// 绿框的高度：选区占长图的比例换算到预览上
     /// 缩略图只抽行、不缩列（Stitcher.makePreview），所以缩略图的宽 == 长图的像素宽，
@@ -98,9 +110,8 @@ struct ScrollCapturePreviewView: View {
             Image(decorative: thumbnail, scale: 1)
                 .resizable()
                 .interpolation(.medium)
-                // 按宽度等比缩，高度由图决定——写死高度会把越拼越长的图拉成固定形状
-                .aspectRatio(contentMode: .fit)
-                .frame(width: width)
+                // 画进等比缩放后的框里：缩略图高度是抽行来的，宽度由这里缩——两个方向同一个比例
+                .frame(width: previewSize.width, height: previewSize.height)
                 .clipped()
         } else {
             RoundedRectangle(cornerRadius: ThemeRadius.sm.rawValue)
