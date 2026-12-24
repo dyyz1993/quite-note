@@ -70,12 +70,13 @@ struct ScrollCapturePreviewView: View {
         return min(maxHeight, width * CGFloat(thumbnail.height) / CGFloat(thumbnail.width))
     }
 
-    /// 绿框的高度：选区占长图的比例换算到缩略图上
-    /// 缩略图只抽行、不缩列（Stitcher.makePreview），所以缩略图宽 == 长图宽，
-    /// 选区在缩略图里的高度 = previewHeight × (选区像素高 / 长图像素高)
+    /// 绿框的高度：选区占长图的比例换算到预览上
+    /// 缩略图只抽行、不缩列（Stitcher.makePreview），所以缩略图的宽 == 长图的像素宽，
+    /// 选区的像素高 = aspect × 缩略图宽。之前写成 aspect × 预览宽（220），
+    /// 在 2 倍像素的图上绿框只有应有的一半高
     private var boxHeight: CGFloat {
-        guard controller.stitchedHeight > 0 else { return previewHeight }
-        let selectionPixels = aspect * width
+        guard controller.stitchedHeight > 0, let thumbnail else { return previewHeight }
+        let selectionPixels = aspect * CGFloat(thumbnail.width)
         return max(8, previewHeight * selectionPixels / CGFloat(controller.stitchedHeight))
     }
 
@@ -97,7 +98,9 @@ struct ScrollCapturePreviewView: View {
             Image(decorative: thumbnail, scale: 1)
                 .resizable()
                 .interpolation(.medium)
-                .frame(width: width, height: previewHeight)
+                // 按宽度等比缩，高度由图决定——写死高度会把越拼越长的图拉成固定形状
+                .aspectRatio(contentMode: .fit)
+                .frame(width: width)
                 .clipped()
         } else {
             RoundedRectangle(cornerRadius: ThemeRadius.sm.rawValue)

@@ -86,6 +86,10 @@ final class ScrollCaptureController: ObservableObject {
                                                       pixelWidth, pixelHeight))
 
         beginSessionActivity()
+        // 收起主面板：走 ⌘L 时截图会话先关、close() 会把主面板放回来，
+        // 它的 level（mainMenu+2）比结果面板（floating）高，不收会盖住预览窗和结果。
+        // 和截图会话用同一对钩子，结束时原样放回
+        ScreenshotService.shared.onWillStartScreenshot?()
         showOverlay(selection: sourceRect, screen: screen, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         installEscapeMonitor()
 
@@ -182,6 +186,7 @@ final class ScrollCaptureController: ObservableObject {
         endSessionActivity()
         borderPanel?.orderOut(nil); borderPanel = nil
         previewPanel?.orderOut(nil); previewPanel = nil
+        ScreenshotService.shared.onDidFinishScreenshot?()
         Task { [weak self] in
             await self?.engine.stop()
             self?.phase = .idle
