@@ -115,7 +115,8 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         let bpr = CVPixelBufferGetBytesPerRow(buffer)
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         var bytes = Data()
-        for row in 0..<h { bytes.append(base.advanced(by: row * bpr), count: w * 4) }
+        let px = base.assumingMemoryBound(to: UInt8.self)
+        for row in 0..<h { bytes.append(px.advanced(by: row * bpr), count: w * 4) }
         try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%02d.%dx%d.bgra", dumpCount, w, h)))
     }
 
