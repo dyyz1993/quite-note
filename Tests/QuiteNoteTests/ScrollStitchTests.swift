@@ -119,21 +119,37 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
     }
 
-    func testHugeFixedHeaderStillWorks() {
-        // 固定栏占到 45%：选「中位数」而不是「按比例丢行」就是为了这种情形——
-        // 导航栏多大都不用猜，过半数行对得上就行
+    func testHugeFixedHeaderIsAKnownLimit() {
+        // 已知边界（第一版不处理，靠「只框会滚动的内容」提示）：
+        // 固定栏占了重叠区的过半数行时，中位数判不了——这在数学上就是不可判的，
+        // 不是阈值问题。这里钉住「返回 nil 而不是给一个错的偏移」：跟丢就老老实实跟丢
         let header = 90
         let page = makePage(width: width, height: 2000)
         var prev = crop(page, top: 0, height: frameHeight)
         var cur = crop(page, top: 30, height: frameHeight)
         for x in 0..<width {
             for y in 0..<header {
-                // 导航栏不是纯色：有文字、有图标，所以「有纹理」但对不上
                 prev.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
                 cur.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
             }
         }
-        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 30)
+        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: prev, current: cur),
+                     "过半数行对不上，宁可返回 nil")
+    }
+
+    func testHeaderUnderHalfOverlapIsFine() {
+        // 固定栏占重叠区的 40%（不到一半）也能对上——中位数的分界线在「过半」
+        let header = 56   // 重叠 140 行，56 / 140 = 40%
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 60, height: frameHeight)
+        for x in 0..<width {
+            for y in 0..<header {
+                prev.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
+                cur.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
     }
 
     func testMostlyBlankFrameWithSmallContentIsNotMisjudged() {

@@ -28,8 +28,13 @@ enum ScrollOffsetEstimator {
         var textureThreshold: UInt8 = 6
         /// 行误差（中位数）不超过它算匹配上
         var acceptError: Double = 6
-        /// 至少要有这么多对有纹理的重叠行才敢下结论
-        var minTexturedRows = 8
+        /// 重叠区里至少要有这个比例的行对可以投票才敢下结论。
+        /// 固定行数不够：一帧只有 10 行内容、其余空白，10 对误差 ≈ 0 的行就能凑够门槛，
+        /// 把任何偏移都判成「对得上」（testMostlyBlankFrameWithSmallContentIsNotMisjudged 实测）。
+        /// 要按重叠区的比例算——半屏空白 + 半屏文字的页面，重叠一半后仍有 25% 的行能比
+        var minVoterRatio: Double = 0.25
+        /// 比例之外再兜一个最少行数，极小的选区也不至于拿两三行下结论
+        var minVoterRows = 8
         /// 粗搜留下多少个候选去精搜
         var candidateCount = 12
     }
@@ -51,8 +56,9 @@ enum ScrollOffsetEstimator {
 
         let prevTextured = texturedRows(in: previous, usable: usable, threshold: config.textureThreshold)
         let curTextured = texturedRows(in: current, usable: usable, threshold: config.textureThreshold)
-        guard prevTextured.count >= config.minTexturedRows,
-              curTextured.count >= config.minTexturedRows else { return nil }
+        // 帧级门槛：整帧就这么点行有东西，是纯色页，别往下算了
+        guard prevTextured.count >= config.minVoterRows,
+              curTextured.count >= config.minVoterRows else { return nil }
 
         // 先看上次偏移附近：连续滚动时一步就能命中，省掉全量粗搜
         if let hint {
@@ -74,8 +80,8 @@ enum ScrollOffsetEstimator {
         let narrowCurTextured = texturedRows(in: narrowCur, usable: narrowCur.width,
                                              threshold: config.textureThreshold)
 
-        let minOffset = -(height - config.minTexturedRows)
-        let maxOffset = height - config.minTexturedRows
+        let minOffset = -(height - config.minVoterRows)
+        let maxOffset = height - config.minVoterRows
         var scored: [(offset: Int, error: Double)] = []
         scored.reserveCapacity(maxOffset - minOffset + 1)
         for offset in minOffset...maxOffset {
@@ -129,6 +135,13 @@ enum ScrollOffsetEstimator {
     /// 偏移为 offset 时两帧的重叠行数
     private static func overlap(offset: Int, height: Int) -> Int {
         height - abs(offset)
+    }
+
+    /// 重叠区里至少要多少行对能投票。重叠小到连最少行数都容不下时返回 nil
+    private static func minVoters(forOverlap rows: Int, config: Config) -> Int? {
+        let byRatio = Int(Double(rows) * config.minVoterRatio)
+        let needed = max(byRatio, config.minVoterRows)
+        return needed <= rows ? needed : nil
     }
 
     /// 哪些行「有东西」：行内最大值减最小值 ≥ 阈值。隔列采样，纹理判定不需要每列都看
@@ -187,7 +200,7 @@ enum ScrollOffsetEstimator {
     private static func rowError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
                                  prevTextured: Set<Int>, curTextured: Set<Int>, config: Config) -> Double? {
         let align = alignment(offset: offset, height: previous.height)
-        guard align.rows >= config.minTexturedRows else { return nil }
+        guard let needed = minVoters(forOverlap: align.rows, config: config) else { return nil }
         var counted: [Double] = []
         counted.reserveCapacity(align.rows)
         for i in 0..<align.rows {
@@ -202,7 +215,8 @@ enum ScrollOffsetEstimator {
             }
             counted.append(Double(sum) / Double(usable))
         }
-        guard counted.count >= config.minTexturedRows else { return nil }
+        // 投票行要和重叠区成比例：空白行再多也不能替有内容的行说话
+        guard counted.count >= needed else { return nil }
         return median(counted)
     }
 
@@ -210,7 +224,7 @@ enum ScrollOffsetEstimator {
     private static func verify(_ offset: Int, previous: GrayImage, current: GrayImage,
                                usable: Int, prevTextured: Set<Int>, curTextured: Set<Int>,
                                config: Config) -> (offset: Int, error: Double)? {
-        guard abs(offset) < previous.height - config.minTexturedRows else { return nil }
+        guard abs(offset) < previous.height - config.minVoterRows else { return nil }
         guard let err = rowError(previous, current, offset: offset, usable: usable,
                                  prevTextured: prevTextured, curTextured: curTextured, config: config) else { return nil }
         return err <= config.acceptError ? (offset, err) : nil
