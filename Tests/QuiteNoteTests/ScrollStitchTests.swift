@@ -119,9 +119,10 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
     }
 
-    /// 固定栏占到重叠区 45%（90 行 header，偏移只有 30）：以前是「已知边界」返回 nil，
-    /// 现在两帧同位置同内容的行被识别成固定栏、比对时跳过，能判了
-    func testHugeFixedHeaderIsSkipped() {
+    /// 固定栏占 45%（90 行 header，偏移只有 30）：两帧 45% 的行相同，分不清是固定栏还是没滚动，
+    /// 不认固定栏，真偏移有 45% 错配过不了线——已知边界，返回 nil 而不是错的值。
+    /// 固定栏 ≤ 40% 的能跳掉（见下一条）
+    func testHugeFixedHeaderIsAKnownLimit() {
         let header = 90
         let page = makePage(width: width, height: 2000)
         var prev = crop(page, top: 0, height: frameHeight)
@@ -132,7 +133,7 @@ final class ScrollStitchTests: XCTestCase {
                 cur.pixels[y * width + x] = UInt8((x * 7 + y * 3) % 200 + 30)
             }
         }
-        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 30)
+        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: prev, current: cur), "过半数行对不上，宁可返回 nil")
     }
 
     func testHeaderUnderHalfOverlapIsFine() {
