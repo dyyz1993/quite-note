@@ -362,6 +362,30 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.minX, visible.minX, "不能出屏")
     }
 
+    /// 主面板默认不随截图收起（用户 2026-12-06 拍板）：它挡住右侧时预览窗去左边
+    func testAvoidsObstacleOnTheRight() {
+        let selection = CGRect(x: 100, y: 500, width: 330, height: 400)
+        let mainPanel = CGRect(x: 500, y: 300, width: 520, height: 640)   // 盖住了右侧位置
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420),
+                                                         visible: visible, obstacles: [mainPanel])
+        XCTAssertFalse(frame.intersects(mainPanel), "不能被主面板盖住")
+        XCTAssertLessThan(frame.maxX, selection.minX, "右边被挡就去左边")
+    }
+
+    func testStaysOnRightWhenObstacleDoesNotOverlap() {
+        let selection = CGRect(x: 100, y: 500, width: 330, height: 400)
+        let elsewhere = CGRect(x: 900, y: 600, width: 300, height: 200)
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420),
+                                                         visible: visible, obstacles: [elsewhere])
+        XCTAssertEqual(frame.minX, selection.maxX + 12, "障碍物不碍事就照常放右边")
+    }
+
+    func testNoObstaclesBehavesAsBefore() {
+        let selection = CGRect(x: 100, y: 500, width: 330, height: 400)
+        XCTAssertEqual(ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible),
+                       ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible, obstacles: []))
+    }
+
     func testNeverLeavesTheScreenVertically() {
         let selection = CGRect(x: 100, y: 800, width: 600, height: 95)    // 贴着屏幕顶
         let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)

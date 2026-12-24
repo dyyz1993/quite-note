@@ -219,20 +219,46 @@ final class ScrollCaptureController: ObservableObject {
         configurePanel(preview, ignoresMouse: false)
         preview.contentView = hosting
         previewPanel = preview
-        preview.setFrame(Self.previewFrame(selection: globalRect, size: size, visible: screen.visibleFrame), display: false)
+        // 主面板可见时它是障碍物：预览窗别被它盖住（主面板默认不随截图收起）
+        var obstacles: [CGRect] = []
+        if let main = NSApp.windows.first(where: { $0.isVisible && $0.level >= .mainMenu && $0.frame.width > 300 }) {
+            obstacles.append(main.frame)
+        }
+        preview.setFrame(Self.previewFrame(selection: globalRect, size: size, visible: screen.visibleFrame, obstacles: obstacles), display: false)
         preview.orderFrontRegardless()
     }
 
-    /// 预览窗位置：选区右侧留 12pt；放不下就放左侧。纯函数，单测覆盖
-    nonisolated static func previewFrame(selection: CGRect, size: CGSize, visible: CGRect) -> CGRect {
+    /// 预览窗位置：选区右侧留 12pt；放不下或被挡就放左侧；两侧都被挡就取挡得少的。
+    ///
+    /// 「挡」= 主面板（默认不随截图收起，用户 2026-12-06 拍板「默认展示出来」）。
+    /// 预览窗被它盖住的话，绿框这个核心交互就看不见了。
+    /// 纯函数，单测覆盖
+    nonisolated static func previewFrame(selection: CGRect, size: CGSize, visible: CGRect,
+                                         obstacles: [CGRect] = []) -> CGRect {
         let gap: CGFloat = 12
         let y = max(visible.minY, min(selection.maxY, visible.maxY) - size.height)
-        let rightX = selection.maxX + gap
-        if rightX + size.width <= visible.maxX {
-            return CGRect(x: rightX, y: y, width: size.width, height: size.height)
+        let right = CGRect(x: selection.maxX + gap, y: y, width: size.width, height: size.height)
+        if fits(right, in: visible, obstacles: obstacles) { return right }
+        let left = CGRect(x: max(visible.minX, selection.minX - gap - size.width), y: y,
+                          width: size.width, height: size.height)
+        if fits(left, in: visible, obstacles: obstacles) { return left }
+        // 两侧都放不下：选一个和障碍物重叠面积小的，至少也得出在屏内
+        return overlapArea(left, obstacles) < overlapArea(right, obstacles) ? left : right
+    }
+
+    /// 「放得下」= 在屏内，且不压任何障碍物
+    private nonisolated static func fits(_ frame: CGRect, in visible: CGRect, obstacles: [CGRect]) -> Bool {
+        guard frame.minX >= visible.minX, frame.maxX <= visible.maxX,
+              frame.minY >= visible.minY, frame.maxY <= visible.maxY else { return false }
+        return obstacles.allSatisfy { !$0.intersects(frame) }
+    }
+
+    /// 和一组矩形的重叠面积之和
+    private nonisolated static func overlapArea(_ a: CGRect, _ others: [CGRect]) -> CGFloat {
+        others.reduce(0) { sum, other in
+            let overlap = a.intersection(other)
+            return sum + (overlap.isNull ? 0 : overlap.width * overlap.height)
         }
-        let leftX = selection.minX - gap - size.width
-        return CGRect(x: max(visible.minX, leftX), y: y, width: size.width, height: size.height)
     }
 
     private func configurePanel(_ panel: NSPanel, ignoresMouse: Bool) {
