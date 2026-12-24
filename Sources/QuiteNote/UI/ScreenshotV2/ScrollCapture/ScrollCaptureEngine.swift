@@ -44,6 +44,7 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         return path.isEmpty ? nil : URL(fileURLWithPath: path)
     }()
     private var dumpCount = 0
+    private let dumpSkip = UserDefaults.standard.integer(forKey: "devScrollFrameDumpSkip")
 
     func start(parameters: Parameters) async throws {
         let filter = SCContentFilter(
@@ -100,12 +101,14 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         slotLock.lock()
         latestBuffer = pixelBuffer
         receivedFrames += 1
+        let index = receivedFrames
         slotLock.unlock()
-        dumpFrameIfNeeded(pixelBuffer)
+        dumpFrameIfNeeded(pixelBuffer, index: index)
     }
 
-    private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer) {
-        guard let dumpDir, dumpCount < 12, let image = Self.image(from: buffer) else { return }
+    private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer, index: Int) {
+        // 前 dumpSkip 帧是启动时的静止画面，跳过；存滚动中的帧才有用。文件名带帧号，和日志对得上
+        guard let dumpDir, index > dumpSkip, dumpCount < 16 else { return }
         dumpCount += 1
         try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
         // 直接按 CVPixelBuffer 的真实行宽拷（有对齐填充），并记下 bytesPerRow / 宽 / 高
@@ -117,7 +120,7 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         var bytes = Data()
         let px = base.assumingMemoryBound(to: UInt8.self)
         for row in 0..<h { bytes.append(px.advanced(by: row * bpr), count: w * 4) }
-        try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%02d.%dx%d.bgra", dumpCount, w, h)))
+        try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%04d.%dx%d.bgra", index, w, h)))
     }
 
     // MARK: - SCStreamDelegate
