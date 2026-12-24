@@ -898,7 +898,7 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
         }
         let first = size(520)                    // 刚开始：还没拼长，受宽度限制
         XCTAssertEqual(first.width, 220, accuracy: 0.01)
-        XCTAssertEqual(first.height, 272, accuracy: 0.01, "520 高的帧在 220 宽里等比是 272 高，不是压到 140")
+        XCTAssertEqual(first.height, 520 * 220 / 420, accuracy: 0.01, "520 高的帧在 220 宽里等比是 272.38 高，不是压到 140")
         let grown = size(3000)
         XCTAssertEqual(grown.height, 320, accuracy: 0.01, "高度到顶")
         XCTAssertEqual(grown.width, 44.8, accuracy: 0.01, "宽度按比例变窄")
