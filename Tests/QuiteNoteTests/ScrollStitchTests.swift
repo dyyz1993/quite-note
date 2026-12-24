@@ -494,7 +494,8 @@ final class ScrollStitchTests: XCTestCase {
             let inBand = y % 120
             let onLine = (30..<60).contains(inBand) && (inBand - 30) % 20 < 3
             // 每行的线长一点不一样：页面不能是严格周期的（否则 80 和 −40 模 120 等价）
-            let length = 300 + (y / 120) * 37
+            // 最长到 x≈509：2 倍屏让开右边 192px 之后还剩 648px，线的右端必须落在里面
+            let length = 150 + (y / 120) * 37
             return (onLine && (100..<(100 + length)).contains(x)) ? 40 : 255
         }
         func frame(_ top: Int, thumb: UInt8?) -> GrayImage {
@@ -504,7 +505,7 @@ final class ScrollStitchTests: XCTestCase {
                     var v = Int(pageRow(y + top, x))
                     if x >= 750 { v = 249 }                                            // 滑道
                     if let thumb {
-                        v = Int(thumb)                                                 // 滑块：只在滚动时出现
+                        if x >= 780 { v = Int(thumb) }                                 // 滑块：只在滚动时出现
                         if (660..<780).contains(x) { v = 253 - (x - 660) * 53 / 120 }  // 它左侧的柔和阴影，跟着滑块一起动
                     }
                     p[y * w + x] = UInt8(v)
