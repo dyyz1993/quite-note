@@ -59,6 +59,13 @@ enum ScrollOffsetEstimator {
         var candidateCount = 12
         /// 上次偏移附近搜多大范围。平滑滚动时步长会变（29→30→0），±2 不够
         var hintRadius = 8
+        /// 粗搜最多比多少行（隔行抽，选区再高也不至于一帧几亿次的比较）。精搜不抽
+        var coarseMaxRows = 400
+        /// 精排之后再到原图上定名次的名额。以前十几个候选各带邻域（约 60 个偏移）全在原图上评，
+        /// Retina 上一帧 3000 行的选区每个偏移就是 3000 × 2000 次比较（2026-12-24 审查）
+        var finalistCount = 6
+        /// 隔几行比一行。粗搜用，别的都是 1
+        var rowStep = 1
     }
 
     /// 一个候选偏移的匹配结果
@@ -124,6 +131,21 @@ enum ScrollOffsetEstimator {
               Double(prevForeground) >= framePixels * config.minFrameForegroundRatio,
               Double(curForeground) >= framePixels * config.minFrameForegroundRatio else { return nil }
 
+        // 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
+        let step = max(1, usable / config.reducedWidth)
+        let narrowPrev = sampleColumns(previous, usable: usable, step: step)
+        let narrowCur = sampleColumns(current, usable: usable, step: step)
+        let narrowBgPrev = backgrounds(of: narrowPrev, usable: narrowPrev.width)
+        let narrowBgCur = backgrounds(of: narrowCur, usable: narrowCur.width)
+        // 窄图上前景像素少，绝对门槛按比例降；比例门槛不用动
+        var narrowConfig = config
+        narrowConfig.minForegroundPixels = max(20, config.minForegroundPixels / step)
+        narrowConfig.minVoterRows = max(8, config.minVoterRows / 2)
+        narrowConfig.rowStep = 1
+        // 粗搜另隔行抽：选区再高，每个候选最多比 coarseMaxRows 行
+        var coarseConfig = narrowConfig
+        coarseConfig.rowStep = max(1, height / config.coarseMaxRows)
+
         // 同一个偏移只评一次；记住前两名
         var seen = Set<Int>()
         var first: Match?
@@ -145,34 +167,30 @@ enum ScrollOffsetEstimator {
         // 减速、停顿、反向都从这里经过。**窗口以 0 和 hint 为两端**，两边都评，选错配最少的；
         // 只看 hint 一侧的话，往回滚之后再往下，周期性内容会在 hint 那侧找到「近乎完美」的
         // 假匹配（2026-12-24 实锤：−29 之后滚 +29，被判成 −31 = 29 − 60）
+        //
+        // 整个窗口先在窄图上评（像素是原图的 1/step），最好的那一个才到原图上确认。以前窗口里每个
+        // 候选都在原图上评：稳稳地滚的时候每帧也是几十个候选 × 整帧像素（2026-12-24 审查）。
+        // 窄图上挑的和原图上挑的偶尔不是同一个：挑错了 confirm 不过，照常走下面的全量搜，结论不受影响
         if let hint {
             let lo = min(0, hint) - config.hintRadius
             let hi = max(0, hint) + config.hintRadius
             var local: Match?
             for candidate in lo...hi {
-                guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                      usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: config) else { continue }
+                guard let m = verify(candidate, previous: narrowPrev, current: narrowCur, prevBg: narrowBgPrev, curBg: narrowBgCur,
+                                      usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: narrowConfig) else { continue }
                 if local == nil || beats(m, local!) { local = m }
             }
-            if let local, local.mismatchRatio <= config.nearPerfectMismatch {
-                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows,
-                                    newBarRows: bands.newBar)
+            if let local, let confirmed = verify(local.offset, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
+                                                 usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: config),
+               confirmed.mismatchRatio <= config.nearPerfectMismatch {
+                return Estimate(offset: confirmed.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows,
+                                newBarRows: bands.newBar)
             }
         }
 
         // 没有历史、或历史附近找不到近乎完美的：全量搜。
-        // 粗搜：抽列后的窄图上对每个偏移算 Match，按错配排序留候选。
+        // 粗搜：抽列 + 隔行的图上对每个偏移算 Match，按错配排序留候选。
         // **必须抽列、不能平均**：横向平均会把 2px 的竖线稀释掉（时间轴 / 表格线）
-        let step = max(1, usable / config.reducedWidth)
-        let narrowPrev = sampleColumns(previous, usable: usable, step: step)
-        let narrowCur = sampleColumns(current, usable: usable, step: step)
-        let narrowBgPrev = backgrounds(of: narrowPrev, usable: narrowPrev.width)
-        let narrowBgCur = backgrounds(of: narrowCur, usable: narrowCur.width)
-        // 窄图上前景像素少，绝对门槛按比例降；比例门槛不用动
-        var narrowConfig = config
-        narrowConfig.minForegroundPixels = max(20, config.minForegroundPixels / step)
-        narrowConfig.minVoterRows = max(8, config.minVoterRows / 2)
-
         let minOffset = -(height - narrowConfig.minVoterRows)
         let maxOffset = height - narrowConfig.minVoterRows
         var scored: [Match] = []
@@ -180,23 +198,32 @@ enum ScrollOffsetEstimator {
         for offset in minOffset...maxOffset {
             if let m = verify(offset, previous: narrowPrev, current: narrowCur,
                               prevBg: narrowBgPrev, curBg: narrowBgCur,
-                              usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: narrowConfig) {
+                              usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: coarseConfig) {
                 scored.append(m)
             }
         }
 
-        // 错配最少的几个候选，各带邻域到原图上精搜
-        let promising = scored.sorted { beats($0, $1) }.prefix(config.candidateCount)
-        for entry in promising {
-            for candidate in neighbourhood(entry.offset, radius: 2) { consider(candidate) }
+        // 错配最少的几个候选，各带邻域先回到不隔行的窄图上精排（候选多、窄图便宜），
+        // 排在前 finalistCount 名的才到原图上定名次
+        var narrowed: [Match] = []
+        var seenNarrow = Set<Int>()
+        for entry in scored.sorted { beats($0, $1) }.prefix(config.candidateCount) {
+            for candidate in neighbourhood(entry.offset, radius: 2) where seenNarrow.insert(candidate).inserted {
+                if let m = verify(candidate, previous: narrowPrev, current: narrowCur,
+                                  prevBg: narrowBgPrev, curBg: narrowBgCur,
+                                  usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: narrowConfig) {
+                    narrowed.append(m)
+                }
+            }
         }
+        for entry in narrowed.sorted { beats($0, $1) }.prefix(config.finalistCount) { consider(entry.offset) }
 
         // 赢家要明确：要明显好于第二名，或者自己几乎没错。
         // 周期性内容（时间轴、等高表格行）下几个偏移都能对上一部分，分不出胜负就返回 nil
         func finish(_ winner: Match) -> Estimate? {
             guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
             return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows,
-                                    newBarRows: bands.newBar)
+                            newBarRows: bands.newBar)
         }
         guard let winner = first else { return nil }
         if let runnerUp = second {
@@ -469,7 +496,7 @@ enum ScrollOffsetEstimator {
         func count(skip: Bool) -> (mismatched: Int, foreground: Int, rows: Int) {
             var mismatched = 0, foreground = 0, rows = 0
             let t = Int(config.textureThreshold)
-            for i in 0..<align.rows {
+            for i in stride(from: 0, to: align.rows, by: config.rowStep) {
                 let prevRow = align.prevStart + i
                 let curRow = align.curStart + i
                 if skip && (prevRow < fixedTop || curRow < fixedTop
@@ -502,9 +529,10 @@ enum ScrollOffsetEstimator {
             // 也像栏。退回来不跳（不跳的话全帧都一样，偏移 0 正好对上）
             (mismatched, foreground, countedRows) = count(skip: false)
         }
-        guard countedRows >= config.minVoterRows else { return nil }
-        let total = countedRows * usable
-        guard foreground >= config.minForegroundPixels,
+        // 换算回不隔行时的行数 / 像素数再比门槛
+        guard countedRows * config.rowStep >= config.minVoterRows else { return nil }
+        let total = countedRows * usable * config.rowStep
+        guard foreground * config.rowStep >= config.minForegroundPixels,
               Double(foreground) >= Double(total) * config.minForegroundRatio else { return nil }
         return Match(offset: offset, mismatched: mismatched, foreground: foreground)
     }

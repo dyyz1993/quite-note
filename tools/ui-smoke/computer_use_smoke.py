@@ -2225,7 +2225,9 @@ RECORD_OFFSET_DEFAULT = 534   # 默认态：录制钮中心在选中高亮（光
 TEXT_GROUP_OFFSET = 76        # 文字组钮在光标钮右侧第 3 个：+76pt
 WIDEN_DELTA = 234             # 选中带颜色的工具后主栏变宽 234pt（离屏实测 650→884）
 RECORD_OFFSET_WIDENED = RECORD_OFFSET_DEFAULT + WIDEN_DELTA - TEXT_GROUP_OFFSET  # 高亮挪到文字钮后：692pt
-RECORD_TO_RIGHT_EDGE = 99     # 录制钮中心到主栏外框右缘：玻璃面 87pt + 12pt 透明外边距（外框右缘贴边时 = 1432）
+# 录制钮中心到主栏外框右缘：玻璃面 + 12pt 透明外边距（外框右缘贴边时 = 1432）。
+# 录制钮右边还有滚动截图钮（#258，macOS 14+ 才显示）：钮宽 34 + 间距 12 → 玻璃面 87 + 46 = 133pt
+RECORD_TO_RIGHT_EDGE = 99 + 34 + 12
 
 
 def _looks_like_record(path, lx: float, ly: float) -> bool:
