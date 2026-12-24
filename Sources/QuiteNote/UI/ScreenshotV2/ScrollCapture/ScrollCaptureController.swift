@@ -232,18 +232,29 @@ final class ScrollCaptureController: ObservableObject {
     ///
     /// 「挡」= 主面板（默认不随截图收起，用户 2026-12-06 拍板「默认展示出来」）。
     /// 预览窗被它盖住的话，绿框这个核心交互就看不见了。
+    ///
+    /// **绝不能压住选区**：选区是正在被采集的画面，预览窗压上去采到的就是它自己——
+    /// 长图永远停在第一帧（2026-12-24 录屏实锤：预览显示 #40–43 不动，底下页面在滚）。
+    /// 选区算头号障碍物；连它都躲不开的话宁可直接放右边，至少不会拍到自己。
     /// 纯函数，单测覆盖
     nonisolated static func previewFrame(selection: CGRect, size: CGSize, visible: CGRect,
                                          obstacles: [CGRect] = []) -> CGRect {
         let gap: CGFloat = 12
         let y = max(visible.minY, min(selection.maxY, visible.maxY) - size.height)
+        let everything = [selection] + obstacles
         let right = CGRect(x: selection.maxX + gap, y: y, width: size.width, height: size.height)
-        if fits(right, in: visible, obstacles: obstacles) { return right }
-        let left = CGRect(x: max(visible.minX, selection.minX - gap - size.width), y: y,
+        if fits(right, in: visible, obstacles: everything) { return right }
+        let left = CGRect(x: selection.minX - gap - size.width, y: y,
                           width: size.width, height: size.height)
-        if fits(left, in: visible, obstacles: obstacles) { return left }
-        // 两侧都放不下：选一个和障碍物重叠面积小的，至少也得出在屏内
-        return overlapArea(left, obstacles) < overlapArea(right, obstacles) ? left : right
+        if fits(left, in: visible, obstacles: everything) { return left }
+        // 两侧都放不下：先保证不压选区，再看和别的障碍物重叠多少
+        let leftHitsSelection = left.intersects(selection)
+        let rightHitsSelection = right.intersects(selection)
+        if leftHitsSelection != rightHitsSelection { return leftHitsSelection ? right : left }
+        // 还要夹到屏内
+        let clampedLeft = CGRect(x: max(visible.minX, left.minX), y: y, width: size.width, height: size.height)
+        let clampedRight = CGRect(x: min(visible.maxX - size.width, right.minX), y: y, width: size.width, height: size.height)
+        return overlapArea(clampedLeft, everything) < overlapArea(clampedRight, everything) ? clampedLeft : clampedRight
     }
 
     /// 「放得下」= 在屏内，且不压任何障碍物

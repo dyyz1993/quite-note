@@ -373,6 +373,17 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
         XCTAssertLessThan(frame.maxX, selection.minX, "右边被挡就去左边")
     }
 
+    /// 2026-12-24 录屏实锤的 bug：选区贴屏幕左边、右边被主面板挡住，摆位把预览窗放回了左边——
+    /// 正好压在选区上。预览窗是 screenSaver 级、采集又排除了本应用，于是采到的永远是预览自己，
+    /// 长图停在第一帧。**预览窗绝不能压住选区**
+    func testNeverOverlapsSelectionEvenWhenRightSideIsBlocked() {
+        let selection = CGRect(x: 10, y: 60, width: 420, height: 520)      // 贴左边缘
+        let mainPanel = CGRect(x: 584, y: 55, width: 520, height: 640)     // 盖住右侧
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420),
+                                                         visible: visible, obstacles: [mainPanel])
+        XCTAssertFalse(frame.intersects(selection), "预览窗压在选区上 = 采到自己，长图永远不变长")
+    }
+
     func testBothSidesBlockedPicksLessOverlap() {
         // 两边都放不下：取重叠面积小的那边，至少别出屏
         let selection = CGRect(x: 500, y: 200, width: 300, height: 400)
