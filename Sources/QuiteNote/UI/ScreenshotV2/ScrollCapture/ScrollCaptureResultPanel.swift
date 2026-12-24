@@ -121,7 +121,7 @@ private struct ResultButton: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(Color.themeInput)
-            .cornerRadius(ThemeRadius.md)
+            .cornerRadius(ThemeRadius.md.rawValue)
         }
         .buttonStyle(.plain)
     }

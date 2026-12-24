@@ -45,7 +45,7 @@ struct ScrollCapturePreviewView: View {
             }
             .frame(width: width, height: previewHeight)
             .background(Color.themePanel)
-            .cornerRadius(ThemeRadius.md)
+            .cornerRadius(ThemeRadius.md.rawValue)
             .overlay(RoundedRectangle(cornerRadius: ThemeRadius.md).stroke(Color.themeBorderSubtle))
 
             HStack(spacing: 14) {
@@ -176,7 +176,7 @@ private struct ActionButton: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 5)
             .background(prominent ? Color.themeBlue600 : Color.themeInput)
-            .cornerRadius(ThemeRadius.md)
+            .cornerRadius(ThemeRadius.md.rawValue)
         }
         .buttonStyle(.plain)
     }
