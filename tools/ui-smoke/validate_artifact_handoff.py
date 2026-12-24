@@ -56,7 +56,7 @@ print("✓ 通则：只有测试机上的冒烟 job 还指向自托管 runner；
 
 HOSTED = {"build-dev-artifact": "macos-15", "ui-smoke-disabled": "ubuntu-latest",
           "build-macos": "macos-15", "unit-tests-hosted": "macos-15", "unit-tests-macos-26": "macos-26",
-          "app-store-flavor": "macos-15", "release-flavor": "macos-15"}
+          "release-flavor": "macos-15"}
 for wf in docs.values():
     for job_id, job in wf["jobs"].items():
         if job_id in HOSTED:
@@ -137,7 +137,7 @@ assert "构建Release版本" not in [s.get("name") for s in build["jobs"]["build
 print("✓ build-macos：跑在托管 macos-15，fork 的 PR 不跑；ImageMagick 守卫生效（本机已装，未碰 brew）")
 
 # test.yml：不再还原 .build 缓存，单测命令里没有开发机上的路径
-for job_id in ("unit-tests-hosted", "unit-tests-macos-26", "app-store-flavor", "release-flavor"):
+for job_id in ("unit-tests-hosted", "unit-tests-macos-26", "release-flavor"):
     names = [s.get("name") or s.get("uses") for s in tests["jobs"][job_id]["steps"]]
     assert not any((n or "").startswith("actions/cache") for n in names), (job_id, names)
 text = yaml.dump(tests, allow_unicode=True)
@@ -145,7 +145,12 @@ assert "/Users/xuyingzhou" not in text, "test.yml 里还有开发机上的路径
 assert "LEGACY_CI_SDK" in step(tests["jobs"]["unit-tests-hosted"], "运行全部单元测试（与 release.yml 同一条命令）")["run"]
 assert "LEGACY_CI_SDK" not in step(tests["jobs"]["unit-tests-macos-26"], "运行全部单元测试（macOS 26 SDK，语音路径按真实 API 编译）")["run"], \
     "macos-26 的单测要按真实 API 编语音路径，不能带 LEGACY_CI_SDK"
-print("✓ test.yml：没有 actions/cache 和开发机路径；macos-15 带 LEGACY_CI_SDK、macos-26 不带")
+# 商店版风味并进了 unit-tests-hosted（少一个 macOS job：托管的 arm64 runner 容量紧张，
+# 一个 PR 同时排 6 个 macOS job 时有的一直拿不到 runner）。step() 找不到会直接退出
+app_store = step(tests["jobs"]["unit-tests-hosted"], "编译并跑单测（-D APP_STORE，不上传）")
+assert "ci_app_store_flavor.sh" in app_store["run"] and "$RUNNER_TEMP" in app_store["run"], app_store
+assert "app-store-flavor" not in tests["jobs"], "商店版风味应该并进 unit-tests-hosted，不再单独占一个 macOS job"
+print("✓ test.yml：没有 actions/cache 和开发机路径；macos-15 带 LEGACY_CI_SDK、macos-26 不带；商店版风味并进了 unit-tests-hosted")
 
 shutil.rmtree(tmp)
 print("全部通过")

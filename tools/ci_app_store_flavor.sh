@@ -72,11 +72,24 @@ with open(Path(sys.argv[1]) / "Contents" / "Info.plist", "wb") as handle:
     plistlib.dump(info, handle)
 PY
 # 架构目录以中间产物里实际有的为准。目录的位置随工具链变：开发机的新 SwiftPM 在
-# <scratch>/out/Intermediates.noindex/…，托管 macos-15 镜像上的老 SwiftPM 在 <scratch>/<配置>/…。
-# 以前写死前一种的完整路径，换个镜像就找不到（2026-12-24 迁到托管 runner 时改）——按目录名搜
-OBJECTS_DIR="$(find "$SCRATCH_ROOT" -type d -path '*QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal' -print -quit 2>/dev/null || true)"
-[ -n "$OBJECTS_DIR" ] || { echo "在 ${SCRATCH_ROOT} 下找不到 QuiteNote.build/Debug/QuiteNote-p.build/Objects-normal（单测没产出中间产物？）" >&2; exit 1; }
-INTENTS_ARCHS="$(ls "$OBJECTS_DIR" | tr '\n' ' ')"
+# <scratch>/out/Intermediates.noindex/…，托管 macos-15 镜像上的老 SwiftPM 又是别的层级。
+# 所以不猜路径：和 tools/build_app_intents_metadata.sh 同一个找法——按 App 模块的 *.swiftconstvalues
+# 反推它所在的目录（2026-12-24 迁到托管 runner 时改；先前写死路径的两版在别的镜像上都找不到）。
+# 中间产物有架构层（…/Objects-normal/<架构>/）时架构名就是目录名；没有架构层时那个脚本只认
+# 「恰好给了一个名字」，给个占位的
+INTENTS_ARCH_NAMES="$(find "$SCRATCH_ROOT" -type f -name '*.swiftconstvalues' -path "*QuiteNote.build/Debug/*" -exec dirname {} \; 2>/dev/null \
+    | while read -r dir; do basename "$dir"; done | LC_ALL=C sort -u)"
+if [ -z "$INTENTS_ARCH_NAMES" ]; then
+    echo "在 ${SCRATCH_ROOT} 下找不到 QuiteNote.build/Debug/*/*.swiftconstvalues（单测没产出中间产物？）" >&2
+    echo "scratch 下的 Objects-normal 目录（排查用）：" >&2
+    find "$SCRATCH_ROOT" -type d -name 'Objects-normal' 2>/dev/null | head -10 >&2
+    exit 1
+fi
+if [ "$INTENTS_ARCH_NAMES" = "Objects-normal" ]; then
+    INTENTS_ARCHS="single"
+else
+    INTENTS_ARCHS="$(printf '%s\n' "$INTENTS_ARCH_NAMES" | /usr/bin/grep -v '^Objects-normal$' | tr '\n' ' ')"
+fi
 QN_INTENTS_SEARCH_ROOT="$SCRATCH_ROOT" QN_INTENTS_BUILD_CONFIG=Debug \
     bash tools/build_app_intents_metadata.sh "$PWD" "$INTENTS_BUNDLE/Contents" $INTENTS_ARCHS
 python3 tools/validate_bundle_info_plist.py "$INTENTS_BUNDLE" --edition app-store
