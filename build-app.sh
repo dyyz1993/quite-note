@@ -156,6 +156,13 @@ if [ "$SKIP_BUILD" = false ]; then
     # 日常本地构建保持本机单架构（通用编译耗时约翻倍，本地自用没必要）
     if [ "$UNIVERSAL" = true ]; then
         SWIFT_BUILD_ARGS+=(--arch x86_64 --arch arm64)
+    else
+        # 单架构也显式带上 --arch（2026-12-24，CI 挪到 GitHub 托管 runner 后实锤）：Xcode 26.6 / 27 的新构建系统
+        # 只有带 --arch 的构建才走 Xcode 式的中间产物布局（Intermediates.noindex/…/Objects-normal/<架构>/），
+        # 「快捷指令」元数据要的 *.swiftconstvalues 只在那里产出；不带 --arch 的普通构建一个都不产出
+        # （三台机器实测：托管 macos-15 / macos-26、云机 Xcode 27.2），下面生成元数据那一步直接失败、终止构建。
+        # 产物位置和通用架构同一种布局，下面的查找早就兼容
+        SWIFT_BUILD_ARGS+=(--arch "$(uname -m)")
     fi
     if [ "$BUNDLE_ID" = "com.quitenote.app.dev" ]; then
         echo "开发变体将同时构建常驻核心..."

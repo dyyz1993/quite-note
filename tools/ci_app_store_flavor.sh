@@ -29,8 +29,13 @@ SCRATCH_PATH="${QN_APP_STORE_SCRATCH_PATH:-/Users/xuyingzhou/runners/qn-build/de
 # 变量后紧跟全角字符时必须写 ${VAR}：macOS 自带的 bash 3.2 会把多字节字符的首字节吞进变量名，
 # set -u 下报 "SCRATCH_PATH\xef: unbound variable"（本地验证 run 段时实锤）
 echo "App Store flavor：swift test -D APP_STORE（scratch: ${SCRATCH_PATH}）"
+# --arch 带上主机的架构（2026-12-24）：新构建系统只有带 --arch 的构建才产出 *.swiftconstvalues，
+# 下面生成元数据要从它反推架构目录；不带的话这一步在托管 runner 上找不到任何中间产物。
+# 架构要按 arch -arm64 之后的实际执行环境取：本机的 shell 如果跑在 Rosetta 下，uname -m 会说 x86_64
+HOST_ARCH="$(arch -arm64 /usr/bin/uname -m)"
 arch -arm64 /usr/bin/xcrun swift test \
     --scratch-path "$SCRATCH_PATH" \
+    --arch "$HOST_ARCH" \
     -Xswiftc -D -Xswiftc APP_STORE \
     -Xswiftc -D -Xswiftc LEGACY_CI_SDK \
     -Xswiftc -Xfrontend -Xswiftc -solver-expression-time-threshold=1000
