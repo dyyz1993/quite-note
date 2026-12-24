@@ -126,6 +126,22 @@ final class QuickEntryCommandTests: XCTestCase {
         }
     }
 
+    // MARK: - dev-record：录屏的 Dev 专属路由（给「录下来给我看」用）
+
+    /// 正式版里不存在
+    func testDevRecordIsUnknownRouteOutsideDevBuild() {
+        XCTAssertEqual(parse("quitenote://dev-record?x=0&y=0&w=1280&h=800").failureValue, .unknownRoute("dev-record"))
+        XCTAssertEqual(parse("quitenote://dev-record-stop").failureValue, .unknownRoute("dev-record-stop"))
+    }
+
+    func testDevRecordParsesInDevBuild() throws {
+        let start = try QuickEntryCommand.parse(url("quitenote://dev-record?x=0&y=0&w=1280&h=800"), isDevBuild: true).get()
+        guard case .devRecord(let rect, _) = start else { return XCTFail("应为 devRecord，实际 \(start)") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: 1280, height: 800))
+        let stop = try QuickEntryCommand.parse(url("quitenote://dev-record-stop"), isDevBuild: true).get()
+        guard case .devRecordStop = stop else { return XCTFail("应为 devRecordStop，实际 \(stop)") }
+    }
+
     func testScrollCaptureAcceptsFractionalAndClampedAtMinimum() throws {
         let small = try QuickEntryCommand.parse(
             url("quitenote://scrollcapture?x=0&y=0&w=32&h=32"), isDevBuild: true).get()
