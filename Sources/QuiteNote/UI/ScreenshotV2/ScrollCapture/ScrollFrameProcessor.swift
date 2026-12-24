@@ -22,9 +22,6 @@ final class ScrollFrameProcessor {
     private var processedFrames = 0
     private var isProcessing = false
     private var stopped = false
-    /// 「跟丢」现场只存一次，别把盘写满
-    private var consecutiveLostDumped = false
-    /// 「跟丢」现场只存一次，别把盘写满
     /// 处理完一帧回调（queue 上）
     var onSnapshot: ((Snapshot) -> Void)?
     /// 空闲了，可以再喂一帧（queue 上）。控制器用它驱动循环
@@ -36,7 +33,6 @@ final class ScrollFrameProcessor {
             self?.processedFrames = 0
             self?.isProcessing = false
             self?.stopped = false
-            self?.consecutiveLostDumped = false
             self?.onIdle?()
         }
     }
@@ -62,9 +58,10 @@ final class ScrollFrameProcessor {
             case .scrolledBack:
                 engine.dumpRecentFrames(reason: "scrolledback")
             case .lost:
-                if !self.consecutiveLostDumped {
+                // 连续跟丢的第 1、11、21…帧各存一次现场（只存第一次的话，存到的往往是页面
+                // 刚加载时切换动画的那几帧，真正滚动时为什么丢看不到——2026-12-24 实测）
+                if (self.stitcher?.consecutiveLost ?? 0) % 10 == 1 {
                     engine.dumpRecentFrames(reason: "lost")
-                    self.consecutiveLostDumped = true
                 }
             default:
                 break

@@ -482,6 +482,35 @@ final class ScrollStitchTests: XCTestCase {
         return GrayImage(width: width, height: height, pixels: pixels)
     }
 
+    /// Retina 2 倍屏 + macOS 26 的浮动滚动条：滑块约 30pt 宽、左边还有约 30pt 的柔和阴影。
+    /// 云机 2x 实测（2026-12-24）：它们落在选区右侧 160px 里，只忽略 4%（33px）盖不住——
+    /// 滑块被算成错配、不动的阴影被算成「对得上的前景」把比例稀释了，真偏移刚好过不了线，每一帧都判丢
+    func testRetinaScrollbarDoesNotBreakOffset() {
+        let w = 840, h = 688
+        // 页面：每 120px 一行，每行三条 3px 粗的横线（错位 1px 时约三分之一像素对不上，和真文字的边缘一样）
+        func pageRow(_ y: Int, _ x: Int) -> UInt8 {
+            let inBand = y % 120
+            let onLine = (30..<60).contains(inBand) && (inBand - 30) % 20 < 3
+            return (onLine && (100..<500).contains(x)) ? 40 : 255
+        }
+        func frame(_ top: Int, thumb: UInt8?) -> GrayImage {
+            var p = [UInt8](repeating: 255, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var v = Int(pageRow(y + top, x))
+                    if (660..<780).contains(x) { v = 253 - (x - 660) * 53 / 120 }   // 滚动条左侧的阴影，两帧都有
+                    if x >= 750 { v = 249 }                                            // 滑道
+                    if let thumb, x >= 780 { v = Int(thumb) }                          // 滑块：只在滚动时出现
+                    p[y * w + x] = UInt8(v)
+                }
+            }
+            return GrayImage(width: w, height: h, pixels: p)
+        }
+        let prev = frame(0, thumb: nil)
+        let cur = frame(80, thumb: 231)
+        XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur)?.offset, 80, "滑块和阴影不能把真偏移挤掉")
+    }
+
     func testWorksOnDoubleResolutionFrames() {
         // 像素多一倍、滚动量也是像素单位：结果应按像素算，不按 point
         let page = makePage(width: width * 2, height: 4000, seed: 11)

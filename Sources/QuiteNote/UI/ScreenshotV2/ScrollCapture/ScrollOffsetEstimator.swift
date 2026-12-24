@@ -25,8 +25,11 @@ enum ScrollOffsetEstimator {
     struct Config {
         /// 粗搜用的窄图宽度
         var reducedWidth = 96
-        /// 右边忽略的列数（overlay 滚动条的位置），按宽度比例算，最窄 4 列
-        var ignoreRightRatio: Double = 0.04
+        /// 右边忽略的列数（overlay 滚动条的位置），按宽度比例算，最窄 4 列。
+        /// macOS 26 的浮动滚动条是约 30pt 宽的滑块 + 左侧约 30pt 的柔和阴影，Retina 上共 120px：
+        /// 4% 在 2 倍屏只有 33px，盖不住——滑块被算成错配、阴影被算成「对得上的前景」稀释了比例，
+        /// 真偏移刚好过不了线，每一帧都判丢（2026-12-24 云机 2x 实测）
+        var ignoreRightRatio: Double = 0.08
         /// 偏离背景不少于它算「前景」
         var textureThreshold: UInt8 = 6
         /// 一个像素两侧差不超过它算「对得上」（亚像素抗锯齿会让同一行文字差一两个灰阶）
