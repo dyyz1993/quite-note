@@ -89,15 +89,27 @@ final class ScrollCaptureController: ObservableObject {
         showOverlay(selection: sourceRect, screen: screen, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         installEscapeMonitor()
 
-        let selfApp = SCRunningApplication(processIdentifier: ProcessInfo.processInfo.processIdentifier)
-        let params = ScrollCaptureEngine.Parameters(
-            display: SCDisplay(displayID: displayID), sourceRect: sourceRect,
-            pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-            excludedApplications: selfApp.map { [$0] } ?? [])
-
         Task { [weak self] in
             guard let self else { return }
             do {
+                // 枚举显示器内容需要屏幕录制权限——能进入截图会话即已授权。
+                // SCDisplay / SCRunningApplication 只能从枚举结果里拿，不能自己构造
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                    throw NSError(domain: "QuiteNote.ScrollCapture", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "找不到目标显示器"])
+                }
+                // 排除本应用：预览窗 / 选区框不会被拍进长图
+                let selfApp = content.applications.first {
+                    $0.bundleIdentifier == Bundle.main.bundleIdentifier
+                }
+                if selfApp == nil {
+                    DiagnosticCenter.warning("ScrollCapture", "未能在 SCShareableContent 中定位本应用，窗口排除未生效")
+                }
+                let params = ScrollCaptureEngine.Parameters(
+                    display: display, sourceRect: sourceRect,
+                    pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+                    excludedApplications: selfApp.map { [$0] } ?? [])
                 try await self.engine.start(parameters: params)
                 self.processor.prepare(width: pixelWidth, frameHeight: pixelHeight)
                 self.phase = .capturing
