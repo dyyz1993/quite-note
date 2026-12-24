@@ -46,7 +46,7 @@ struct ScrollCapturePreviewView: View {
             .frame(width: width, height: previewHeight)
             .background(Color.themePanel)
             .cornerRadius(ThemeRadius.md.rawValue)
-            .overlay(RoundedRectangle(cornerRadius: ThemeRadius.md).stroke(Color.themeBorderSubtle))
+            .overlay(RoundedRectangle(cornerRadius: ThemeRadius.md.rawValue).stroke(Color.themeBorderSubtle))
 
             HStack(spacing: 14) {
                 ActionButton(title: "完成", hint: "Esc", prominent: true, icon: .check) {
@@ -100,7 +100,7 @@ struct ScrollCapturePreviewView: View {
                 .frame(width: width, height: previewHeight)
                 .clipped()
         } else {
-            RoundedRectangle(cornerRadius: ThemeRadius.sm)
+            RoundedRectangle(cornerRadius: ThemeRadius.sm.rawValue)
                 .fill(Color.themeInput)
                 .frame(height: 140)
                 .overlay(
