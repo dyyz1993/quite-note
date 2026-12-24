@@ -105,11 +105,18 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func dumpFrameIfNeeded(_ buffer: CVPixelBuffer) {
-        guard let dumpDir, dumpCount < 12, let image = Self.image(from: buffer),
-              let data = image.dataProvider?.data as Data? else { return }
+        guard let dumpDir, dumpCount < 12, let image = Self.image(from: buffer) else { return }
         dumpCount += 1
         try? FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
-        try? data.write(to: dumpDir.appendingPathComponent(String(format: "frame-%02d.raw", dumpCount)))
+        // 直接按 CVPixelBuffer 的真实行宽拷（有对齐填充），并记下 bytesPerRow / 宽 / 高
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let bpr = CVPixelBufferGetBytesPerRow(buffer)
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        var bytes = Data()
+        for row in 0..<h { bytes.append(base.advanced(by: row * bpr), count: w * 4) }
+        try? bytes.write(to: dumpDir.appendingPathComponent(String(format: "frame-%02d.%dx%d.bgra", dumpCount, w, h)))
     }
 
     // MARK: - SCStreamDelegate
