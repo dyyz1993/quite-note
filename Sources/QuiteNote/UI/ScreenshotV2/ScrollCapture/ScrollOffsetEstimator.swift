@@ -57,8 +57,6 @@ enum ScrollOffsetEstimator {
         var hintRadius = 8
         /// 偏移不小于这个数时才把「两帧同位置同内容的行」当固定栏跳过
         var minFixedOffset = 12
-        /// 一行至少要有这么多前景像素，才能当「固定栏」的证据（没内容的行两帧天然相同）
-        var fixedRowMinForeground = 40
     }
 
     /// 一个候选偏移的匹配结果
@@ -90,8 +88,7 @@ enum ScrollOffsetEstimator {
         let prevBg = backgrounds(of: previous, usable: usable)
         let curBg = backgrounds(of: current, usable: usable)
         // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，上限 1/3（再大就是真没动）
-        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, prevBackgrounds: prevBg, curBackgrounds: curBg,
-                                                  usable: usable, config: config)
+        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, usable: usable, config: config)
 
         // 帧级门槛：整帧前景像素占比太低就是纯色页，别往下算了。
         // 没有这一条，两帧几乎全白时偏移 0 会「赢」——别的偏移前景太少被否，只剩它
@@ -238,34 +235,32 @@ enum ScrollOffsetEstimator {
         return n * 2
     }
 
-    /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行。
-    /// 从顶部往下数到第一行不同的，从底部往上同理；各封顶 1/3 帧高
-    private static func fixedBands(previous: GrayImage, current: GrayImage, prevBackgrounds: [Int], curBackgrounds: [Int],
-                                   usable: Int, config: Config) -> (Int, Int) {
+    /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行，从顶部 / 底部
+    /// 各数到第一行不同的为止，各封顶 1/3 帧高。
+    ///
+    /// 两帧同位置几乎全相同（> 40% 的行）就不认固定栏：那是「没滚动」，或者时间轴那种
+    /// 每行都一样（竖线 + 白）的稀疏页面——那种「相同」不是因为不滚动，跳掉它就把横线全丢了
+    /// （2026-12-24 合成时间轴实锤：fixedBottom 数到上限，29 被判成 −31）。
+    /// 固定导航栏的场景是「一小段相同 + 大段不同」，才该跳
+    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
         let limit = previous.height / 3
-        // 「相同」的行还得是有内容的：稀疏页面（时间轴）里「竖线 + 白」的行两帧天然相同，
-        // 不要求内容的话从底部往上全被当成固定栏，横线所在的行被跳掉
-        // （2026-12-24 合成时间轴实锤：29 被判成 −31）
         func sameRow(_ y: Int) -> Bool {
             let pa = y * previous.width, pb = y * current.width
-            var diff = 0
-            var fg = 0
-            let bgA = prevBackgrounds[y], bgB = curBackgrounds[y]
             var x = 0
             while x < usable {
-                let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
-                if abs(va - bgA) >= Int(config.textureThreshold) || abs(vb - bgB) >= Int(config.textureThreshold) { fg += 1 }
-                if abs(va - vb) > config.pixelTolerance { diff += 1 }
+                if abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x])) > config.pixelTolerance { return false }
                 x += 2
             }
-            guard fg * 2 >= config.fixedRowMinForeground else { return false }   // 没内容的行不算证据
-            return diff == 0
+            return true
         }
+        var sameRows = 0
         var top = 0
         while top < limit && sameRow(top) { top += 1 }
         var bottom = 0
         while bottom < limit && sameRow(previous.height - 1 - bottom) { bottom += 1 }
-        return (top, bottom)
+        for y in top..<(previous.height - bottom) where sameRow(y) { sameRows += 1 }
+        let sameFraction = Double(top + bottom + sameRows) / Double(previous.height)
+        return sameFraction > 0.4 ? (0, 0) : (top, bottom)
     }
 
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
