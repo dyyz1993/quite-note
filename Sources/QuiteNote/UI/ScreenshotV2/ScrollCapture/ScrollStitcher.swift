@@ -108,10 +108,16 @@ struct ScrollStitcher {
         } else if offset == 0 {
             return .idle
         } else {
-            // 往回滚：锚点也跟着走，这样再往前滚能从新位置接上
+            // 往回滚：长图裁回到当前帧的底部。长图永远是「起点 → 当前画面底」的一段连续内容——
+            // 不裁的话，用户滚到底再滚回顶部再往下，同一段会被拼两遍（2026-12-24 成品实锤：
+            // 33 后面接 26）。PixPin 的「滚动方向改变时自动裁剪」是同一个做法
+            let newTop = max(0, anchorTop + offset)
+            let newHeight = newTop + frameHeight
+            colorBuffer.trimLastRows(stitchedHeight - newHeight)
+            stitchedHeight = newHeight
             anchorGray = gray
-            anchorTop = max(0, anchorTop + offset)
-            cursorTop = anchorTop
+            anchorTop = newTop
+            cursorTop = newTop
             return .scrolledBack(-offset)
         }
     }

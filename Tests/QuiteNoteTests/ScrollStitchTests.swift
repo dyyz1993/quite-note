@@ -479,15 +479,39 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertLessThanOrEqual(stitcher.stitchedHeight * width, width * (frameHeight + 100))
     }
 
-    func testStitcherDoesNotShrinkWhenScrollingBack() {
-        // 往回滚：长图不裁，只记录当前位置（第一版的约定：不做自动裁剪）
+    /// 往回滚：长图裁回到当前画面的底。长图永远是「起点 → 当前画面底」的连续一段——
+    /// 不裁的话，滚到底再滚回顶部再往下，同一段会被拼两遍
+    func testStitcherTrimsWhenScrollingBack() {
         let page = makePage(width: width, height: 2000)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
         stitcher.push(gray: crop(page, top: 0, height: frameHeight))
         stitcher.push(gray: crop(page, top: 100, height: frameHeight))
-        let heightBefore = stitcher.stitchedHeight
-        stitcher.push(gray: crop(page, top: 70, height: frameHeight))
-        XCTAssertEqual(stitcher.stitchedHeight, heightBefore, "往回滚不裁长图")
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 100)
+        XCTAssertEqual(stitcher.push(gray: crop(page, top: 70, height: frameHeight)), .scrolledBack(30))
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 70, "裁回到当前画面的底")
+    }
+
+    /// 滚到底、往回一段、再往前：长图和页面逐像素一致，同一段不出现两遍
+    func testStitchedLongImageMatchesPageAfterScrollBackAndForth() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
+        // 往下 20 步、往回 8 步、再往下 12 步（每步 40px）：最深到 24×40 = 960
+        var top = 0
+        let steps = Array(repeating: 40, count: 20) + Array(repeating: -40, count: 8) + Array(repeating: 40, count: 12)
+        for step in steps {
+            top += step
+            _ = stitcher.push(gray: crop(page, top: top, height: frameHeight), colorBytes: rgbaRows(page, from: top, count: frameHeight))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        let expectedHeight = top + frameHeight
+        XCTAssertEqual(image.height, expectedHeight, "长图 = 起点 → 当前画面底")
+        let bytes = rgbaBytes(of: image)
+        for y in 0..<expectedHeight {
+            for x in stride(from: 0, to: page.width, by: 4) where abs(Int(gray(bytes, x: x, y: y, width: page.width)) - Int(page.pixels[y * page.width + x])) > 2 {
+                return XCTFail("y=\(y) x=\(x) 和页面对不上")
+            }
+        }
     }
 
     func testStitcherFinalImageMatchesOriginalPage() {
