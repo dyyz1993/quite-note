@@ -58,7 +58,8 @@ enum ScrollOffsetEstimator {
         if let hint {
             for candidate in neighbourhood(hint, radius: 2) {
                 if let verified = verify(candidate, previous: previous, current: current,
-                                         usable: usable, prevTextured: prevTextured, config: config) {
+                                         usable: usable, prevTextured: prevTextured, curTextured: curTextured,
+                                         config: config) {
                     return verified.offset
                 }
             }
@@ -70,6 +71,8 @@ enum ScrollOffsetEstimator {
         let narrowCur = reduce(current, usable: usable, step: step)
         let narrowPrevTextured = texturedRows(in: narrowPrev, usable: narrowPrev.width,
                                               threshold: config.textureThreshold)
+        let narrowCurTextured = texturedRows(in: narrowCur, usable: narrowCur.width,
+                                             threshold: config.textureThreshold)
 
         let minOffset = -(height - config.minTexturedRows)
         let maxOffset = height - config.minTexturedRows
@@ -77,7 +80,8 @@ enum ScrollOffsetEstimator {
         scored.reserveCapacity(maxOffset - minOffset + 1)
         for offset in minOffset...maxOffset {
             guard let err = rowError(narrowPrev, narrowCur, offset: offset, usable: narrowPrev.width,
-                                     textured: narrowPrevTextured, config: config) else { continue }
+                                     prevTextured: narrowPrevTextured, curTextured: narrowCurTextured,
+                                     config: config) else { continue }
             scored.append((offset, err))
         }
         guard !scored.isEmpty else { return nil }
@@ -90,7 +94,8 @@ enum ScrollOffsetEstimator {
             for candidate in neighbourhood(entry.offset, radius: 2) where !seen.contains(candidate) {
                 seen.insert(candidate)
                 if let result = verify(candidate, previous: previous, current: current,
-                                       usable: usable, prevTextured: prevTextured, config: config) {
+                                       usable: usable, prevTextured: prevTextured, curTextured: curTextured,
+                                       config: config) {
                     verified.append(result)
                 }
             }
@@ -173,17 +178,24 @@ enum ScrollOffsetEstimator {
 
     /// 某个偏移下的误差：重叠区里每一对「previous 侧有纹理」的行各算一个平均绝对差，
     /// 丢掉最差的 `dropWorstRatio` 之后取平均。有效行不够返回 nil。
+    /// 某个偏移下的误差：重叠区里，**previous 侧和 current 侧都有纹理**的行对才有投票权，
+    /// 每对算一个平均绝对差，取中位数。
+    ///
+    /// 为什么要两边都有纹理：大面积空白的一帧里，空白行和空白行永远「对得上」（误差 0）。
+    /// 只看一边的话，几行有内容的凑够门槛就能下结论，中位数被一堆 0 拉过去，什么偏移都判成对。
+    /// 有效行不够返回 nil。
     private static func rowError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
-                                 textured: Set<Int>, config: Config) -> Double? {
+                                 prevTextured: Set<Int>, curTextured: Set<Int>, config: Config) -> Double? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minTexturedRows else { return nil }
         var counted: [Double] = []
         counted.reserveCapacity(align.rows)
         for i in 0..<align.rows {
             let prevRow = align.prevStart + i
-            guard textured.contains(prevRow) else { continue }
+            let curRow = align.curStart + i
+            guard prevTextured.contains(prevRow), curTextured.contains(curRow) else { continue }
             let pa = prevRow * previous.width
-            let pb = (align.curStart + i) * current.width
+            let pb = curRow * current.width
             var sum = 0
             for x in 0..<usable {
                 sum += abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x]))
@@ -196,10 +208,11 @@ enum ScrollOffsetEstimator {
 
     /// 在原图上校验一个候选偏移。返回 (偏移, 误差)，不匹配返回 nil
     private static func verify(_ offset: Int, previous: GrayImage, current: GrayImage,
-                               usable: Int, prevTextured: Set<Int>, config: Config) -> (offset: Int, error: Double)? {
+                               usable: Int, prevTextured: Set<Int>, curTextured: Set<Int>,
+                               config: Config) -> (offset: Int, error: Double)? {
         guard abs(offset) < previous.height - config.minTexturedRows else { return nil }
         guard let err = rowError(previous, current, offset: offset, usable: usable,
-                                 textured: prevTextured, config: config) else { return nil }
+                                 prevTextured: prevTextured, curTextured: curTextured, config: config) else { return nil }
         return err <= config.acceptError ? (offset, err) : nil
     }
 
