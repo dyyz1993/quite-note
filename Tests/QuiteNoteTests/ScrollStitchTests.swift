@@ -219,10 +219,10 @@ final class ScrollStitchTests: XCTestCase {
         let page = makePage(width: width, height: 2000)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
         let first = crop(page, top: 0, height: frameHeight)
-        stitcher.push(first)
+        stitcher.push(gray: first)
         XCTAssertEqual(stitcher.stitchedHeight, frameHeight)
         let second = crop(page, top: 50, height: frameHeight)
-        stitcher.push(second)
+        stitcher.push(gray: second)
         XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 50)
     }
 
@@ -230,13 +230,13 @@ final class ScrollStitchTests: XCTestCase {
         // 跟丢了（没有重叠）就不动锚点，后面的帧还能接上
         let page = makePage(width: width, height: 3000)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
-        stitcher.push(crop(page, top: 0, height: frameHeight))
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight))
         let lost = crop(page, top: 900, height: frameHeight)   // 跟丢
-        let outcome = stitcher.push(lost)
+        let outcome: ScrollStitcher.Outcome = stitcher.push(gray: lost)
         XCTAssertEqual(stitcher.stitchedHeight, frameHeight, "跟丢的帧不能改变长图")
         XCTAssertEqual(outcome, .lost)
         // 往回滚到能对上的位置：从最后一帧能对上的位置继续
-        stitcher.push(crop(page, top: 40, height: frameHeight))
+        stitcher.push(gray: crop(page, top: 40, height: frameHeight))
         XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 40)
     }
 
@@ -244,8 +244,8 @@ final class ScrollStitchTests: XCTestCase {
         let page = makePage(width: width, height: 2000)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
         let frame = crop(page, top: 0, height: frameHeight)
-        stitcher.push(frame)
-        XCTAssertEqual(stitcher.push(frame), .idle)
+        stitcher.push(gray: frame)
+        XCTAssertEqual(stitcher.push(gray: frame), .idle)
         XCTAssertEqual(stitcher.stitchedHeight, frameHeight)
     }
 
@@ -253,8 +253,8 @@ final class ScrollStitchTests: XCTestCase {
         let page = makePage(width: width, height: 2000)
         // 上限设得只够再拼 100 行
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight, maxPixels: width * (frameHeight + 100))
-        stitcher.push(crop(page, top: 0, height: frameHeight))
-        XCTAssertEqual(stitcher.push(crop(page, top: 150, height: frameHeight)), .limitReached)
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight))
+        XCTAssertEqual(stitcher.push(gray: crop(page, top: 150, height: frameHeight)), .limitReached)
         XCTAssertLessThanOrEqual(stitcher.stitchedHeight * width, width * (frameHeight + 100))
     }
 
@@ -262,10 +262,10 @@ final class ScrollStitchTests: XCTestCase {
         // 往回滚：长图不裁，只记录当前位置（第一版的约定：不做自动裁剪）
         let page = makePage(width: width, height: 2000)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
-        stitcher.push(crop(page, top: 0, height: frameHeight))
-        stitcher.push(crop(page, top: 100, height: frameHeight))
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight))
+        stitcher.push(gray: crop(page, top: 100, height: frameHeight))
         let heightBefore = stitcher.stitchedHeight
-        stitcher.push(crop(page, top: 70, height: frameHeight))
+        stitcher.push(gray: crop(page, top: 70, height: frameHeight))
         XCTAssertEqual(stitcher.stitchedHeight, heightBefore, "往回滚不裁长图")
     }
 
@@ -275,7 +275,7 @@ final class ScrollStitchTests: XCTestCase {
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
         var top = 0
         while top + frameHeight <= page.height {
-            stitcher.push(crop(page, top: top, height: frameHeight))
+            stitcher.push(gray: crop(page, top: top, height: frameHeight))
             top += 60
         }
         guard let image = stitcher.makeImage() else {
