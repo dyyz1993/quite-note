@@ -263,8 +263,8 @@ final class ScrollCaptureController: ObservableObject {
             return beside
         }
         // 全屏：放进选区里，贴右上角
-        let x = min(max(visible.minX, selection.minX), selection.maxX - gap - size.width)
-        let y = min(max(visible.minY, selection.minY), selection.maxY - gap - size.height)
+        let x = min(max(visible.minX, selection.maxX - gap - size.width), visible.maxX - size.width)
+        let y = min(max(visible.minY, selection.maxY - gap - size.height), visible.maxY - size.height)
         return CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
