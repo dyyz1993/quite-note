@@ -182,30 +182,35 @@ final class ScrollStitchTests: XCTestCase {
 
     // MARK: - 长图缓冲
 
+    /// 一行 = width × channels 字节。RGBA 就是 4 字节一个像素
+    private func rgba(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> [UInt8] { [r, g, b, 255] }
+
     func testBufferAppendsRowsInOrder() {
-        var buffer = ScrollStitchBuffer(width: 4, channels: 4, initialCapacity: 8)
-        let rows: [[UInt8]] = (0..<6).map { [UInt8($0), UInt8($0), UInt8($0), UInt8($0)] }
-        for r in rows { buffer.append(r) }
+        var buffer = ScrollStitchBuffer(width: 2, channels: 4, initialCapacity: 8)
+        for i in 0..<6 {
+            buffer.append(rgba(UInt8(i * 10), UInt8(i * 10), UInt8(i * 10)) + rgba(UInt8(i * 10), UInt8(i * 10), UInt8(i * 10)))
+        }
         XCTAssertEqual(buffer.height, 6)
-        XCTAssertEqual(buffer.row(0), [0, 0, 0, 0])
-        XCTAssertEqual(buffer.row(5), [5, 5, 5, 5])
+        XCTAssertEqual(buffer.row(0), [0, 0, 0, 255, 0, 0, 0, 255])
+        XCTAssertEqual(buffer.row(5), [50, 50, 50, 255, 50, 50, 50, 255])
     }
 
     func testBufferGrowsBeyondInitialCapacityWithoutLosingData() {
         var buffer = ScrollStitchBuffer(width: 3, channels: 1, initialCapacity: 2)
         for i in 0..<100 {
-            buffer.append([UInt8(i)])
+            buffer.append([UInt8(i), UInt8(i), UInt8(i)])
         }
         XCTAssertEqual(buffer.height, 100)
-        XCTAssertEqual(buffer.row(0), [0])
-        XCTAssertEqual(buffer.row(99), [99])
+        XCTAssertEqual(buffer.row(0), [0, 0, 0])
+        XCTAssertEqual(buffer.row(99), [99, 99, 99])
+        XCTAssertGreaterThan(buffer.growthCount, 0, "跨过初始容量必须扩容过")
     }
 
     func testBufferImageContainsExactlyTheRows() {
-        var buffer = ScrollStitchBuffer(width: 2, channels: 1, initialCapacity: 4)
-        buffer.append([10, 20])
-        buffer.append([30, 40])
-        buffer.append([50, 60])
+        var buffer = ScrollStitchBuffer(width: 2, channels: 4, initialCapacity: 4)
+        buffer.append(rgba(10, 20, 30) + rgba(40, 50, 60))
+        buffer.append(rgba(70, 80, 90) + rgba(100, 110, 120))
+        buffer.append(rgba(130, 140, 150) + rgba(160, 170, 180))
         guard let image = buffer.makeImage() else {
             return XCTFail("makeImage returned nil")
         }
