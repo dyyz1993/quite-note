@@ -891,6 +891,24 @@ final class ScrollCapturePreviewPlacementTests: XCTestCase {
         XCTAssertTrue(visible.contains(layout.frame), "不出屏")
     }
 
+    /// 用户 2026-12-24：「内容越长，而设定的高度是一样的，那么宽度缩得越小就可以了，而不是去压缩」
+    func testPreviewKeepsAspectRatioAndGetsNarrowerAsItGrows() {
+        func size(_ h: CGFloat) -> CGSize {
+            ScrollCapturePreviewView.fittedSize(longWidth: 420, longHeight: h, maxWidth: 220, maxHeight: 320)
+        }
+        let first = size(520)                    // 刚开始：还没拼长，受宽度限制
+        XCTAssertEqual(first.width, 220, accuracy: 0.01)
+        XCTAssertEqual(first.height, 272, accuracy: 0.01, "520 高的帧在 220 宽里等比是 272 高，不是压到 140")
+        let grown = size(3000)
+        XCTAssertEqual(grown.height, 320, accuracy: 0.01, "高度到顶")
+        XCTAssertEqual(grown.width, 44.8, accuracy: 0.01, "宽度按比例变窄")
+        // 两个方向是同一个比例：宽高比和长图一致
+        for h: CGFloat in [520, 1500, 3000, 9600] {
+            let s = size(h)
+            XCTAssertEqual(s.width / s.height, 420 / h, accuracy: 0.002, "长图 \(h) 高时预览被压扁了")
+        }
+    }
+
     func testNeverLeavesTheScreenVertically() {
         let selection = CGRect(x: 100, y: 800, width: 600, height: 95)    // 贴着屏幕顶
         let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)

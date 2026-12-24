@@ -73,9 +73,14 @@ struct ScrollCapturePreviewView: View {
         guard let thumbnail, thumbnail.width > 0, controller.stitchedHeight > 0 else {
             return CGSize(width: maxWidth, height: 140)
         }
-        // 缩略图只抽行不缩列（Stitcher.makePreview）：它的宽 = 长图的像素宽，长宽比要按长图算
-        let longWidth = CGFloat(thumbnail.width)
-        let longHeight = CGFloat(controller.stitchedHeight)
+        return Self.fittedSize(longWidth: CGFloat(thumbnail.width), longHeight: CGFloat(controller.stitchedHeight),
+                               maxWidth: maxWidth, maxHeight: maxHeight)
+    }
+
+    /// 长图等比缩进 `maxWidth × maxHeight` 的框：两个方向同一个比例。长图还矮的时候受宽度限制，
+    /// 超过一定长度后高度到顶、宽度随内容变窄。纯函数，单测覆盖
+    nonisolated static func fittedSize(longWidth: CGFloat, longHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        guard longWidth > 0, longHeight > 0 else { return CGSize(width: maxWidth, height: 140) }
         let scale = min(maxWidth / longWidth, maxHeight / longHeight)
         return CGSize(width: max(2, longWidth * scale), height: max(2, longHeight * scale))
     }
