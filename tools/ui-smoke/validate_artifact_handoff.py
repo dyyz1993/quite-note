@@ -2,21 +2,21 @@
 """本地验证 CI 的接线与改过的 run 段（项目规矩：改 workflow 的 run 段，推送前用 PyYAML 取出原文、
 原样执行一遍，不手抄）。2026-12-24 CI 迁到 GitHub 托管 runner 后重写，覆盖：
 
+  通则             委托给 tools/validate_workflow_structure.py（runner 落在哪、没有放错层的键、
+                   没有残留的依赖预热；那份在 CI 里由 test_validate_workflow_structure.py 带着跑），
+                   这里再钉一遍每个 job 具体在哪个托管镜像上
   ui-smoke.yml     构建 job 跑在托管的 macos-15，产物只经 actions/upload-artifact 交给测试机
                    （不再有「经局域网交给测试机」的 scp 步骤）；Package artifact 步骤原样执行；
                    冒烟 job 的取产物步骤：有局域网副本时 source=lan、没有时 source=github，
                    下载步骤的条件跟着它走；Verify artifact 步骤对真实产出原样执行
   build-macos.yml  跑在托管的 macos-15；fork 的 PR 不跑（拿不到签名证书）；ImageMagick 守卫（装过就不碰 brew）
-  test.yml         发版同镜像的三个 job 都是 macos-15，新 SDK 的单测在 macos-26；
-                   不再有 actions/cache，也不再有开发机上的 scratch 路径
-  通则             除了测试机上的冒烟 job，没有 job 指向自托管 runner；三份 workflow 里没有残留的依赖预热
+  test.yml         不再有 actions/cache 和开发机上的路径；macos-15 的单测带 LEGACY_CI_SDK、macos-26 的不带
 
-全程离线、只写临时目录，不会碰真机器。
+除了标注「原样执行」的几段，全程离线、只写临时目录，不会碰真机器。
 用法：validate_artifact_handoff.py [仓库根目录]（默认取本文件所在的仓库）
 """
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +25,9 @@ from pathlib import Path
 import yaml
 
 repo = (Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]).resolve()
+sys.path.insert(0, str(repo / "tools"))
+import validate_workflow_structure as structure  # noqa: E402
+
 wf_dir = repo / ".github" / "workflows"
 docs = {name: yaml.safe_load((wf_dir / f"{name}.yml").read_text()) for name in ("ui-smoke", "test", "build-macos")}
 ui, tests, build = docs["ui-smoke"], docs["test"], docs["build-macos"]
@@ -46,33 +49,26 @@ def sh(cmd, cwd, env, check=True):
     return r
 
 
-# ---------- 通则：runner 落在哪 ----------
+# ---------- 通则：结构（委托）+ 每个 job 具体的镜像 ----------
+found = structure.problems(repo)
+assert not found, "\n".join(found)
+print("✓ 通则：只有测试机上的冒烟 job 还指向自托管 runner；没有放错层的键；没有残留的依赖预热")
+
 HOSTED = {"build-dev-artifact": "macos-15", "ui-smoke-disabled": "ubuntu-latest",
           "build-macos": "macos-15", "unit-tests-hosted": "macos-15", "unit-tests-macos-26": "macos-26",
           "app-store-flavor": "macos-15", "release-flavor": "macos-15"}
-self_hosted = {}
 for wf in docs.values():
     for job_id, job in wf["jobs"].items():
-        labels = job.get("runs-on")
-        labels = [labels] if isinstance(labels, str) else (labels or [])
-        if "self-hosted" in labels:
-            self_hosted[f"{job_id}"] = labels
-        elif job_id in HOSTED:
+        if job_id in HOSTED:
+            labels = structure.labels_of(job)
             assert labels == [HOSTED[job_id]], (job_id, labels)
-assert self_hosted == {"remote-ui-smoke": ["self-hosted", "quitenote-ui"]}, self_hosted
-print("✓ 通则：只有测试机上的冒烟 job 还指向自托管 runner，其余都在 GitHub 托管镜像上")
-
-for wf in docs.values():
-    text = yaml.dump(wf, allow_unicode=True)
-    assert "ci_swiftpm_prewarm" not in text and "ci-prewarm-swiftpm" not in text, "还有依赖预热没删干净"
-print("✓ 通则：没有残留的依赖预热步骤")
+print("✓ 通则：各 job 落在预期的托管镜像上")
 
 # ---------- ui-smoke.yml：接线 ----------
 build_job = ui["jobs"]["build-dev-artifact"]
 smoke_job = ui["jobs"]["remote-ui-smoke"]
 assert build_job.get("outputs", {}).get("artifact") == "${{ steps.package.outputs.artifact }}", build_job.get("outputs")
 assert step(build_job, "Package artifact").get("id") == "package"
-assert "quitenote-ui" in " ".join(ui["jobs"]["remote-ui-smoke"]["runs-on"])
 assert "vars.UI_SMOKE_ENABLED == 'true'" in str(smoke_job.get("if")), smoke_job.get("if")
 assert not any("局域网交给测试机" in (s.get("name") or "") for s in build_job["steps"]), "scp 步骤应该已经删掉"
 uploads = [s for s in build_job["steps"] if s.get("uses", "").startswith("actions/upload-artifact")]
@@ -115,7 +111,7 @@ fetch_out = dict(l.split("=", 1) for l in (tmp / "fetch_output.txt").read_text()
 assert fetch_out.get("source") == "github" and "改从 GitHub 下载" in out, (fetch_out, out)
 print("✓ 冒烟 job 取产物：没有局域网副本时 source=github，由 actions/download-artifact 接手")
 
-# download-artifact 把包放进 RUNNER_TEMP/ui-artifact 之后，Verify artifact 原样执行
+# download-artifact 把包放进 RUNNER_TEMP/ui-artifact（上一步的 mkdir -p 已经建好）之后，Verify artifact 原样执行
 shutil.copy(work / artifact, tmp / "runner_temp" / "ui-artifact" / artifact)
 shutil.copy(work / f"{artifact}.sha256", tmp / "runner_temp" / "ui-artifact" / f"{artifact}.sha256")
 verify = sh(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step(smoke_job, "Verify artifact")["run"]], tmp, env)

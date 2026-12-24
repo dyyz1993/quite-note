@@ -115,10 +115,10 @@ jobs:
     uses: dyyz1993/ci-tools/.github/workflows/feishu-notify.yml@main
     with:
       jobs: '{"unit-tests-hosted":"${{ needs.unit-tests-hosted.result }}","unit-tests-macos-26":"${{ needs.unit-tests-macos-26.result }}","app-store-flavor":"${{ needs.app-store-flavor.result }}","release-flavor":"${{ needs.release-flavor.result }}"}'
-    sha: ${{ github.sha }}
-    ref: ${{ github.ref_name }}
-    actor: ${{ github.actor }}
-    repo: ${{ github.repository }}
-    run-id: ${{ github.run_id }}
+      sha: ${{ github.sha }}
+      ref: ${{ github.ref_name }}
+      actor: ${{ github.actor }}
+      repo: ${{ github.repository }}
+      run-id: ${{ github.run_id }}
     secrets:
       FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
