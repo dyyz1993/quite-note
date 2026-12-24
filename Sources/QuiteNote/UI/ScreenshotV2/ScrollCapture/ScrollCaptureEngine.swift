@@ -1,0 +1,116 @@
+import Foundation
+import CoreGraphics
+import CoreVideo
+import ScreenCaptureKit
+
+/// 滚动截图的采集引擎：SCStream 持续截选区，只留最新一帧。
+///
+/// 和录屏引擎（V2ScreenRecorderEngine）的区别：那边每一帧都要写进视频，这边只关心
+/// 「处理线程空下来的那一刻，屏幕上最新是什么样」——中间的帧丢了也不心疼。
+/// 所以回调里只做一件事：把最新的 CVPixelBuffer 存进一个槽，等处理线程来取。取走即清。
+///
+/// 帧格式选 32BGRA：像素就是 RGBA 字节，直接能往长图缓冲里拷，不用经过 YUV 转换。
+/// 光标不截（否则指针会出现在长图里）。
+///
+/// 线程模型：start/stop 由 MainActor 发起；帧回调在 SCK 的队列上；最新帧的槽用锁保护。
+final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
+
+    struct Parameters {
+        let display: SCDisplay
+        /// 每屏局部坐标（左上原点、points）的采集区域
+        let sourceRect: CGRect
+        let pixelWidth: Int
+        let pixelHeight: Int
+        /// 排除出画面的本应用（预览窗 / 选区框不能被拍进去）
+        let excludedApplications: [SCRunningApplication]
+    }
+
+    /// 流被系统强制停止（权限撤销 / 菜单栏指示器），主线程回调
+    var onForcedStop: (() -> Void)?
+
+    private let frameQueue = DispatchQueue(label: "com.quitenote.scrollcapture.frames", qos: .userInitiated)
+    private let slotLock = NSLock()
+    private var latestBuffer: CVPixelBuffer?
+    private var stream: SCStream?
+    private(set) var isRunning = false
+    /// 收到过多少帧（诊断：起流后一帧都没来 = 采集没起来）
+    private(set) var receivedFrames = 0
+
+    func start(parameters: Parameters) async throws {
+        let filter = SCContentFilter(
+            display: parameters.display,
+            excludingApplications: parameters.excludedApplications,
+            exceptingWindows: []
+        )
+        let config = SCStreamConfiguration()
+        config.sourceRect = parameters.sourceRect
+        config.width = parameters.pixelWidth
+        config.height = parameters.pixelHeight
+        // 30fps：触控板惯性滚动时相邻帧的重叠足够；再高也只是多丢帧
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        config.queueDepth = 3
+        config.showsCursor = false
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frameQueue)
+        try await stream.startCapture()
+        self.stream = stream
+        isRunning = true
+    }
+
+    func stop() async {
+        guard let stream else { return }
+        self.stream = nil
+        isRunning = false
+        try? await stream.stopCapture()
+        slotLock.lock()
+        latestBuffer = nil
+        slotLock.unlock()
+    }
+
+    /// 取走最新的帧（转成 CGImage）。没有新帧返回 nil。处理线程调用。
+    func takeLatestFrame() -> CGImage? {
+        slotLock.lock()
+        let buffer = latestBuffer
+        latestBuffer = nil
+        slotLock.unlock()
+        guard let buffer else { return nil }
+        return Self.image(from: buffer)
+    }
+
+    // MARK: - SCStreamOutput
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen else { return }
+        // 只要完整的帧；屏幕静止时 SCK 会送 .idle / .blank，不携带新内容
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let statusRaw = attachments.first?[.status] as? Int,
+              SCFrameStatus(rawValue: statusRaw) == .complete,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        slotLock.lock()
+        latestBuffer = pixelBuffer
+        receivedFrames += 1
+        slotLock.unlock()
+    }
+
+    // MARK: - SCStreamDelegate
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        DiagnosticCenter.error("ScrollCapture", "采集流被系统终止：\(error.localizedDescription)")
+        isRunning = false
+        DispatchQueue.main.async { [weak self] in
+            self?.onForcedStop?()
+        }
+    }
+
+    // MARK: - 像素转换
+
+    /// CVPixelBuffer（BGRA）→ CGImage。不缩放、不插值：像素尺寸必须和 sourceRect × scale 严格一致，
+    /// 否则偏移估计的「像素」就不是屏幕像素了
+    static func image(from buffer: CVPixelBuffer) -> CGImage? {
+        let ciImage = CIImage(cvPixelBuffer: buffer)
+        let context = CIContext(options: [.useSoftwareRenderer: false])
+        return context.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
+    }
+}
