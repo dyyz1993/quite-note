@@ -238,6 +238,23 @@ struct V2AnnotationToolbar: View {
             .buttonStyle(.plain)
             .modifier(ToolbarHoverTooltip(text: "录制视频 (⌘R)", tooltipText: $tooltipText, showTooltip: $showTooltip))
 
+            // 滚动截图按钮：退出截图会话，对当前选区开始拼接滚动内容（#258）。
+            // 只在 macOS 14+ 显示——采集用的 ScreenCaptureKit 接口是 14 起才有的
+            if #available(macOS 14.0, *) {
+                Button(action: {
+                    NotificationCenter.default.post(name: NSNotification.Name("ScrollCaptureScreenshot"), object: nil)
+                }) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.themeWhite30)
+                            .frame(width: 34, height: 34)
+                        LucideView(name: .scroll, size: 15, color: .themeBlue600)
+                    }
+                }
+                .buttonStyle(.plain)
+                .modifier(ToolbarHoverTooltip(text: "滚动截图", tooltipText: $tooltipText, showTooltip: $showTooltip))
+            }
+
             // 音频快选 ▾：选择本次录制的音频来源（两路独立开关，与设置页共用存储）
             Button(action: {
                 withAnimation(.easeInOut(duration: 0.15)) {

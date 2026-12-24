@@ -340,3 +340,32 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(image.height, top - 60 + frameHeight)
     }
 }
+
+// MARK: - 预览窗位置（控制器的纯函数）
+
+@available(macOS 14.0, *)
+final class ScrollCapturePreviewPlacementTests: XCTestCase {
+
+    private let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    func testGoesRightOfSelectionWhenRoom() {
+        let selection = CGRect(x: 100, y: 500, width: 600, height: 400)
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)
+        XCTAssertEqual(frame.minX, 712, "选区右边留 12pt")
+        XCTAssertEqual(frame.width, 260)
+    }
+
+    func testFallsBackToLeftWhenNoRoomOnRight() {
+        let selection = CGRect(x: 1100, y: 500, width: 300, height: 400)   // 右边只剩 40pt
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)
+        XCTAssertLessThan(frame.maxX, selection.minX, "右边放不下就放左边")
+        XCTAssertGreaterThanOrEqual(frame.minX, visible.minX, "不能出屏")
+    }
+
+    func testNeverLeavesTheScreenVertically() {
+        let selection = CGRect(x: 100, y: 800, width: 600, height: 95)    // 贴着屏幕顶
+        let frame = ScrollCaptureController.previewFrame(selection: selection, size: CGSize(width: 260, height: 420), visible: visible)
+        XCTAssertLessThanOrEqual(frame.maxY, visible.maxY)
+        XCTAssertGreaterThanOrEqual(frame.minY, visible.minY)
+    }
+}

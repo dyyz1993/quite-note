@@ -13,6 +13,7 @@ import ScreenCaptureKit
 /// 光标不截（否则指针会出现在长图里）。
 ///
 /// 线程模型：start/stop 由 MainActor 发起；帧回调在 SCK 的队列上；最新帧的槽用锁保护。
+@available(macOS 14.0, *)
 final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
 
     struct Parameters {

@@ -1,0 +1,273 @@
+import AppKit
+import SwiftUI
+import Combine
+
+/// 滚动截图会话的编排者：从截图会话接手选区 → 起采集 → 后台拼 → 实时预览 → 结束出图。
+///
+/// 和录屏控制器同一个模式（V2RecordingController），但精简得多：没有倒计时、音轨、起流看门狗。
+/// 生命周期：start → [处理循环] → finish（出图）/ cancel（丢弃）。
+///
+/// 线程模型：这个类全在 MainActor；拼图在 ScrollFrameProcessor 自己的队列上，
+/// 引擎在 SCK 的队列上。两边只通过回调把「快照」和「图」发回来，不共享可变状态
+@available(macOS 14.0, *)
+@MainActor
+final class ScrollCaptureController: ObservableObject {
+
+    static let shared = ScrollCaptureController()
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var stitchedHeight: Int = 0
+    /// 当前帧顶部在长图里的位置（0...1）；跟丢时为 nil，预览里的绿框消失
+    @Published private(set) var cursorFraction: CGFloat?
+    @Published private(set) var previewImage: CGImage?
+    @Published private(set) var isLost = false
+
+    enum Phase: Equatable {
+        case idle, starting, capturing, finishing
+    }
+
+    var isRunning: Bool { phase != .idle }
+
+    // MARK: - 私有
+
+    private let engine = ScrollCaptureEngine()
+    private let processor = ScrollFrameProcessor()
+    private var sessionScreen: NSScreen?
+    private var borderPanel: NSPanel?
+    private var previewPanel: NSPanel?
+    private var escapeMonitor: Any?
+    private var sessionActivity: NSObjectProtocol?
+
+    private init() {
+        processor.onSnapshot = { [weak self] snapshot in
+            Task { @MainActor in self?.apply(snapshot) }
+        }
+        processor.onIdle = { [weak self] in
+            Task { @MainActor in self?.pump() }
+        }
+        engine.onForcedStop = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isRunning else { return }
+                ScreenshotService.shared.announceRecordingHint("滚动截图被系统中止，已保留拼好的部分")
+                self.finish()
+            }
+        }
+    }
+
+    // MARK: - 启动
+
+    /// 从截图会话接手。调用方已经关掉了截图会话
+    func start(selection localRect: CGRect, screen: NSScreen) {
+        guard !isRunning else { return }
+        guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
+            ScreenshotService.shared.announceRecordingError("无法识别目标屏幕，滚动截图未开始")
+            return
+        }
+        let sourceRect = V2RecordingGeometry.clampedSourceRect(local: localRect, screenPointSize: screen.frame.size)
+        guard sourceRect.width >= 32, sourceRect.height >= 32 else {
+            ScreenshotService.shared.announceRecordingError("选区太小，无法滚动截图（至少 32×32）")
+            return
+        }
+
+        sessionScreen = screen
+        let scale = screen.backingScaleFactor
+        // 截图不需要偶数尺寸（那是 H.264 的要求），按实际像素算
+        let pixelWidth = max(1, Int((sourceRect.width * scale).rounded()))
+        let pixelHeight = max(1, Int((sourceRect.height * scale).rounded()))
+        stitchedHeight = 0
+        cursorFraction = 0
+        previewImage = nil
+        isLost = false
+        phase = .starting
+
+        DiagnosticCenter.info("ScrollCapture", String(format: "开始滚动截图：%.0f×%.0fpt @ %@ → %d×%dpx",
+                                                      sourceRect.width, sourceRect.height, screen.localizedName,
+                                                      pixelWidth, pixelHeight))
+
+        beginSessionActivity()
+        showOverlay(selection: sourceRect, screen: screen, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        installEscapeMonitor()
+
+        let selfApp = SCRunningApplication(processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        let params = ScrollCaptureEngine.Parameters(
+            display: SCDisplay(displayID: displayID), sourceRect: sourceRect,
+            pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+            excludedApplications: selfApp.map { [$0] } ?? [])
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.engine.start(parameters: params)
+                self.processor.prepare(width: pixelWidth, frameHeight: pixelHeight)
+                self.phase = .capturing
+            } catch {
+                DiagnosticCenter.error("ScrollCapture", "起流失败：\(error.localizedDescription)")
+                ScreenshotService.shared.announceRecordingError("滚动截图启动失败：\(error.localizedDescription)")
+                self.teardown {}
+            }
+        }
+    }
+
+    // MARK: - 处理循环
+
+    /// 处理器空了就喂一帧。取走即清，天然背压：处理不过来时中间的帧直接丢，不排队
+    private func pump() {
+        guard phase == .capturing else { return }
+        processor.processNext(from: engine)
+    }
+
+    private func apply(_ snapshot: ScrollFrameProcessor.Snapshot) {
+        guard phase == .capturing else { return }
+        stitchedHeight = snapshot.stitchedHeight
+        isLost = snapshot.isLost
+        cursorFraction = snapshot.isLost ? nil : snapshot.cursorFraction
+        if snapshot.isFull {
+            ScreenshotService.shared.announceRecordingHint("滚动截图已到长度上限，正在完成")
+            finish()
+        }
+    }
+
+    /// 预览面板按自己的节奏来要一张缩略图（节流在视图那边做）
+    func requestPreview(maxHeight: Int, completion: @escaping (CGImage?) -> Void) {
+        processor.preview(maxHeight: maxHeight, completion: completion)
+    }
+
+    // MARK: - 结束
+
+    /// 用户按 Esc / 点完成：出图
+    func finish() {
+        guard isRunning else { return }
+        phase = .finishing
+        let screen = sessionScreen
+        processor.finish { [weak self] image, frames in
+            Task { @MainActor in
+                guard let self else { return }
+                self.teardown {
+                    guard let image else {
+                        ScreenshotService.shared.announceRecordingError("没有拼出任何内容，滚动截图已取消")
+                        return
+                    }
+                    DiagnosticCenter.info("ScrollCapture", "完成：长图 \(image.width)×\(image.height)px，处理了 \(frames) 帧")
+                    ScrollCaptureResultPanelController.shared.show(
+                        image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)),
+                        on: screen)
+                }
+            }
+        }
+    }
+
+    /// 取消：丢弃
+    func cancel() {
+        guard isRunning else { return }
+        phase = .finishing
+        processor.cancel()
+        teardown {}
+    }
+
+    private func teardown(_ then: @escaping @MainActor () -> Void) {
+        removeEscapeMonitor()
+        endSessionActivity()
+        borderPanel?.orderOut(nil); borderPanel = nil
+        previewPanel?.orderOut(nil); previewPanel = nil
+        Task { [weak self] in
+            await self?.engine.stop()
+            self?.phase = .idle
+            self?.cursorFraction = nil
+            self?.isLost = false
+            then()
+        }
+    }
+
+    // MARK: - 界面
+
+    private func showOverlay(selection localRect: CGRect, screen: NSScreen, pixelWidth: Int, pixelHeight: Int) {
+        let globalRect = V2RecordingGeometry.appKitGlobalRect(local: localRect, screenFrame: screen.frame)
+        let borderFrame = globalRect.insetBy(dx: -2, dy: -2)
+        let border = NSPanel(contentRect: borderFrame, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        configurePanel(border, ignoresMouse: true)
+        border.contentView = NSHostingView(rootView: ScrollCaptureBorderView())
+        border.orderFrontRegardless()
+        borderPanel = border
+
+        // 预览窗贴在选区旁边。先量内容的实际尺寸再定面板大小（写死宽度会把文字压成 "…"）
+        let aspect = CGFloat(pixelHeight) / CGFloat(pixelWidth)
+        let hosting = NSHostingView(rootView: ScrollCapturePreviewView(controller: self, aspect: aspect))
+        let fitting = hosting.fittingSize
+        hosting.sizingOptions = []
+        let size = CGSize(width: max(260, ceil(fitting.width)), height: max(420, ceil(fitting.height)))
+        let preview = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        configurePanel(preview, ignoresMouse: false)
+        preview.contentView = hosting
+        previewPanel = preview
+        preview.setFrame(Self.previewFrame(selection: globalRect, size: size, visible: screen.visibleFrame), display: false)
+        preview.orderFrontRegardless()
+    }
+
+    /// 预览窗位置：选区右侧留 12pt；放不下就放左侧。纯函数，单测覆盖
+    nonisolated static func previewFrame(selection: CGRect, size: CGSize, visible: CGRect) -> CGRect {
+        let gap: CGFloat = 12
+        let y = max(visible.minY, min(selection.maxY, visible.maxY) - size.height)
+        let rightX = selection.maxX + gap
+        if rightX + size.width <= visible.maxX {
+            return CGRect(x: rightX, y: y, width: size.width, height: size.height)
+        }
+        let leftX = selection.minX - gap - size.width
+        return CGRect(x: max(visible.minX, leftX), y: y, width: size.width, height: size.height)
+    }
+
+    private func configurePanel(_ panel: NSPanel, ignoresMouse: Bool) {
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.level = .screenSaver
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = ignoresMouse
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+    }
+
+    /// 本 App 收到 Esc 就完成；全局 Esc 热键另装——用户在别的 App 里滚，本 App 不在前台
+    private func installEscapeMonitor() {
+        removeEscapeMonitor()
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            Task { @MainActor in self?.finish() }
+            return nil
+        }
+        Self.scrollEscapeHotkey.install()
+    }
+
+    private func removeEscapeMonitor() {
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
+        Self.scrollEscapeHotkey.remove()
+    }
+
+    /// Esc 全局热键的装卸（注入点：单测不真注册 Carbon——全系统独占，会撞正在运行的正式版）
+    static let escapeHotkeyID: UInt32 = 6003   // 6001 / 6002 被截图文字编辑和录屏倒计时占了
+    static var scrollEscapeHotkey: (install: () -> Bool, remove: () -> Void) = (
+        install: {
+            GlobalHotkeyManager.shared.register(key: "esc", modifiers: [], id: escapeHotkeyID) {
+                Task { @MainActor in ScrollCaptureController.shared.finish() }
+            }
+        },
+        remove: {
+            GlobalHotkeyManager.shared.unregister(id: escapeHotkeyID)
+        }
+    )
+
+    private func beginSessionActivity() {
+        guard sessionActivity == nil else { return }
+        sessionActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "滚动截图进行中（帧处理与预览刷新）")
+    }
+
+    private func endSessionActivity() {
+        if let sessionActivity { ProcessInfo.processInfo.endActivity(sessionActivity) }
+        sessionActivity = nil
+    }
+}
