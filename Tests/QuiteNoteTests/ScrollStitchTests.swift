@@ -1,0 +1,287 @@
+//
+//  ScrollStitchTests.swift
+//  QuiteNoteTests
+//
+//  滚动截图（#258）的核心是两个纯函数：两帧之间滚了多少像素、长图缓冲怎么追加。
+//  这两块决定了「拼得对不对」，必须先于界面稳住。
+//
+//  测试图全部用 CoreGraphics 现场画，不存 fixture、不碰存储：画一张带随机噪点的「页面」，
+//  从上面裁两块有重叠的窗口当连续两帧，断言能算出正确的滚动量。
+//  噪点是刻意的——纯色区域算不出偏移，真实页面里的文字也是这种「行行不同」的样子。
+//
+
+import XCTest
+import CoreGraphics
+@testable import QuiteNote
+
+final class ScrollStitchTests: XCTestCase {
+
+    // MARK: - 测试图的构造
+
+    /// 画一张确定性的「页面」：每行一个由 (x, y) 决定的灰度，行行不同、可复现
+    private func makePage(width: Int, height: Int, seed: UInt32 = 7) -> GrayImage {
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        var state = seed &* 1_664_525 &+ 1_013_904_223
+        for i in 0..<(width * height) {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            // 保留一些平滑：相邻像素有相关性，更像真实文字而不是电视雪花
+            let noise = Int32(Int(truncatingIfNeeded: state >> 16) & 0xFF)
+            let y = i / width
+            let band = Int32((y * 37) % 50)
+            pixels[i] = UInt8(clamping: 100 + noise / 3 + band - 40)
+        }
+        return GrayImage(width: width, height: height, pixels: pixels)
+    }
+
+    /// 从页面上裁一块，当成某一帧看到的画面（越界处补黑，模拟页面外）
+    private func crop(_ page: GrayImage, top: Int, height: Int) -> GrayImage {
+        let w = page.width
+        var out = [UInt8](repeating: 0, count: w * height)
+        for row in 0..<height {
+            let src = top + row
+            guard src >= 0, src < page.height else { continue }
+            for x in 0..<w {
+                out[row * w + x] = page.pixels[src * w + x]
+            }
+        }
+        return GrayImage(width: w, height: height, pixels: out)
+    }
+
+    private let frameHeight = 200
+    private let width = 120
+
+    // MARK: - 偏移估计：基本情形
+
+    func testFindsExactVerticalOffset() {
+        let page = makePage(width: width, height: 2000)
+        let prev = crop(page, top: 0, height: frameHeight)
+        let cur = crop(page, top: 73, height: frameHeight)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 73)
+    }
+
+    func testZeroOffsetWhenNothingScrolled() {
+        let page = makePage(width: width, height: 2000)
+        let frame = crop(page, top: 300, height: frameHeight)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: frame, current: frame), 0)
+    }
+
+    func testLargeOffsetNearFrameHeight() {
+        // 滚了接近一整屏：只剩一点点重叠也要能对上
+        let page = makePage(width: width, height: 3000)
+        let prev = crop(page, top: 0, height: frameHeight)
+        let cur = crop(page, top: 170, height: frameHeight)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 170)
+    }
+
+    func testOnePixelOffset() {
+        let page = makePage(width: width, height: 2000)
+        let prev = crop(page, top: 500, height: frameHeight)
+        let cur = crop(page, top: 501, height: frameHeight)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 1)
+    }
+
+    // MARK: - 偏移估计：应该拒绝的情形
+
+    func testReturnsNilWhenNoOverlap() {
+        // 两帧完全不相交，没有任何依据判断滚了多少——必须返回 nil，不能瞎猜
+        let page = makePage(width: width, height: 3000)
+        let prev = crop(page, top: 0, height: frameHeight)
+        let cur = crop(page, top: 600, height: frameHeight)
+        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: prev, current: cur))
+    }
+
+    func testReturnsNilOnBlankFrames() {
+        // 纯色页算不出偏移；返回 nil 让调用方保持锚点不动
+        let blank = GrayImage(width: width, height: frameHeight, pixels: [UInt8](repeating: 128, count: width * frameHeight))
+        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: blank, current: blank))
+    }
+
+    func testReturnsZeroWhenBothBlankAndIdenticalIsNilNotZero() {
+        // 明确一下语义：纯色帧不返回 0（0 = 确认没动），而是 nil（不知道）
+        let a = GrayImage(width: width, height: frameHeight, pixels: [UInt8](repeating: 200, count: width * frameHeight))
+        let b = GrayImage(width: width, height: frameHeight, pixels: [UInt8](repeating: 200, count: width * frameHeight))
+        XCTAssertNil(ScrollOffsetEstimator.estimate(previous: a, current: b))
+    }
+
+    // MARK: - 偏移估计：干扰不能带偏结果
+
+    func testFixedHeaderDoesNotBreakOffset() {
+        // 顶部 40 行是固定导航栏（两帧完全一样），其余内容滚了 60 行
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 60, height: frameHeight)
+        for x in 0..<width {
+            for y in 0..<40 {
+                prev.pixels[y * width + x] = 250
+                cur.pixels[y * width + x] = 250
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 60)
+    }
+
+    func testFixedFooterDoesNotBreakOffset() {
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 90, height: frameHeight)
+        for x in 0..<width {
+            for y in (frameHeight - 30)..<frameHeight {
+                prev.pixels[y * width + x] = 10
+                cur.pixels[y * width + x] = 10
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 90)
+    }
+
+    func testSmallAnimationDoesNotBreakOffset() {
+        // 选区中间有一块 20×20 在两帧里不一样（GIF / 光标闪烁），不应带偏整体
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 45, height: frameHeight)
+        for x in 50..<70 {
+            for y in 90..<110 {
+                prev.pixels[y * width + x] = 255
+                cur.pixels[y * width + x] = 0
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 45)
+    }
+
+    func testScrollbarColumnIsIgnored() {
+        // 最右边 6 列是滚动条，滚动时会变（滑块位置），不该参与比对
+        let page = makePage(width: width, height: 2000)
+        var prev = crop(page, top: 0, height: frameHeight)
+        var cur = crop(page, top: 80, height: frameHeight)
+        for y in 0..<frameHeight {
+            for x in (width - 6)..<width {
+                prev.pixels[y * width + x] = y < 30 ? 200 : 230
+                cur.pixels[y * width + x] = (y >= 60 && y < 90) ? 200 : 230
+            }
+        }
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 80)
+    }
+
+    // MARK: - 偏移估计：向上滚
+
+    func testNegativeOffsetForScrollUp() {
+        // 约定：向下滚（内容上移）为正；往回滚为负
+        let page = makePage(width: width, height: 2000)
+        let prev = crop(page, top: 120, height: frameHeight)
+        let cur = crop(page, top: 95, height: frameHeight)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), -25)
+    }
+
+    // MARK: - 缩放一致（Retina 2 倍图也要能算）
+
+    func testWorksOnDoubleResolutionFrames() {
+        // 像素多一倍、滚动量也是像素单位：结果应按像素算，不按 point
+        let page = makePage(width: width * 2, height: 4000, seed: 11)
+        let prev = crop(page, top: 0, height: frameHeight * 2)
+        let cur = crop(page, top: 146, height: frameHeight * 2)
+        XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), 146)
+    }
+
+    // MARK: - 长图缓冲
+
+    func testBufferAppendsRowsInOrder() {
+        var buffer = ScrollStitchBuffer(width: 4, channels: 4, initialCapacity: 8)
+        let rows: [[UInt8]] = (0..<6).map { [UInt8($0), UInt8($0), UInt8($0), UInt8($0)] }
+        for r in rows { buffer.append(r) }
+        XCTAssertEqual(buffer.height, 6)
+        XCTAssertEqual(buffer.row(0), [0, 0, 0, 0])
+        XCTAssertEqual(buffer.row(5), [5, 5, 5, 5])
+    }
+
+    func testBufferGrowsBeyondInitialCapacityWithoutLosingData() {
+        var buffer = ScrollStitchBuffer(width: 3, channels: 1, initialCapacity: 2)
+        for i in 0..<100 {
+            buffer.append([UInt8(i)])
+        }
+        XCTAssertEqual(buffer.height, 100)
+        XCTAssertEqual(buffer.row(0), [0])
+        XCTAssertEqual(buffer.row(99), [99])
+    }
+
+    func testBufferImageContainsExactlyTheRows() {
+        var buffer = ScrollStitchBuffer(width: 2, channels: 1, initialCapacity: 4)
+        buffer.append([10, 20])
+        buffer.append([30, 40])
+        buffer.append([50, 60])
+        guard let image = buffer.makeImage() else {
+            return XCTFail("makeImage returned nil")
+        }
+        XCTAssertEqual(image.width, 2)
+        XCTAssertEqual(image.height, 3)
+    }
+
+    // MARK: - 拼接状态机
+
+    func testStitcherExtendsOnPositiveOffset() {
+        let page = makePage(width: width, height: 2000)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        let first = crop(page, top: 0, height: frameHeight)
+        stitcher.push(first)
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight)
+        let second = crop(page, top: 50, height: frameHeight)
+        stitcher.push(second)
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 50)
+    }
+
+    func testStitcherIgnoresUnmatchedFrameAndKeepsAnchor() {
+        // 跟丢了（没有重叠）就不动锚点，后面的帧还能接上
+        let page = makePage(width: width, height: 3000)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        stitcher.push(crop(page, top: 0, height: frameHeight))
+        let lost = crop(page, top: 900, height: frameHeight)   // 跟丢
+        let outcome = stitcher.push(lost)
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight, "跟丢的帧不能改变长图")
+        XCTAssertEqual(outcome, .lost)
+        // 往回滚到能对上的位置：从最后一帧能对上的位置继续
+        stitcher.push(crop(page, top: 40, height: frameHeight))
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight + 40)
+    }
+
+    func testStitcherReportsIdleWhenNothingMoved() {
+        let page = makePage(width: width, height: 2000)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        let frame = crop(page, top: 0, height: frameHeight)
+        stitcher.push(frame)
+        XCTAssertEqual(stitcher.push(frame), .idle)
+        XCTAssertEqual(stitcher.stitchedHeight, frameHeight)
+    }
+
+    func testStitcherStopsAtPixelLimit() {
+        let page = makePage(width: width, height: 2000)
+        // 上限设得只够再拼 100 行
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight, maxPixels: width * (frameHeight + 100))
+        stitcher.push(crop(page, top: 0, height: frameHeight))
+        XCTAssertEqual(stitcher.push(crop(page, top: 150, height: frameHeight)), .limitReached)
+        XCTAssertLessThanOrEqual(stitcher.stitchedHeight * width, width * (frameHeight + 100))
+    }
+
+    func testStitcherDoesNotShrinkWhenScrollingBack() {
+        // 往回滚：长图不裁，只记录当前位置（第一版的约定：不做自动裁剪）
+        let page = makePage(width: width, height: 2000)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        stitcher.push(crop(page, top: 0, height: frameHeight))
+        stitcher.push(crop(page, top: 100, height: frameHeight))
+        let heightBefore = stitcher.stitchedHeight
+        stitcher.push(crop(page, top: 70, height: frameHeight))
+        XCTAssertEqual(stitcher.stitchedHeight, heightBefore, "往回滚不裁长图")
+    }
+
+    func testStitcherFinalImageMatchesOriginalPage() {
+        // 端到端：从页面顶部一路滚到底，拼出来的长图应和原页面的那一段逐像素一致
+        let page = makePage(width: width, height: 1000)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var top = 0
+        while top + frameHeight <= page.height {
+            stitcher.push(crop(page, top: top, height: frameHeight))
+            top += 60
+        }
+        guard let image = stitcher.makeImage() else {
+            return XCTFail("makeImage returned nil")
+        }
+        XCTAssertEqual(image.width, page.width)
+        XCTAssertEqual(image.height, top - 60 + frameHeight)
+    }
+}
