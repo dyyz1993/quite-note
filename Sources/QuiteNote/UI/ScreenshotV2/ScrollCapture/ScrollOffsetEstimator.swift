@@ -374,35 +374,42 @@ enum ScrollOffsetEstimator {
                                fixedTop: Int, fixedBottom: Int, config: Config) -> Match? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minVoterRows else { return nil }
-        // 固定导航栏 / 底栏：两帧里位置一样、内容一样。永远跳过，不管偏移多小——吸底栏是不对称的，
-        // 上一帧的底栏压在当前帧的内容行上，慢滚时真偏移会被扣掉底栏那么多的错配（2026-12-24 单测实锤）；
-        // fixedBands 只认像栏的行，偏移 0 时不会把整帧都当成栏。
-        // 它们在任何偏移下都对不上，是常量噪声，不算进错配（wayscrollshot fixed.rs 的做法）
-        let skipFixed = true
-        var mismatched = 0
-        var foreground = 0
-        var countedRows = 0
-        for i in 0..<align.rows {
-            let prevRow = align.prevStart + i
-            let curRow = align.curStart + i
-            if skipFixed && (prevRow < fixedTop || curRow < fixedTop
-                             || prevRow >= previous.height - fixedBottom || curRow >= current.height - fixedBottom) { continue }
-            countedRows += 1
-            let pa = prevRow * previous.width
-            let pb = curRow * current.width
-            let bgA = prevBg[prevRow], bgB = curBg[curRow]
-            for x in 0..<usable {
-                let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
-                // 只看前景：背景对背景不算（否则稀疏页面每个偏移都「完美匹配」）。
-                // **偏离任一侧的背景都算前景**：横线占了一行的大半时，横线自己成了那行的「众数背景」，
-                // 对面的白就被当成「背景对背景」跳掉——错位对齐的两条横线于是零错配
-                // （2026-12-24 合成时间轴实锤：−31 被判成 0 错配）
-                let t = Int(config.textureThreshold)
-                let isForeground = abs(va - bgA) >= t || abs(vb - bgA) >= t || abs(va - bgB) >= t || abs(vb - bgB) >= t
-                guard isForeground else { continue }
-                foreground += 1
-                if abs(va - vb) > config.pixelTolerance { mismatched += 1 }
+        // 对齐后数一遍。skip = 跳过两帧里位置一样、内容一样的固定栏
+        func count(skip: Bool) -> (mismatched: Int, foreground: Int, rows: Int) {
+            var mismatched = 0, foreground = 0, rows = 0
+            let t = Int(config.textureThreshold)
+            for i in 0..<align.rows {
+                let prevRow = align.prevStart + i
+                let curRow = align.curStart + i
+                if skip && (prevRow < fixedTop || curRow < fixedTop
+                            || prevRow >= previous.height - fixedBottom || curRow >= current.height - fixedBottom) { continue }
+                rows += 1
+                let pa = prevRow * previous.width
+                let pb = curRow * current.width
+                let bgA = prevBg[prevRow], bgB = curBg[curRow]
+                for x in 0..<usable {
+                    let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
+                    // 只看前景：背景对背景不算（否则稀疏页面每个偏移都「完美匹配」）。
+                    // **偏离任一侧的背景都算前景**：横线占了一行的大半时，横线自己成了那行的「众数背景」，
+                    // 对面的白就被当成「背景对背景」跳掉——错位对齐的两条横线于是零错配
+                    // （2026-12-24 合成时间轴实锤：−31 被判成 0 错配）
+                    let isForeground = abs(va - bgA) >= t || abs(vb - bgA) >= t || abs(va - bgB) >= t || abs(vb - bgB) >= t
+                    guard isForeground else { continue }
+                    foreground += 1
+                    if abs(va - vb) > config.pixelTolerance { mismatched += 1 }
+                }
             }
+            return (mismatched, foreground, rows)
+        }
+
+        // 固定导航栏 / 底栏在任何偏移下都对不上，是常量噪声，不算进错配（wayscrollshot fixed.rs 的做法）。
+        // 永远跳过，不管偏移多小——吸底栏是不对称的，上一帧的底栏压在当前帧的内容行上，
+        // 慢滚时真偏移会被扣掉底栏那么多的错配（2026-12-24 单测实锤）
+        var (mismatched, foreground, countedRows) = count(skip: true)
+        if countedRows < config.minVoterRows {
+            // 跳完没剩几行可比：这是「没滚动」——两帧完全相同时整帧的行都「相同」，带文字的内容行
+            // 也像栏。退回来不跳（不跳的话全帧都一样，偏移 0 正好对上）
+            (mismatched, foreground, countedRows) = count(skip: false)
         }
         guard countedRows >= config.minVoterRows else { return nil }
         let total = countedRows * usable
