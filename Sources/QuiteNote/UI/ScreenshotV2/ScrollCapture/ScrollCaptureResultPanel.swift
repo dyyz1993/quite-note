@@ -18,7 +18,7 @@ final class ScrollCaptureResultPanelController {
     /// 结果窗口里显示用的缩略图的像素上限（纯函数，单测覆盖）。成品可以到几千万像素（上限 1.28 亿）：
     /// 整张交给界面去画，要把几百 MB 的位图传给 GPU、还会超过纹理上限，窗口会卡住好几秒。
     /// 窗口里只显示缩得足够小的一份；复制、保存用的仍是原图
-    static let displayMaxPixels = 4_000_000
+    nonisolated static let displayMaxPixels = 4_000_000
 
     private var panel: ScrollCaptureResultPanel?
 

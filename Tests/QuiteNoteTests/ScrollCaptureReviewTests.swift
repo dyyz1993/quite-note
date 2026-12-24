@@ -55,7 +55,9 @@ final class ScrollCaptureReviewTests: XCTestCase {
 
     private func gray(_ rgba: [UInt8], x: Int, y: Int, width: Int) -> UInt8 {
         let i = (y * width + x) * 4
-        return UInt8((Int(rgba[i]) * 299 + Int(rgba[i + 1]) * 587 + Int(rgba[i + 2]) * 114) / 1000)
+        // 拆成三步写：一行里连乘连加，Swift 6.3 的编译器「无法在合理时间内完成类型检查」（托管 macos-26 上实锤）
+        let r = Int(rgba[i]), g = Int(rgba[i + 1]), b = Int(rgba[i + 2])
+        return UInt8((r * 299 + g * 587 + b * 114) / 1000)
     }
 
     /// 长图必须是页面 [firstRow, lastRow) 的逐像素拷贝。返回第一处对不上的位置
