@@ -222,6 +222,82 @@ final class ScrollStitchTests: XCTestCase {
 
     // MARK: - 缩放一致（Retina 2 倍图也要能算）
 
+    // MARK: - 偏移必须准：拼接的质量全靠它（用户 2026-12-24：长图拼接处重叠，这是唯一评判标准）
+
+    /// 从页面上裁一帧，按「滚了亚像素」做线性插值——Safari 平滑滚动 + 抗锯齿渲染出来就是这样
+    private func cropSubpixel(_ page: GrayImage, top: Double, height: Int) -> GrayImage {
+        let w = page.width
+        let base = Int(top.rounded(.down))
+        let frac = top - Double(base)
+        var out = [UInt8](repeating: 0, count: w * height)
+        for row in 0..<height {
+            let a = base + row, b = a + 1
+            guard a >= 0, b < page.height else { continue }
+            if frac < 0.001 {
+                for x in 0..<w { out[row * w + x] = page.pixels[a * w + x] }
+            } else {
+                for x in 0..<w {
+                    let va = Double(page.pixels[a * w + x]), vb = Double(page.pixels[b * w + x])
+                    out[row * w + x] = UInt8(clamping: Int(va * (1 - frac) + vb * frac))
+                }
+            }
+        }
+        return GrayImage(width: w, height: height, pixels: out)
+    }
+
+    /// 云机实测：页面每次滚 40px，估计器每次给 36–37，51 次下来行被切掉一大截。
+    /// 这个测试用「行高 60 的条纹页面」复现同样的场景，钉住「20 次共滚多少就拼多少」
+    func testOffsetIsExactOnStripedPageWithSubpixelScroll() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var top = 0.0
+        var appended = 0
+        let step = 40.0
+        stitcher.push(gray: cropSubpixel(page, top: top, height: frameHeight))
+        for _ in 0..<30 {
+            top += step
+            let before = stitcher.stitchedHeight
+            _ = stitcher.push(gray: cropSubpixel(page, top: top, height: frameHeight))
+            appended += stitcher.stitchedHeight - before
+        }
+        let real = Int(top)
+        XCTAssertLessThanOrEqual(abs(appended - real), 2, "滚了 \(real)px 只拼了 \(appended)px：每次都往小了估")
+    }
+
+    /// 整数滚动也必须是准的——这是下限
+    func testOffsetIsExactOnStripedPage() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        for offset in [1, 7, 36, 40, 61, 120] {
+            let prev = crop(page, top: 0, height: frameHeight)
+            let cur = crop(page, top: offset, height: frameHeight)
+            XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), offset, "偏移 \(offset)")
+        }
+    }
+
+    /// 和测试页一个样：60px 一行，文字 + 空白，背景交替
+    private func makeStripedPage(width: Int, height: Int, rowHeight: Int) -> GrayImage {
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        var state: UInt32 = 99
+        for y in 0..<height {
+            let inRow = y % rowHeight
+            let band = y / rowHeight
+            let bg: UInt8 = band % 2 == 0 ? 244 : 255
+            for x in 0..<width {
+                var v = Int(bg)
+                // 每行文字占 20..58 这一段（模拟 #123 行 · 滚动截图测试 item-123）
+                if inRow >= 20 && inRow <= 40 && x >= 24 && x <= 380 {
+                    state = state &* 1_664_525 &+ 1_013_904_223
+                    v = 60 + Int(truncatingIfNeeded: state >> 24) % 120
+                    // 让每个 band 的文字不一样
+                    if (x / 7 + band * 13) % 3 == 0 { v = 30 }
+                }
+                if inRow == rowHeight - 1 { v = 221 }   // 分隔线
+                pixels[y * width + x] = UInt8(clamping: v)
+            }
+        }
+        return GrayImage(width: width, height: height, pixels: pixels)
+    }
+
     func testWorksOnDoubleResolutionFrames() {
         // 像素多一倍、滚动量也是像素单位：结果应按像素算，不按 point
         let page = makePage(width: width * 2, height: 4000, seed: 11)
