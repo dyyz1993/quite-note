@@ -471,7 +471,12 @@ class V2ScreenshotController {
                 return nil
             case .scrollCapture:
                 manager.finishTextEditing()
-                NotificationCenter.default.post(name: NSNotification.Name("ScrollCaptureScreenshot"), object: nil)
+                if #available(macOS 14.0, *) {
+                    NotificationCenter.default.post(name: NSNotification.Name("ScrollCaptureScreenshot"), object: nil)
+                } else {
+                    // 工具栏按钮在 macOS 13 上不显示，⌘L 却还会走到这里——不说一声就是「按了没反应」
+                    manager.postToast("滚动截图需要 macOS 14 或更新版本")
+                }
                 return nil
             }
         }

@@ -130,28 +130,147 @@ final class ScrollCaptureReviewTests: XCTestCase {
         XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 480), "共推了 \(frames) 帧带底栏的帧")
     }
 
-    // MARK: - 审查没提到、写测试时推演出来的：一大块纯色经过选区底边
+    // MARK: - 页面中间一大块图经过选区底边（审查没提到、写测试时推演出来的）
 
-    /// 页面中间有一大块纯色（深色大图、整块色块都这样）。它经过选区底边的那几帧，两帧底部若干行
-    /// 恰好相同，被「底栏从 0 长出来无条件认」当成了吸底栏——那几行内容被重复拼进去
-    func testSolidBlockPassingTheBottomEdgeIsNotMistakenForAFooter() {
+    /// 带纹理的大图（照片都这样）：第 500~800 行，每一行、每个像素都不一样
+    private func blockPage(textured: Bool) -> GrayImage {
         var pixels = [UInt8](repeating: 255, count: width * 1200)
         for y in 0..<1200 {
             for x in 0..<width {
-                // 白底上每 30 行一条文字一样的细纹；第 500~800 行是一整块深色
+                // 白底上每 30 行一条文字一样的细纹
                 let text = ((y % 30) < 8 && (x * 7 + y * 3) % 11 < 5) ? 60 : 255
-                pixels[y * width + x] = (500..<800).contains(y) ? UInt8(30 + (y - 500) % 3) : UInt8(text)
+                let texture = UInt8(((x * 7919 + y * 104729) % 231) + 20)
+                pixels[y * width + x] = (500..<800).contains(y) ? (textured ? texture : UInt8(30 + (y - 500) % 3)) : UInt8(text)
             }
         }
-        let page = GrayImage(width: width, height: 1200, pixels: pixels)
+        return GrayImage(width: width, height: 1200, pixels: pixels)
+    }
+
+    private func push(_ stitcher: inout ScrollStitcher, _ frame: GrayImage) -> ScrollStitcher.Outcome {
+        stitcher.push(gray: frame, colorBytes: rgba(frame))
+    }
+
+    /// 带纹理的大图经过底边：整段必须逐像素拼对，有没有吸底栏都一样。
+    /// 以前「页面背景色」数的是整段的直方图众数——纹理的直方图是一把散开的梳子，众数只是碰巧多中两次的值，
+    /// 有一对帧它落在 35，深色底栏是 30，差 5 < 阈值 6，底栏不算栏了；真偏移被底栏行扣掉四分之一错配，
+    /// 输给了隔 43 行只差 2 个灰度的假偏移（这个纹理是伪周期的，正好戳中），长图少了 86 行
+    func testTexturedBlockStitchesExactlyWithOrWithoutAFooter() {
+        let page = blockPage(textured: true)
+        for footer in [0, 40] {
+            var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+            for top in stride(from: 0, through: 600, by: 40) {
+                let frame = crop(page, top: top, height: frameHeight)
+                _ = push(&stitcher, footer > 0 ? withFooter(frame, footer: footer) : frame)
+            }
+            guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+            // 最后一帧可见内容是页面 [600, 800 − 底栏)
+            XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 800 - footer),
+                         "带纹理的大图，底栏 \(footer)：长图必须是页面 [0, \(800 - footer)) 的连续内容")
+        }
+    }
+
+    /// 一大块纯色（深色大图、整块色块）经过底边：里面没有可对的纹理，帧对不上是必然的（跟丢）；
+    /// 但长图不许可拼坏——跟丢之前的那些帧拼出来的部分必须逐像素对，也不能被当成吸底栏裁掉。
+    /// 以前「底栏从 0 长出来第一次量到就认」，这一块被当成底栏、吃掉 160 行
+    func testSolidBlockGetsLostButNeverCorruptsTheImage() {
+        let page = blockPage(textured: false)
         var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var lost = 0
         for top in stride(from: 0, through: 600, by: 40) {
-            let f = crop(page, top: top, height: frameHeight)
-            _ = stitcher.push(gray: f, colorBytes: rgba(f))
+            if case .lost = push(&stitcher, crop(page, top: top, height: frameHeight)) { lost += 1 }
         }
         guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
-        XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 800),
-                     "纯色大块经过底边时被当成了吸底栏")
+        XCTAssertGreaterThan(lost, 0, "纯色块里没有可对的纹理，本来就该跟丢")
+        // 进块之前最后一帧对得上的是第 440 行那一帧（上面还有 60 行文字）：长图到 640
+        XCTAssertEqual(stitcher.stitchedHeight, 640, "长图高度")
+        XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 640), "跟丢前拼出来的部分必须是页面 [0, 640) 的连续内容")
+    }
+
+    // MARK: - 底栏 / 吸顶栏的各种出现方式（本地推演出来的场景，逐条钉住）
+
+    /// 橡皮筋回弹：内容整体往下挪 pull 行，上面露出来的是白色背景
+    private func pulledDown(_ frame: GrayImage, rows pull: Int, value: UInt8 = 255) -> GrayImage {
+        var f = frame
+        for y in stride(from: frameHeight - 1, through: pull, by: -1) {
+            for x in 0..<f.width { f.pixels[y * f.width + x] = f.pixels[(y - pull) * f.width + x] }
+        }
+        for y in 0..<pull { for x in 0..<f.width { f.pixels[y * f.width + x] = value } }
+        return f
+    }
+
+    private func withHeader(_ frame: GrayImage, header: Int) -> GrayImage {
+        var f = frame
+        for y in 0..<header {
+            for x in 0..<f.width { f.pixels[y * f.width + x] = 20 }
+        }
+        return f
+    }
+
+    /// 吸底栏不一定开场就在（往下滚才浮出来），也不一定矮。底栏第 `footerFrom` 帧才出现：
+    /// 长图 = 页面 [起点, 最后一帧的顶 + 帧高 − 底栏)，一行不多不少
+    private func assertFooterAppearingLater(step: Int, footer: Int, footerFrom: Int,
+                                            file: StaticString = #filePath, line: UInt = #line) {
+        let page = makePage(width: width, height: 900)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        let tops = Array(stride(from: 0, through: 180, by: step))
+        for (i, top) in tops.enumerated() {
+            let frame = crop(page, top: top, height: frameHeight)
+            _ = push(&stitcher, i >= footerFrom ? withFooter(frame, footer: footer) : frame)
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图", file: file, line: line) }
+        XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: tops.last! + frameHeight - footer),
+                     "步长 \(step)、底栏 \(footer) 行、第 \(footerFrom) 帧才出现", file: file, line: line)
+    }
+
+    func testFooterAppearingLaterFastScroll() { assertFooterAppearingLater(step: 40, footer: 40, footerFrom: 1) }
+    func testFooterAppearingLaterSlowScroll() { assertFooterAppearingLater(step: 3, footer: 40, footerFrom: 1) }
+    /// 60 行高的底栏比「跳过新冒出来的栏」的封顶还高时，真偏移照样要对
+    func testTallFooterAppearingLaterSlowScroll() { assertFooterAppearingLater(step: 3, footer: 60, footerFrom: 1) }
+    func testFooterAppearingAfterNineFrames() { assertFooterAppearingLater(step: 3, footer: 40, footerFrom: 9) }
+
+    /// 吸顶栏盖住页面最上面 header 行：长图 = 吸顶栏 + 页面 [header, 最后一帧的顶 + 帧高 − 底栏)。
+    /// 吸顶栏占的正是被它盖住的那些页面行，所以总高还是「最后一帧的顶 + 帧高 − 底栏」
+    private func assertHeaderAndFooter(_ tops: [Int], file: StaticString = #filePath, line: UInt = #line) {
+        let page = makePage(width: width, height: 900)
+        let header = 60, footer = 40
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        for top in tops {
+            _ = push(&stitcher, withFooter(withHeader(crop(page, top: top, height: frameHeight), header: header), footer: footer))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图", file: file, line: line) }
+        // 吸顶栏那 60 行在长图的最上面，不算页面的行；页面的部分从第 60 行比起
+        XCTAssertEqual(image.height, tops.last! + frameHeight - footer, "长图高度", file: file, line: line)
+        let bytes = rgbaBytes(of: image)
+        for y in 60..<image.height {
+            for x in stride(from: 0, to: width, by: 2) {
+                let got = gray(bytes, x: x, y: y, width: width), want = page.pixels[(tops.first! + y) * width + x]
+                if abs(Int(got) - Int(want)) > 2 {
+                    return XCTFail("第 \(y) 行第 \(x) 列：拼出来 \(got)，页面第 \(tops.first! + y) 行是 \(want)",
+                                   file: file, line: line)
+                }
+            }
+        }
+    }
+
+    func testHeaderAndFooterIrregularScrollWithBackAndForth() {
+        assertHeaderAndFooter([0, 40, 80, 87, 110, 150, 110, 97, 137, 177, 195])
+    }
+    func testHeaderAndFooterSlowScroll() { assertHeaderAndFooter(Array(stride(from: 0, through: 120, by: 3))) }
+    func testHeaderAndFooterIdleStartThenBackAndForth() { assertHeaderAndFooter([0, 0, 0, 30, 60, 90, 45, 75, 110, 140]) }
+
+    /// 页面顶端的橡皮筋回弹：内容上方露出来的是一片背景，长图不许多出空白行，也不许重新开始
+    func testRubberBandBounceAtTheTopAddsNoBlankRows() {
+        let page = makePage(width: width, height: 900)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var restarted = false
+        for top in [0, 40, 80, 40, 0, -30, -60, -30, 0, 30] {
+            // 负的顶 = 页面被往下拉：内容整体下移，上面露出来 30 / 60 行白色背景
+            let frame = crop(page, top: max(0, top), height: frameHeight)
+            if case .restarted = push(&stitcher, top >= 0 ? frame : pulledDown(frame, rows: -top)) { restarted = true }
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        XCTAssertFalse(restarted, "回弹不是滚到了起点上面")
+        XCTAssertNil(firstMismatch(image, page: page, firstRow: 0, lastRow: 230), "回弹之后往下 30：长图是页面 [0, 230)")
     }
 }
 
@@ -231,6 +350,7 @@ final class ScrollFrameProcessorTests: XCTestCase {
         let prepared = expectation(description: "prepare")
         processor.onIdle = { prepared.fulfill() }
         wait(for: [prepared], timeout: 5)
+        processor.onIdle = {}
 
         var lostFlags: [Bool] = []
         let allDone = expectation(description: "4 frames")

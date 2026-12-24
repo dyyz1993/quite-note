@@ -461,7 +461,10 @@ final class V2RecordingController: ObservableObject {
                 if let tempURL = try await engine.stop() {
                     // 停止即落盘（文件安全）
                     let finalURL = try await Self.landRecording(tempURL)
-                    onRecordingLanded?(finalURL)
+                    // 一次性，调完就清：不然之后用户自己录的每一段都会被拷到 /tmp（2026-12-24 审查）
+                    let landed = onRecordingLanded
+                    onRecordingLanded = nil
+                    landed?(finalURL)
                     // 成片（文件 URL）会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
                     let opensEditor = PreferencesManager.shared.recordingOpenEditorAfterStop

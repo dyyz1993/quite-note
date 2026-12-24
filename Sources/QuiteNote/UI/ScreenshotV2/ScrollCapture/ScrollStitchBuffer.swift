@@ -45,8 +45,13 @@ struct ScrollStitchBuffer {
 
     /// 取第 y 行（测试和诊断用）
     func row(_ y: Int) -> [UInt8] {
+        Array(rowSlice(y))
+    }
+
+    /// 第 y 行的字节（不拷贝）。预览缩略图直接从这里抽行，不必先把整张长图拷一遍
+    func rowSlice(_ y: Int) -> ArraySlice<UInt8> {
         let start = y * rowStride
-        return Array(bytes[start..<(start + rowStride)])
+        return bytes[start..<(start + rowStride)]
     }
 
     /// 已写入部分的字节，row-major，每行 `rowStride` 字节，没有行尾填充
@@ -55,13 +60,16 @@ struct ScrollStitchBuffer {
     }
 
     /// 变成 CGImage。结束后调一次，中途不调（预览走缩略图，见 ScrollStitcher）。
-    /// `height` 只取前多少行（末尾挂着底栏时不带上）
-    func makeImage(height: Int? = nil) -> CGImage? {
-        let rows = min(height ?? self.height, self.height)
+    /// 数据只拷一次（CFData 构造时）：以前先 `usedBytes` 再 `Array` 再 `Data`，
+    /// 接近像素上限的长图（约 512MB）要拷三遍（2026-12-24 发布前审查实锤）
+    func makeImage() -> CGImage? {
+        let rows = height
         guard rows > 0, width > 0, channels == 4 else { return nil }
-        let data = Array(usedBytes[0..<(rows * rowStride)])
-        let dataProvider = CGDataProvider(data: Data(data) as CFData)
-        guard let provider = dataProvider else { return nil }
+        let byteCount = rows * rowStride
+        let data = bytes.withUnsafeBufferPointer { buffer in
+            CFDataCreate(nil, buffer.baseAddress, byteCount)
+        }
+        guard let data, let provider = CGDataProvider(data: data) else { return nil }
         return CGImage(
             width: width,
             height: rows,

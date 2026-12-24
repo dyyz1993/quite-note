@@ -34,6 +34,8 @@ extension QuickEntryService.Environment {
             startScrollCapture: { rect in
                 // 开发变体的 quitenote://scrollcapture 路由（#258）：跳过框选，直接对矩形拼接。
                 // 矩形按主屏局部坐标解释（这个路由是给自动化 / 快捷指令用的，多屏取主屏）
+                // 路由解析那边已经只在开发变体里认，这里再关一道门（2026-12-24 审查）
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
                 let screen = NSScreen.main ?? NSScreen.screens.first
                 guard let screen else { return }
                 if #available(macOS 14.0, *) {
@@ -44,6 +46,7 @@ extension QuickEntryService.Environment {
                 // 开发变体的 quitenote://dev-record：给「录下来给我看」的验证用。
                 // 走正式的录屏流程（ScreenCaptureKit、权限稳定）。不动用户的倒计时偏好。
                 // includeSelf = true 时本应用的界面也录进去（录 App 自己的 UI 时用）
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
                 let screen = NSScreen.main ?? NSScreen.screens.first
                 guard let screen else { return }
                 // 成片落盘后拷一份到固定位置：「下载」目录是 TCC 保护区，自动化脚本读不到
@@ -52,14 +55,15 @@ extension QuickEntryService.Environment {
                     try? FileManager.default.removeItem(at: dest)
                     do {
                         try FileManager.default.copyItem(at: url, to: dest)
-                        DiagnosticCenter.info("QuickEntry", "dev-record 成片已拷到 \(dest.path)")
+                        DiagnosticCenter.info("Recording", "dev-record 成片已拷到 \(dest.path)")
                     } catch {
-                        DiagnosticCenter.warning("QuickEntry", "dev-record 成片拷贝失败：\(error.localizedDescription)")
+                        DiagnosticCenter.warning("Recording", "dev-record 成片拷贝失败：\(error.localizedDescription)")
                     }
                 }
                 V2RecordingController.shared.start(selection: rect, screen: screen, excludeSelf: !includeSelf)
             },
             stopDevRecording: {
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
                 V2RecordingController.shared.stop()
             },
             showPanel: {

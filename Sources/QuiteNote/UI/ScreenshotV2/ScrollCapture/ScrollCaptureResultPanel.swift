@@ -10,6 +10,11 @@ import AppKit
 @MainActor
 final class ScrollCaptureResultPanelController {
     static let shared = ScrollCaptureResultPanelController()
+
+    /// 比主面板（mainMenu + 2）高一级，和快剪窗口同款：滚动截图结束时主面板已经放回来了，
+    /// 用 .floating 的话结果窗口被它盖住，用户以为没出图
+    static let windowLevel: NSWindow.Level = .mainMenu + 3
+
     private var panel: ScrollCaptureResultPanel?
 
     private init() {}
@@ -21,8 +26,9 @@ final class ScrollCaptureResultPanelController {
                 styleMask: [.titled, .closable, .miniaturizable],
                 backing: .buffered, defer: false)
             p.title = "滚动截图"
-            p.level = .floating
+            // 先设 isFloatingPanel 再设 level：它会把它重置回 .floating
             p.isFloatingPanel = true
+            p.level = Self.windowLevel
             p.hidesOnDeactivate = false
             p.isReleasedWhenClosed = false
             p.appearance = NSAppearance(named: .darkAqua)
@@ -52,6 +58,9 @@ final class ScrollCaptureResultPanelController {
 
     func close() {
         panel?.orderOut(nil)
+        // 结果窗口是本 App 在滚动截图期间唯一取 key 的窗口：它一关，前台要还给滚动前的应用
+        // （不然用户切回去打字，键盘输入落进一个没有 key 窗口的应用——和快剪同款，#195）
+        ScreenshotService.shared.onRecordingUIDidClose?()
     }
 }
 

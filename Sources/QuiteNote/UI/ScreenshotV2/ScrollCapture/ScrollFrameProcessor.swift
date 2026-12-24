@@ -22,12 +22,13 @@ final class ScrollFrameProcessor {
     private var processedFrames = 0
     private var isProcessing = false
     private var stopped = false
-    /// 处理完一帧回调（queue 上）
+    /// 处理完一帧回调（queue 上）：控制器用它驱动循环——处理期间来的帧别漏掉
     var onSnapshot: ((Snapshot) -> Void)?
-    /// 空闲了，可以再喂一帧（queue 上）。控制器用它驱动循环
+    /// 「空了，可以再喂一帧」（queue 上）。**只在处理完一帧之后叫**；取不到帧时不叫——
+    /// 以前取不到也叫，控制器立刻再喂、又取不到、又叫，整个会话都在空转，吃掉约一个核，
+    /// 画面静止时也一样（2026-12-24 发布前审查实锤）。新帧到了由引擎的 onFrame 叫控制器来喂
     var onIdle: (() -> Void)?
 
-    /// - Parameter pixelScale: 屏幕的倍率（每点几个像素）。估计器里按点数让开滚动条，要知道这个
     func prepare(width: Int, frameHeight: Int, pixelScale: Double = 1) {
         queue.async { [weak self] in
             var config = ScrollOffsetEstimator.Config()
@@ -41,16 +42,13 @@ final class ScrollFrameProcessor {
     }
 
     /// 取一帧来处理。帧源的「取走即清」保证了不会重复处理同一帧
-    func processNext(from engine: ScrollFrameSource) {
+    func processNext(from source: ScrollFrameSource) {
         queue.async { [weak self] in
             guard let self, !self.stopped, !self.isProcessing, let stitcher = self.stitcher else { return }
+            guard let frame = source.takeLatestFrame() else { return }   // 没帧：等引擎通知，不空转
             self.isProcessing = true
             defer { self.isProcessing = false }
-            guard let frame = engine.takeLatestFrame(),
-                  let (gray, rgba) = ScrollFrameConverter.convert(frame) else {
-                self.onIdle?()
-                return
-            }
+            guard let (gray, rgba) = ScrollFrameConverter.convert(frame) else { return }
             var s = stitcher
             let outcome = s.push(gray: gray, colorBytes: rgba)
             self.stitcher = s
@@ -59,12 +57,12 @@ final class ScrollFrameProcessor {
             // 页面匀速往下滚时不该出现「往回」——出现了就是估计器选错了，要拿真帧看
             switch outcome {
             case .scrolledBack:
-                engine.dumpRecentFrames(reason: "scrolledback")
+                source.dumpRecentFrames(reason: "scrolledback")
             case .lost:
                 // 连续跟丢的第 1、11、21…帧各存一次现场（只存第一次的话，存到的往往是页面
                 // 刚加载时切换动画的那几帧，真正滚动时为什么丢看不到——2026-12-24 实测）
-                if (self.stitcher?.consecutiveLost ?? 0) % 10 == 1 {
-                    engine.dumpRecentFrames(reason: "lost")
+                if s.consecutiveLost % 10 == 1 {
+                    source.dumpRecentFrames(reason: "lost")
                 }
             default:
                 break
@@ -73,10 +71,13 @@ final class ScrollFrameProcessor {
             DiagnosticCenter.info("ScrollCapture", String(format: "帧 %d → %@，长图 %dpx，锚点顶 %d，连续跟丢 %d，底栏 %d",
                                                           self.processedFrames, Self.describe(outcome), s.stitchedHeight,
                                                           s.cursorTop, s.consecutiveLost, s.lastFooter))
+
+            // 绿框跟拼接器的 3 帧迟滞走（偶发一帧对不上不闪）。以前看的是「这一帧的结果」，
+            // 一帧对不上绿框就消失、提示「跟丢」（2026-12-24 发布前审查实锤）
             let snapshot = Snapshot(
                 stitchedHeight: s.stitchedHeight,
-                cursorFraction: outcome == .lost ? nil : s.cursorFraction,
-                isLost: outcome == .lost,
+                cursorFraction: s.isLost ? nil : s.cursorFraction,
+                isLost: s.isLost,
                 isFull: outcome == .limitReached,
                 frames: self.processedFrames)
             self.onSnapshot?(snapshot)
@@ -89,6 +90,7 @@ final class ScrollFrameProcessor {
         case .appended(let n): return "追加 \(n) 行"
         case .idle: return "没动"
         case .scrolledBack(let n): return "往回 \(n) 行"
+        case .restarted: return "滚到起点上方，从这一帧重新开始"
         case .lost: return "跟丢"
         case .limitReached: return "到上限"
         }

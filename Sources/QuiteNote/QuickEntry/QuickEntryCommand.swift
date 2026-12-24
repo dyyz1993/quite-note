@@ -95,7 +95,8 @@ enum QuickEntryCommand: Equatable {
 
 extension QuickEntryCommand {
 
-    /// `scrollcapture` 的矩形：屏幕局部坐标（左上原点、points）。四个参数都要有，且不小于 32×32
+    /// `scrollcapture` 的矩形：屏幕局部坐标（左上原点、points）。四个参数都要有，
+    /// 且不小于 `ScrollCaptureLimits.minimumSelectionPoints` 见方（和控制器同一个下限）
     struct ScrollCaptureRect: Equatable {
         let x: CGFloat
         let y: CGFloat
@@ -106,7 +107,8 @@ extension QuickEntryCommand {
             guard let x, let y, let w, let h,
                   let dx = Double(x), let dy = Double(y), let dw = Double(w), let dh = Double(h),
                   dx.isFinite, dy.isFinite, dw.isFinite, dh.isFinite,
-                  dw >= 32, dh >= 32 else { return nil }
+                  dw >= Double(ScrollCaptureLimits.minimumSelectionPoints),
+                  dh >= Double(ScrollCaptureLimits.minimumSelectionPoints) else { return nil }
             self.x = CGFloat(dx); self.y = CGFloat(dy); self.width = CGFloat(dw); self.height = CGFloat(dh)
         }
 

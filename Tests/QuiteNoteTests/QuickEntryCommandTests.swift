@@ -117,6 +117,7 @@ final class QuickEntryCommandTests: XCTestCase {
             "quitenote://scrollcapture?x=10&y=20&w=400",                   // 缺 h
             "quitenote://scrollcapture?x=a&y=20&w=400&h=600",              // 非数字
             "quitenote://scrollcapture?x=10&y=20&w=10&h=600",              // 太窄
+            "quitenote://scrollcapture?x=10&y=20&w=40&h=600",              // 比下限（64）矮/窄
             "quitenote://scrollcapture?x=10&y=20&w=400&h=nan",             // NaN
             "quitenote://scrollcapture?x=inf&y=20&w=400&h=600",            // inf
         ]
@@ -146,11 +147,12 @@ final class QuickEntryCommandTests: XCTestCase {
         guard case .devRecordStop = stop else { return XCTFail("应为 devRecordStop，实际 \(stop)") }
     }
 
-    func testScrollCaptureAcceptsFractionalAndClampedAtMinimum() throws {
+    func testScrollCaptureAcceptsTheMinimumSize() throws {
+        let side = Int(ScrollCaptureLimits.minimumSelectionPoints)
         let small = try QuickEntryCommand.parse(
-            url("quitenote://scrollcapture?x=0&y=0&w=32&h=32"), isDevBuild: true).get()
-        guard case .scrollCapture(let rect, _) = small else { return XCTFail("32×32 是下限，应该接受") }
-        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: 32, height: 32))
+            url("quitenote://scrollcapture?x=0&y=0&w=\(side)&h=\(side)"), isDevBuild: true).get()
+        guard case .scrollCapture(let rect, _) = small else { return XCTFail("\(side)×\(side) 是下限，应该接受") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: side, height: side))
     }
 
     func testMissingRouteFails() {

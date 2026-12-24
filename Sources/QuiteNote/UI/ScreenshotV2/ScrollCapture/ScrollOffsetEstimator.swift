@@ -78,6 +78,9 @@ enum ScrollOffsetEstimator {
         let fixedBottom: Int
         /// 从最底边往上数，连续有多少行是清一色的纯色行（拼接器判断「底栏是长高了还是旁边贴着空白」用）
         var bottomUniformRows: Int = 0
+        /// 只看当前帧：底部连续有多少行「整行一个颜色、且不是页面背景」——刚冒出来的吸底栏。
+        /// 它盖住了和上一帧重叠的内容，比对时要把这些行跳过（见 fixedBands 里的 newBar）
+        var newBarRows: Int = 0
     }
 
     /// - Parameters:
@@ -108,6 +111,7 @@ enum ScrollOffsetEstimator {
         // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，封顶半帧（再大就是真没动）
         let bands = fixedBands(previous: previous, current: current, usable: usable, config: config)
         let fixedTop = bands.top, fixedBottom = bands.bottom
+        let newBar = bands.newBar
 
         // 帧级门槛：整帧前景像素占比太低就是纯色页，别往下算了。
         // 没有这一条，两帧几乎全白时偏移 0 会「赢」——别的偏移前景太少被否，只剩它
@@ -128,7 +132,7 @@ enum ScrollOffsetEstimator {
             guard !seen.contains(candidate) else { return }
             seen.insert(candidate)
             guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                 usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config) else { return }
+                                 usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: config) else { return }
             if let f = first, !Self.beats(m, f) {
                 if second == nil || Self.beats(m, second!) { second = m }
                 return
@@ -147,11 +151,12 @@ enum ScrollOffsetEstimator {
             var local: Match?
             for candidate in lo...hi {
                 guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                      usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config) else { continue }
+                                      usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: config) else { continue }
                 if local == nil || beats(m, local!) { local = m }
             }
             if let local, local.mismatchRatio <= config.nearPerfectMismatch {
-                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows)
+                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows,
+                                    newBarRows: bands.newBar)
             }
         }
 
@@ -175,7 +180,7 @@ enum ScrollOffsetEstimator {
         for offset in minOffset...maxOffset {
             if let m = verify(offset, previous: narrowPrev, current: narrowCur,
                               prevBg: narrowBgPrev, curBg: narrowBgCur,
-                              usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, config: narrowConfig) {
+                              usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, newBar: newBar, config: narrowConfig) {
                 scored.append(m)
             }
         }
@@ -190,7 +195,8 @@ enum ScrollOffsetEstimator {
         // 周期性内容（时间轴、等高表格行）下几个偏移都能对上一部分，分不出胜负就返回 nil
         func finish(_ winner: Match) -> Estimate? {
             guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
-            return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows)
+            return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom, bottomUniformRows: bands.bottomUniformRows,
+                                    newBarRows: bands.newBar)
         }
         guard let winner = first else { return nil }
         if let runnerUp = second {
@@ -259,65 +265,77 @@ enum ScrollOffsetEstimator {
         return n * 2
     }
 
-    /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行，从顶部 / 底部
-    /// 各数到第一行不同的为止，各封顶半帧高。
-    ///
-    /// 只认到**最里面一条「像栏」的行**为止。「像栏」= 在任一帧里，大半像素是一种不属于页面背景的
-    /// 颜色（实心的栏），或偏离自己这行背景的像素够多（带文字 / 边线的栏）。再往里的「相同」行
-    /// 是分不清身份的空白，不算栏：
-    /// - 栏自己的留白以内、紧贴着栏的内容留白，在两帧里都是「相同」的空白行。当成栏切掉会丢
-    ///   内容里的空白间距；留给下一帧只是多出几行和背景同色的空白。取后者
-    /// - 时间轴那种一行里只有 2px 竖线的留白行，每一行都「相同」——以前按「相同的行过 40%」
-    ///   整体关掉固定栏来躲它（2026-12-24 实锤：fixedBottom 数到上限，29 被判成 −31），
-    ///   现在它本来就不像栏，不需要那条规则；顶栏 + 底栏合计过 40% 的页面也就不会被误伤
-    ///
-    /// 「页面背景」= 内容区（两段「相同」之间的行）的众数——不数整帧：实心的栏在整帧里反而
-    /// 可能是众数。众数之外还有一种数量不相上下的颜色时它也算背景（页面背景常常两种颜色交替）。
-    /// 偏离背景色的实心行才算栏
-    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config)
-        -> (top: Int, bottom: Int, bottomUniformRows: Int) {
-        // 封顶半帧：再大的「固定栏」就没有可比的内容了。以前封顶 1/3，240px 的吸顶栏在 520 高的帧里
-        // 有 70px 被当成内容去比，真偏移被扣掉三成多的错配（2026-12-24 云机成品实锤：整场跟丢）
-        let limit = previous.height / 2
-        func sameRow(_ y: Int) -> Bool {
-            let pa = y * previous.width, pb = y * current.width
+    /// 一帧顶部这几行是不是一片空白（没有内容）。
+    /// 滚动截图里用来区分「页面顶端的橡皮筋回弹」（内容上方露出的是一片背景）和
+    /// 「真的滚到了起点上面的内容里」——前者不该让长图重新开始、顶部多出一条空白
+    static func topRowsAreBlank(_ image: GrayImage, rows: Int, config: Config = Config()) -> Bool {
+        guard rows > 0 else { return true }
+        let usable = image.width - ignoreRightCount(width: image.width, config: config)
+        let tolerance = Int(config.textureThreshold) * 2
+        for y in 0..<min(rows, image.height) {
+            let base = y * image.width
+            var hist = [Int](repeating: 0, count: 256)
             var x = 0
             while x < usable {
-                if abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x])) > config.pixelTolerance { return false }
+                hist[Int(image.pixels[base + x])] += 1
                 x += 2
             }
-            return true
+            let mode = (0..<256).max { hist[$0] < hist[$1] } ?? 0
+            var off = 0, total = 0
+            x = 0
+            while x < usable {
+                if abs(Int(image.pixels[base + x]) - mode) > tolerance { off += 1 }
+                total += 1
+                x += 2
+            }
+            // 一行里偏离本行背景的像素超过 2% 就算有内容
+            if off * 50 > total { return false }
         }
-        var top = 0
-        while top < limit && sameRow(top) { top += 1 }
-        var run = 0
-        while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
+        return true
+    }
 
-        // 页面背景色：只数内容区（两段「相同」之间），两帧一起数。
-        // 以前只数中间三分之一，一大块深色代码块正好在中间时深色成了「背景」，深色的吸底栏就不算栏了
-        // （2026-12-24 云机成品实锤：像真网页的长文，41 行的底栏量成 11，随后整场跟丢）
+    /// 「页面背景色」= 给定行范围内的众数。众数之外还有一种数量几乎不相上下的颜色（至少八成）时
+    /// 它也算背景（页面背景常常两种颜色交替）。
+    /// 只数内容区、不数整帧也不数中间三分之一：实心的栏在整帧里反而可能是众数；一大块深色代码块
+    /// 正好在中间时深色成了「背景」，深色的吸底栏就不算栏了（2026-12-24 云机成品实锤：
+    /// 像真网页的长文，41 行的底栏量成 11，随后整场跟丢）。第二名那条线也不能松：代码块能占到
+    /// 内容区的三四成
+    ///
+    /// 而且**只数「大半是一个颜色」的行**（留白、斑马行）。照片、噪点这种每一行都没有主色的内容，
+    /// 整段的直方图是一把散开的梳子，「众数」只是碰巧多中了两次的那个值——深色照片配深色底栏时
+    /// 底栏的颜色离它不到一个阈值，底栏就不算栏了，紧接着真偏移被底栏行扣掉两成多的错配、输给
+    /// 假偏移（2026-12-24 单测实锤）。一行有大半主色的都没有时返回空：没有任何颜色算背景，
+    /// 实心的行都算栏
+    private static func pageBackgrounds(_ images: [GrayImage], usable: Int, from: Int, to: Int, config: Config) -> [Int] {
         var hist = [Int](repeating: 0, count: 256)
-        for image in [previous, current] {
-            var y = top
-            while y < image.height - run {
+        var rowHist = [Int](repeating: 0, count: 256)
+        for image in images {
+            var y = from
+            while y < min(to, image.height) {
+                for i in 0..<256 { rowHist[i] = 0 }
                 var x = 0
+                var samples = 0
                 while x < usable {
-                    hist[Int(image.pixels[y * image.width + x])] += 1
+                    rowHist[Int(image.pixels[y * image.width + x])] += 1
+                    samples += 1
                     x += 2
+                }
+                if let mode = (0..<256).max(by: { rowHist[$0] < rowHist[$1] }), rowHist[mode] * 2 >= samples {
+                    for i in 0..<256 { hist[i] += rowHist[i] }
                 }
                 y += 1
             }
         }
         let first = (0..<256).max { hist[$0] < hist[$1] } ?? 0
         let second = (0..<256).filter { $0 != first }.max { hist[$0] < hist[$1] } ?? first
-        // 第二名只有在和第一名几乎平分秋色（至少八成）时才算「另一种背景色」——那是两种底色
-        // 交替的页面。线不能松：像真网页的长文里有一大块深色代码块时，深色能占到内容区的三四成，
-        // 松一点它就成了「背景色」，深色的吸底栏不算栏、底栏高度量成只剩一行文字
-        // （2026-12-24 云机成品实锤：41 行的底栏量成 11，新行从错误的位置切，随后整场跟丢）
-        let backgrounds = hist[second] * 5 >= hist[first] * 4 ? [first, second] : [first]
-        let threshold = Int(config.textureThreshold)
+        return hist[second] * 5 >= hist[first] * 4 ? [first, second] : [first]
+    }
 
-        func looksLikeBar(_ image: GrayImage, _ y: Int) -> Bool {
+    /// 「像栏」的行：大半像素是一种不属于页面背景的颜色（实心的栏），
+    /// 或偏离自己这行背景的像素够多（带文字 / 边线的栏）。时间轴那种一行里只有 2px 竖线的留白行两种都不算
+    private static func barLook(usable: Int, backgrounds: [Int], config: Config) -> (GrayImage, Int) -> Bool {
+        let threshold = Int(config.textureThreshold)
+        return { image, y in
             let base = y * image.width
             var offBackground = 0, total = 0
             var rowHist = [Int](repeating: 0, count: 256)
@@ -341,6 +359,42 @@ enum ScrollOffsetEstimator {
             }
             return textured >= 4
         }
+    }
+
+    /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行，从顶部 / 底部
+    /// 各数到第一行不同的为止，各封顶半帧高。
+    ///
+    /// 只认到**最里面一条「像栏」的行**为止。再往里的「相同」行是分不清身份的空白，不算栏：
+    /// - 栏自己的留白以内、紧贴着栏的内容留白，在两帧里都是「相同」的空白行。当成栏切掉会丢
+    ///   内容里的空白间距；留给下一帧只是多出几行和背景同色的空白。取后者
+    /// - 时间轴那种一行里只有 2px 竖线的留白行，每一行都「相同」——以前按「相同的行过 40%」
+    ///   整体关掉固定栏来躲它（2026-12-24 实锤：fixedBottom 数到上限，29 被判成 −31），
+    ///   现在它本来就不像栏，不需要那条规则
+    ///
+    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config)
+        -> (top: Int, bottom: Int, bottomUniformRows: Int, newBar: Int) {
+        // 封顶半帧：再大的「固定栏」就没有可比的内容了。以前封顶 1/3，240px 的吸顶栏在 520 高的帧里
+        // 有 70px 被当成内容去比，真偏移被扣掉三成多的错配（2026-12-24 云机成品实锤：整场跟丢）
+        let limit = previous.height / 2
+        func sameRow(_ y: Int) -> Bool {
+            let pa = y * previous.width, pb = y * current.width
+            var x = 0
+            while x < usable {
+                if abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x])) > config.pixelTolerance { return false }
+                x += 2
+            }
+            return true
+        }
+        var top = 0
+        while top < limit && sameRow(top) { top += 1 }
+        var run = 0
+        while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
+
+        let backgrounds = pageBackgrounds([previous, current], usable: usable, from: top, to: previous.height - run, config: config)
+        let looksLikeBar = barLook(usable: usable, backgrounds: backgrounds, config: config)
+        func barRow(_ y: Int) -> Bool {
+            looksLikeBar(previous, y) || looksLikeBar(current, y)
+        }
         func uniformRow(_ image: GrayImage, _ k: Int) -> Bool {
             let y = image.height - 1 - k
             let base = y * image.width
@@ -351,9 +405,6 @@ enum ScrollOffsetEstimator {
                 x += 2
             }
             return true
-        }
-        func barRow(_ y: Int) -> Bool {
-            looksLikeBar(previous, y) || looksLikeBar(current, y)
         }
 
         // 底栏要切内容，从严：从最底边那一行起连续都是栏，至少 3 行。
@@ -369,7 +420,21 @@ enum ScrollOffsetEstimator {
         for y in 0..<top where barRow(y) { realTop = y + 1 }
         var uniform = 0
         while uniform < limit && uniformRow(previous, uniform) && uniformRow(current, uniform) { uniform += 1 }
-        return (realTop > 0 ? top : 0, bottom, uniform)
+
+        // 刚冒出来的吸底栏：只在当前这一帧的底部、整行一个颜色、而且和上一帧同一位置的行不一样。
+        // 吸底栏在两帧之间出现、这一帧又滚得比它矮（触控板慢滚就是这样）的话，它盖住了和上一帧
+        // 重叠的内容：真偏移处近一半像素对不上，全量搜索会挑一个「只重叠二十来行、恰好都是空白」
+        // 的假偏移，一步就错位（2026-12-24 单测实锤）。所以比当前帧时把这些行跳过。
+        // 这里不拿「是不是页面背景色」当条件：底栏刚出现时两帧没有「相同的底行」，背景色的统计范围
+        // 里混着它自己，背景色分散的页面上它反而成了众数。只认「整行一个颜色」的实心行：文字行不算，
+        // 免得时间轴那种细线也被跳掉；封顶三分之一帧高：真正的吸底栏不会更高，
+        // 再多的就是一大片同色内容（跳到没有可比的行时，verify 会退回来不跳）。新露出来的空白行也会被
+        // 跳过——它们本来就不携带信息
+        var newBar = 0
+        let newBarLimit = previous.height / 3
+        while newBar < newBarLimit && uniformRow(current, newBar)
+            && !sameRow(current.height - 1 - newBar) { newBar += 1 }
+        return (realTop > 0 ? top : 0, bottom, uniform, newBar)
     }
 
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
@@ -395,9 +460,11 @@ enum ScrollOffsetEstimator {
     /// 在图上校验一个候选偏移：对齐后数错配的前景像素。不过线返回 nil
     private static func verify(_ offset: Int, previous: GrayImage, current: GrayImage,
                                prevBg: [Int], curBg: [Int], usable: Int,
-                               fixedTop: Int, fixedBottom: Int, config: Config) -> Match? {
+                               fixedTop: Int, fixedBottom: Int, newBar: Int, config: Config) -> Match? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minVoterRows else { return nil }
+        // 当前帧底部要跳过的：两帧共有的固定栏，或者刚冒出来的吸底栏（只在这一帧里）
+        let curBottomSkip = max(fixedBottom, newBar)
         // 对齐后数一遍。skip = 跳过两帧里位置一样、内容一样的固定栏
         func count(skip: Bool) -> (mismatched: Int, foreground: Int, rows: Int) {
             var mismatched = 0, foreground = 0, rows = 0
@@ -406,7 +473,7 @@ enum ScrollOffsetEstimator {
                 let prevRow = align.prevStart + i
                 let curRow = align.curStart + i
                 if skip && (prevRow < fixedTop || curRow < fixedTop
-                            || prevRow >= previous.height - fixedBottom || curRow >= current.height - fixedBottom) { continue }
+                            || prevRow >= previous.height - fixedBottom || curRow >= current.height - curBottomSkip) { continue }
                 rows += 1
                 let pa = prevRow * previous.width
                 let pb = curRow * current.width
