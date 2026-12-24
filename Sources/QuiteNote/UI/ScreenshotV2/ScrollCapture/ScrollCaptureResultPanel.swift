@@ -34,8 +34,9 @@ final class ScrollCaptureResultPanelController {
             self?.close()
         }
         panel?.contentView = NSHostingView(rootView: view)
-        panel?.copyAction = { [weak view] in view?.copyImage() }
-        panel?.saveAction = { [weak view] in view?.saveImage() }
+        // 视图是值类型，直接捕获（它只抱着一 NSImage 和两个 Bool，很轻）
+        panel?.copyAction = { view.copyImage() }
+        panel?.saveAction = { view.saveImage() }
         if let panel {
             if let frame = screen?.visibleFrame {
                 panel.setFrameOrigin(NSPoint(x: frame.midX - panel.frame.width / 2,
@@ -113,9 +114,9 @@ private struct ScrollCaptureResultView: View {
                     .font(.themeCaption)
                     .foregroundColor(.themeTextTertiary)
                 Spacer()
-                ResultButton(title: copied ? "已复制" : "复制", icon: .copy, prominent: copied, action: copyImage)
-                ResultButton(title: saved ? "已保存" : "保存到闪记 ⌘S", icon: .save, prominent: saved, action: saveImage)
-                ResultButton(title: "关闭", icon: .x, prominent: false, action: onClose)
+                ResultButton(title: copied ? "已复制" : "复制", icon: .copy, prominent: copied, handler: copyImage)
+                ResultButton(title: saved ? "已保存" : "保存到闪记 ⌘S", icon: .save, prominent: saved, handler: saveImage)
+                ResultButton(title: "关闭", icon: .x, prominent: false, handler: onClose)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -129,10 +130,10 @@ private struct ResultButton: View {
     let title: String
     let icon: IconName
     let prominent: Bool
-    let action: () -> Void
+    let handler: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: nil, action: handler) {
             HStack(spacing: 5) {
                 LucideView(name: icon, size: 12, color: prominent ? .themeStatusSuccess : .themeTextSecondary)
                 Text(title)
