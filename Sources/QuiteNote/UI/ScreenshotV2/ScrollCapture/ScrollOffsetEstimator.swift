@@ -206,9 +206,10 @@ enum ScrollOffsetEstimator {
 
     // MARK: - 零件
 
-    /// 最多让掉五分之二：再窄的选区也得留够比对的像素
+    /// 最多让掉四分之一：再窄的选区也得留够比对的像素
+    /// （云机选区 420pt：让 96pt = 23%；时间轴那种横线一直伸到右边的页面，再多丢就分不出偏移了）
     private static func ignoreRightCount(width: Int, config: Config) -> Int {
-        min(width * 2 / 5, max(4, Int(config.ignoreRightPoints * config.pixelsPerPoint)))
+        min(width / 4, max(4, Int(config.ignoreRightPoints * config.pixelsPerPoint)))
     }
 
     private static func neighbourhood(_ center: Int, radius: Int) -> [Int] {

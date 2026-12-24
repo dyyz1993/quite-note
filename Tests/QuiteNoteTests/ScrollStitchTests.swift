@@ -370,7 +370,8 @@ final class ScrollStitchTests: XCTestCase {
     private func makeTimelinePage(width: Int, height: Int) -> GrayImage {
         // 宽度要够横线展开：120 宽时横线全被截成 34px、彼此一样，整页成严格 60px 周期，
         // 29 和 −31 在像素上无法区分（不是算法问题）。真机页面 420 宽有十几种长度
-        let width = max(width, 240)
+        // 480 宽 = 云机选区的比例：估计器会让开右侧约 96px（滚动条），横线要在剩下的宽度里也各有长短
+        let width = max(width, 480)
         var px = [UInt8](repeating: 250, count: width * height)
         for y in 0..<height {
             px[y * width + 79] = 100; px[y * width + 80] = 100      // 竖轴
@@ -501,9 +502,11 @@ final class ScrollStitchTests: XCTestCase {
             for y in 0..<h {
                 for x in 0..<w {
                     var v = Int(pageRow(y + top, x))
-                    if (660..<780).contains(x) { v = 253 - (x - 660) * 53 / 120 }   // 滚动条左侧的阴影，两帧都有
                     if x >= 750 { v = 249 }                                            // 滑道
-                    if let thumb, x >= 780 { v = Int(thumb) }                          // 滑块：只在滚动时出现
+                    if let thumb {
+                        v = Int(thumb)                                                 // 滑块：只在滚动时出现
+                        if (660..<780).contains(x) { v = 253 - (x - 660) * 53 / 120 }  // 它左侧的柔和阴影，跟着滑块一起动
+                    }
                     p[y * w + x] = UInt8(v)
                 }
             }
@@ -513,7 +516,7 @@ final class ScrollStitchTests: XCTestCase {
         let cur = frame(80, thumb: 231)
         var retina = ScrollOffsetEstimator.Config(); retina.pixelsPerPoint = 2
         XCTAssertEqual(ScrollOffsetEstimator.measure(previous: prev, current: cur, config: retina)?.offset, 80, "滑块和阴影不能把真偏移挤掉")
-        // 不告诉它这是 2 倍屏（按 1 倍算只让开 96px）：滑块还落在比对范围里
+        // 不告诉它这是 2 倍屏（按 1 倍算只让开 96px）：滑块让开了，它的阴影（x=660 起）还落在比对范围里
         XCTAssertNil(ScrollOffsetEstimator.measure(previous: prev, current: cur), "1 倍的让位宽度盖不住 2 倍屏的滚动条")
     }
 
