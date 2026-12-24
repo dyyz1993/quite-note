@@ -25,7 +25,6 @@ final class ScrollFrameProcessor {
     /// 「跟丢」现场只存一次，别把盘写满
     private var consecutiveLostDumped = false
     /// 「跟丢」现场只存一次，别把盘写满
-    private var consecutiveLostDumped = false
     /// 处理完一帧回调（queue 上）
     var onSnapshot: ((Snapshot) -> Void)?
     /// 空闲了，可以再喂一帧（queue 上）。控制器用它驱动循环
