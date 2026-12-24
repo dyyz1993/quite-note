@@ -46,6 +46,17 @@ extension QuickEntryService.Environment {
                 // includeSelf = true 时本应用的界面也录进去（录 App 自己的 UI 时用）
                 let screen = NSScreen.main ?? NSScreen.screens.first
                 guard let screen else { return }
+                // 成片落盘后拷一份到固定位置：「下载」目录是 TCC 保护区，自动化脚本读不到
+                V2RecordingController.shared.onRecordingLanded = { url in
+                    let dest = URL(fileURLWithPath: "/tmp/qn-dev-recording.mp4")
+                    try? FileManager.default.removeItem(at: dest)
+                    do {
+                        try FileManager.default.copyItem(at: url, to: dest)
+                        DiagnosticCenter.info("QuickEntry", "dev-record 成片已拷到 \(dest.path)")
+                    } catch {
+                        DiagnosticCenter.warning("QuickEntry", "dev-record 成片拷贝失败：\(error.localizedDescription)")
+                    }
+                }
                 V2RecordingController.shared.start(selection: rect, screen: screen, excludeSelf: !includeSelf)
             },
             stopDevRecording: {

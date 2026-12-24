@@ -71,6 +71,9 @@ final class V2RecordingController: ObservableObject {
     private var sessionActivity: NSObjectProtocol?
     /// 这一场录屏排不排除本应用窗口（见 start 的 excludeSelf）
     private var excludeSelfFromCapture = true
+    /// 成片落盘后回调（最终文件 URL）。只有 Dev 专属的 dev-record 路由用：把文件拷到 /tmp 给自动化取——
+    /// 用户的「下载」目录是 TCC 保护区，脚本读不到
+    var onRecordingLanded: ((URL) -> Void)?
     /// 倒计时里按 Esc 改去框选：录屏界面收掉后前台直接交给马上立起来的截图会话，不先还给上一个应用（#200）
     private var skipsFocusHandoff = false
 
@@ -458,6 +461,7 @@ final class V2RecordingController: ObservableObject {
                 if let tempURL = try await engine.stop() {
                     // 停止即落盘（文件安全）
                     let finalURL = try await Self.landRecording(tempURL)
+                    onRecordingLanded?(finalURL)
                     // 成片（文件 URL）会作为新条目进剪贴板历史：吞掉随之而来的捕获音，别在结束音之后再「叮」一声
                     SoundEffectManager.shared.suppressNextCapture()
                     let opensEditor = PreferencesManager.shared.recordingOpenEditorAfterStop
