@@ -106,8 +106,8 @@ final class ScrollCaptureController: ObservableObject {
                                                       pixelWidth, pixelHeight))
 
         beginSessionActivity()
-        // 收起主面板：走 ⌘L 时截图会话先关、close() 会把主面板放回来，
-        // 它的 level（mainMenu+2）比结果面板（floating）高，不收会盖住预览窗和结果。
+        // 收起主面板和浮球，别让它盖在要滚的页面上（走 ⌘L 时截图会话刚关、close() 会把主面板放回来）。
+        // 选区框和预览窗在 screenSaver 级、结果窗口比主面板高一级，都不是为了防它们被盖。
         // 和截图会话用同一对钩子，结束时原样放回
         ScreenshotService.shared.onWillStartScreenshot?()
         showOverlay(selection: sourceRect, screen: screen, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
@@ -202,7 +202,12 @@ final class ScrollCaptureController: ObservableObject {
                 guard let self else { return }
                 self.teardown {
                     guard let image else {
-                        ScreenshotService.shared.announceRecordingError("没有拼出任何内容，滚动截图已取消")
+                        // 一帧都没处理就结束 = 在「启动中」就按了 Esc，这是正常操作，别当错误报
+                        if frames == 0 {
+                            ScreenshotService.shared.announceRecordingHint("滚动截图已取消")
+                        } else {
+                            ScreenshotService.shared.announceRecordingError("没有拼出任何内容，滚动截图已取消")
+                        }
                         return
                     }
                     DiagnosticCenter.info("ScrollCapture", "完成：长图 \(image.width)×\(image.height)px，处理了 \(frames) 帧")
