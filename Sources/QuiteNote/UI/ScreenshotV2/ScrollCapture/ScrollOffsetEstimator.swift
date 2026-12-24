@@ -46,6 +46,9 @@ enum ScrollOffsetEstimator {
         var minForegroundPixels = 60
         /// 整帧的前景像素至少占这个比例，否则是纯色页，不比（见 estimate 里的帧级门槛）
         var minFrameForegroundRatio: Double = 0.005
+        /// 整帧前景像素的绝对下限。只有十来行一小块内容（~400 像素）时偏移 0 会「赢」——
+        /// 别的偏移前景太少被否，只剩它。证据这么少不该下结论
+        var minFrameForegroundPixels = 600
         /// 重叠区里至少要有这么多个有纹理的行才敢比（极小选区也不至于拿两三行下结论）
         var minVoterRows = 24
         /// 粗搜留下多少个候选去精搜
@@ -93,7 +96,9 @@ enum ScrollOffsetEstimator {
         let prevForeground = foregroundCount(of: previous, backgrounds: prevBg, usable: usable, config: config)
         let curForeground = foregroundCount(of: current, backgrounds: curBg, usable: usable, config: config)
         let framePixels = Double(height * usable)
-        guard Double(prevForeground) >= framePixels * config.minFrameForegroundRatio,
+        guard prevForeground >= config.minFrameForegroundPixels,
+              curForeground >= config.minFrameForegroundPixels,
+              Double(prevForeground) >= framePixels * config.minFrameForegroundRatio,
               Double(curForeground) >= framePixels * config.minFrameForegroundRatio else { return nil }
 
         // 同一个偏移只评一次；记住前两名
@@ -198,20 +203,22 @@ enum ScrollOffsetEstimator {
         return out
     }
 
-    /// 每一行的背景灰度：16 级直方图的众数（够用，不用精确到 256 级）。隔列采样
+    /// 每一行的背景灰度：该行 256 级直方图的众数（精确值）。
+    /// 以前用 16 级桶的中心 +8：纯白 255 落在最后一桶，背景算成 248，偏 7 ≥ 阈值 6，
+    /// 整帧每个像素都成了「前景」——纯色页的帧级门槛形同虚设（testReturnsNilOnBlankFrames 实测）
     private static func backgrounds(of image: GrayImage, usable: Int) -> [Int] {
         var out = [Int](repeating: 128, count: image.height)
         for y in 0..<image.height {
-            var hist = [Int](repeating: 0, count: 16)
+            var hist = [Int](repeating: 0, count: 256)
             let base = y * image.width
             var x = 0
             while x < usable {
-                hist[Int(image.pixels[base + x]) >> 4] += 1
+                hist[Int(image.pixels[base + x])] += 1
                 x += 2
             }
             var best = 0
-            for i in 1..<16 where hist[i] > hist[best] { best = i }
-            out[y] = (best << 4) + 8
+            for i in 1..<256 where hist[i] > hist[best] { best = i }
+            out[y] = best
         }
         return out
     }
