@@ -37,6 +37,8 @@ enum ScrollOffsetEstimator {
         var minVoterRows = 8
         /// 粗搜留下多少个候选去精搜（再乘 4 是上限）
         var candidateCount = 12
+        /// 上次偏移附近搜多大范围。平滑滚动时步长会变（29→30→0），±2 不够
+        var hintRadius = 8
     }
 
     /// 一个候选偏移在原图上的匹配结果
@@ -82,33 +84,36 @@ enum ScrollOffsetEstimator {
 
         // 上次偏移附近：连续滚动时它多半就是对的。先算它，后面的候选要赢它得票更多
         if let hint {
-            for candidate in neighbourhood(hint, radius: 2) { consider(candidate) }
+            for candidate in neighbourhood(hint, radius: config.hintRadius) { consider(candidate) }
         }
 
-        // 粗搜：窄图上对每个偏移算一个粗略误差
+        // 粗搜：抽列后的窄图上对每个偏移算一个粗略误差。
+        // **必须抽列、不能平均**：横向平均会把 2px 的竖线稀释掉（时间轴 / 表格线），
+        // 真偏移在粗搜里排不进候选（2026-12-24 时间轴 case：真实 29，粗搜只看到假的 −407）
         let step = max(1, usable / config.reducedWidth)
-        let narrowPrev = reduce(previous, usable: usable, step: step)
-        let narrowCur = reduce(current, usable: usable, step: step)
+        let narrowPrev = sampleColumns(previous, usable: usable, step: step)
+        let narrowCur = sampleColumns(current, usable: usable, step: step)
         let narrowPrevTextured = texturedRows(in: narrowPrev, usable: narrowPrev.width,
                                               threshold: config.textureThreshold)
         let narrowCurTextured = texturedRows(in: narrowCur, usable: narrowCur.width,
                                              threshold: config.textureThreshold)
 
+        // 粗搜在抽列后的窄图上对每个偏移算 Match（票数 = 对得上的行数）。
+        // **按票数排序，不按误差**：时间轴 / 表格这类页面，几乎每个偏移的中位误差都是 0
+        // （竖线每行一样、横线稀疏），按误差排前 48 个是随机的，真偏移挤不进去（2026-12-24 实锤）
         let minOffset = -(height - config.minVoterRows)
         let maxOffset = height - config.minVoterRows
-        var scored: [(offset: Int, error: Double)] = []
+        var scored: [Match] = []
         scored.reserveCapacity(maxOffset - minOffset + 1)
         for offset in minOffset...maxOffset {
-            guard let err = coarseError(narrowPrev, narrowCur, offset: offset, usable: narrowPrev.width,
-                                        prevTextured: narrowPrevTextured, curTextured: narrowCurTextured,
-                                        config: config) else { continue }
-            scored.append((offset, err))
+            if let m = verify(offset, previous: narrowPrev, current: narrowCur, usable: narrowPrev.width,
+                              prevTextured: narrowPrevTextured, curTextured: narrowCurTextured, config: config) {
+                scored.append(m)
+            }
         }
 
-        // 粗搜按误差排序会把真偏移和假偏移并排放（都是 0），所以候选要取得够多：
-        // 把所有「粗误差 ≤ 阈值」的都拿去精搜，上限 candidateCount × 4
-        let top = scored.sorted { $0.error < $1.error }
-        let promising = top.prefix(config.candidateCount * 4).filter { $0.error <= config.acceptError }
+        // 票数最多的前几个候选，各带邻域到原图上精搜
+        let promising = scored.sorted { beats($0, $1) }.prefix(config.candidateCount)
         var seen = Set<Int>()
         for entry in promising {
             for candidate in neighbourhood(entry.offset, radius: 2) where !seen.contains(candidate) {
@@ -165,21 +170,15 @@ enum ScrollOffsetEstimator {
         return rows
     }
 
-    /// 横向压成窄图：每 `step` 列取平均
-    private static func reduce(_ image: GrayImage, usable: Int, step: Int) -> GrayImage {
-        let outWidth = max(1, usable / step)
+    /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
+    private static func sampleColumns(_ image: GrayImage, usable: Int, step: Int) -> GrayImage {
+        let outWidth = max(1, (usable + step - 1) / step)
         var out = [UInt8](repeating: 0, count: outWidth * image.height)
         for y in 0..<image.height {
             let src = y * image.width
             let dst = y * outWidth
             for ox in 0..<outWidth {
-                var sum = 0
-                let startX = ox * step
-                let endX = min(startX + step, usable)
-                for x in startX..<endX {
-                    sum += Int(image.pixels[src + x])
-                }
-                out[dst + ox] = UInt8(sum / max(1, endX - startX))
+                out[dst + ox] = image.pixels[src + min(ox * step, usable - 1)]
             }
         }
         return GrayImage(width: outWidth, height: image.height, pixels: out)
@@ -189,23 +188,6 @@ enum ScrollOffsetEstimator {
     /// 负偏移时反过来。返回 (prev 起始行, cur 起始行, 重叠行数)
     private static func alignment(offset: Int, height: Int) -> (prevStart: Int, curStart: Int, rows: Int) {
         offset >= 0 ? (offset, 0, height - offset) : (0, -offset, height + offset)
-    }
-
-    /// 粗搜用：窄图上重叠区的行误差中位数（只为排序，不看比例）
-    private static func coarseError(_ previous: GrayImage, _ current: GrayImage, offset: Int, usable: Int,
-                                    prevTextured: Set<Int>, curTextured: Set<Int>, config: Config) -> Double? {
-        let align = alignment(offset: offset, height: previous.height)
-        guard let needed = minVoters(forOverlap: align.rows, config: config) else { return nil }
-        var counted: [Double] = []
-        counted.reserveCapacity(align.rows)
-        for i in 0..<align.rows {
-            let prevRow = align.prevStart + i
-            let curRow = align.curStart + i
-            guard prevTextured.contains(prevRow), curTextured.contains(curRow) else { continue }
-            counted.append(rowDifference(previous, current, prevRow: prevRow, curRow: curRow, usable: usable))
-        }
-        guard counted.count >= needed else { return nil }
-        return median(counted)
     }
 
     /// 在原图上校验一个候选偏移。不匹配返回 nil
@@ -222,7 +204,9 @@ enum ScrollOffsetEstimator {
             let curRow = align.curStart + i
             // 两侧都要有纹理：空白行彼此永远「对得上」，不能让它们替有内容的行说话
             guard prevTextured.contains(prevRow), curTextured.contains(curRow) else { continue }
-            counted.append(rowDifference(previous, current, prevRow: prevRow, curRow: curRow, usable: usable))
+            if let d = rowDifference(previous, current, prevRow: prevRow, curRow: curRow, usable: usable, config: config) {
+                counted.append(d)
+            }
         }
         guard counted.count >= needed else { return nil }
         let agreeing = counted.filter { $0 <= config.acceptError }.count
@@ -231,14 +215,47 @@ enum ScrollOffsetEstimator {
         return Match(offset: offset, agreeing: agreeing, voters: counted.count, medianError: median(counted))
     }
 
-    private static func rowDifference(_ a: GrayImage, _ b: GrayImage, prevRow: Int, curRow: Int, usable: Int) -> Double {
+    /// 一对行的差异：**只在前景像素上算**。
+    ///
+    /// 整行平均会被背景淹没——时间轴 / 表格 / diff 这类页面，一行里只有 2px 竖线是内容，
+    /// 其余 398px 都是背景：任何偏移下都是「背景对背景」，平均差永远是 0，每个偏移都「完美匹配」
+    /// （2026-12-24 时间轴 case 实锤：真实滚 29，估计器给 −407）。
+    /// 所以分母只数「任一侧是前景」的像素。前景 = 偏离该行背景 ≥ textureThreshold；
+    /// 背景取两行各自的众数灰度（页面背景不一定是白的）。
+    ///
+    /// 两行都没有前景时返回 nil（这一对不投票）。
+    private static func rowDifference(_ a: GrayImage, _ b: GrayImage, prevRow: Int, curRow: Int,
+                                      usable: Int, config: Config) -> Double? {
         let pa = prevRow * a.width
         let pb = curRow * b.width
+        let bgA = background(of: a, row: prevRow, usable: usable)
+        let bgB = background(of: b, row: curRow, usable: usable)
         var sum = 0
+        var n = 0
         for x in 0..<usable {
-            sum += abs(Int(a.pixels[pa + x]) - Int(b.pixels[pb + x]))
+            let va = Int(a.pixels[pa + x]), vb = Int(b.pixels[pb + x])
+            let fgA = abs(va - bgA) >= Int(config.textureThreshold)
+            let fgB = abs(vb - bgB) >= Int(config.textureThreshold)
+            guard fgA || fgB else { continue }   // 背景对背景，不算
+            sum += abs(va - vb)
+            n += 1
         }
-        return Double(sum) / Double(usable)
+        guard n > 0 else { return nil }
+        return Double(sum) / Double(n)
+    }
+
+    /// 一行的背景灰度：16 级直方图的众数（够用，不用精确到 256 级）
+    private static func background(of image: GrayImage, row: Int, usable: Int) -> Int {
+        var hist = [Int](repeating: 0, count: 16)
+        let base = row * image.width
+        var x = 0
+        while x < usable {
+            hist[Int(image.pixels[base + x]) >> 4] += 1
+            x += 1
+        }
+        var best = 0
+        for i in 1..<16 where hist[i] > hist[best] { best = i }
+        return (best << 4) + 8
     }
 
     private static func median(_ values: [Double]) -> Double {

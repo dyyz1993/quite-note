@@ -355,6 +355,61 @@ final class ScrollStitchTests: XCTestCase {
         return UInt8((Int(rgba[i]) * 299 + Int(rgba[i + 1]) * 587 + Int(rgba[i + 2]) * 114) / 1000)
     }
 
+    // MARK: - 稀疏页面：时间轴 / 表格线（用户 2026-12-24：「一条线衔接不上就肯定有问题」）
+
+    /// 时间轴页面：2px 竖线贯穿全页，每 60px 一条 1px 横线从竖线往右延伸（长度唯一），其余全白。
+    /// 2026-12-24 云机实锤：真实滚 29，估计器给 −407——因为几乎每个偏移的行误差都是 0，
+    /// 粗搜按误差排序取候选时真偏移挤不进去
+    private func makeTimelinePage(width: Int, height: Int) -> GrayImage {
+        var px = [UInt8](repeating: 250, count: width * height)
+        for y in 0..<height {
+            px[y * width + 79] = 100; px[y * width + 80] = 100      // 竖轴
+        }
+        for i in 0..<(height / 60) {
+            let y = i * 60 + 30
+            let len = 40 + (i * 137) % 260
+            for x in 80..<(80 + len) where x < width - 6 { px[y * width + x] = 50 }
+            for dy in -4...4 { for dx in -4...4 where dx*dx + dy*dy <= 16 { px[(y + dy) * width + (80 + dx)] = 80 } }
+        }
+        return GrayImage(width: width, height: height, pixels: px)
+    }
+
+    func testOffsetIsExactOnTimelinePage() {
+        let page = makeTimelinePage(width: width, height: 2400)
+        for offset in [1, 29, 30, 58, 94, 137] {
+            let prev = crop(page, top: 0, height: frameHeight)
+            let cur = crop(page, top: offset, height: frameHeight)
+            XCTAssertEqual(ScrollOffsetEstimator.estimate(previous: prev, current: cur), offset, "偏移 \(offset)")
+        }
+    }
+
+    /// 时间轴页 + 下上下：成品必须和页面逐像素一致（竖线不能断）
+    func testStitchedTimelineMatchesPageAfterScrollBackAndForth() {
+        let page = makeTimelinePage(width: width, height: 2400)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        stitcher.push(gray: crop(page, top: 0, height: frameHeight), colorBytes: rgbaRows(page, from: 0, count: frameHeight))
+        var top = 0
+        let steps = Array(repeating: 29, count: 18) + Array(repeating: -29, count: 6) + Array(repeating: 29, count: 10)
+        for step in steps {
+            top += step
+            _ = stitcher.push(gray: crop(page, top: top, height: frameHeight), colorBytes: rgbaRows(page, from: top, count: frameHeight))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        let expectedHeight = top + frameHeight
+        XCTAssertEqual(image.height, expectedHeight, "长图 = 起点 → 当前画面底")
+        let bytes = rgbaBytes(of: image)
+        // 竖线每一行都得在
+        for y in 0..<expectedHeight {
+            XCTAssertLessThan(Int(gray(bytes, x: 79, y: y, width: page.width)), 200, "竖线在 y=\(y) 断了")
+            XCTAssertLessThan(Int(gray(bytes, x: 80, y: y, width: page.width)), 200, "竖线在 y=\(y) 断了")
+        }
+        for y in 0..<expectedHeight {
+            for x in stride(from: 0, to: page.width, by: 3) where abs(Int(gray(bytes, x: x, y: y, width: page.width)) - Int(page.pixels[y * page.width + x])) > 2 {
+                return XCTFail("y=\(y) x=\(x) 和页面对不上")
+            }
+        }
+    }
+
     func testOffsetIsExactOnStripedPage() {
         let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
         for offset in [1, 7, 36, 40, 61, 120] {
