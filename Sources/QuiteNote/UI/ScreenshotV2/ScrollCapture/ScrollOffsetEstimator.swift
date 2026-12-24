@@ -38,14 +38,20 @@ enum ScrollOffsetEstimator {
         var maxWinnerMismatch: Double = 0.25
         /// 错配占比不超过这个就算「几乎没错」，不用再和第二名比
         var nearPerfectMismatch: Double = 0.02
-        /// 判定至少要 build 在这么多前景像素上：太少的话几条线碰巧对上就能过
-        var minForegroundPixels = 400
+        /// 重叠区里前景像素至少要占这个比例，否则不评这个偏移（重叠只剩几行时前景极少，
+        /// 几条线碰巧对上就是「零错配」——2026-12-24 实锤：真偏移 94 重叠 106 行、前景 294 像素，
+        /// 被固定的 400 像素门槛否掉，3.6% 错配的假偏移 −26 成了赢家）
+        var minForegroundRatio: Double = 0.005
+        /// 除此之外至少要有这么多前景像素（极小的重叠）
+        var minForegroundPixels = 60
         /// 重叠区里至少要有这么多个有纹理的行才敢比（极小选区也不至于拿两三行下结论）
         var minVoterRows = 24
         /// 粗搜留下多少个候选去精搜
         var candidateCount = 12
         /// 上次偏移附近搜多大范围。平滑滚动时步长会变（29→30→0），±2 不够
         var hintRadius = 8
+        /// 偏移不小于这个数时才把「两帧同位置同内容的行」当固定栏跳过
+        var minFixedOffset = 12
     }
 
     /// 一个候选偏移的匹配结果
@@ -76,6 +82,8 @@ enum ScrollOffsetEstimator {
         // 每一行的背景灰度（众数），算一次反复用
         let prevBg = backgrounds(of: previous, usable: usable)
         let curBg = backgrounds(of: current, usable: usable)
+        // 固定栏：从顶部 / 底部数「两帧同行号内容相同」的行，上限 1/3（再大就是真没动）
+        let (fixedTop, fixedBottom) = fixedBands(previous: previous, current: current, usable: usable, config: config)
 
         // 同一个偏移只评一次；记住前两名
         var seen = Set<Int>()
@@ -85,7 +93,7 @@ enum ScrollOffsetEstimator {
             guard !seen.contains(candidate) else { return }
             seen.insert(candidate)
             guard let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
-                                 usable: usable, config: config) else { return }
+                                 usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config) else { return }
             if let f = first, !Self.beats(m, f) {
                 if second == nil || Self.beats(m, second!) { second = m }
                 return
@@ -94,11 +102,28 @@ enum ScrollOffsetEstimator {
             first = m
         }
 
-        // 上次偏移附近：连续滚动时它多半就是对的。先算它，后面的候选要赢它得错配更少
+        // 上次偏移附近：滚动是连续的，这一步多半在上一步附近。
+        // **只在 hint 窗口里找，找到近乎完美的就用，不做全量搜**——周期性内容
+        // （60px 一格的时间轴、等高的表格行）只在全局搜时才有歧义：58 vs −2 vs 118
+        // 在全量搜里错配差不了多少，但离上一步 29 最近的只有 58。
+        // wayscrollshot 的「偏移预测 + 三候选区精化」是同一个思路
         if let hint {
-            for candidate in neighbourhood(hint, radius: config.hintRadius) { consider(candidate) }
+            var local: Match?
+            let window = max(config.hintRadius, abs(hint) * 3 / 2)
+            for candidate in hint..<(hint + window) {   // 向下：含 0（停住）到 hint×2.5
+                if let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
+                                  usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config), local == nil || beats(m, local!) { local = m }
+            }
+            for candidate in (hint - window)..<hint {   // 向上（减速 / 回弹）
+                if let m = verify(candidate, previous: previous, current: current, prevBg: prevBg, curBg: curBg,
+                                  usable: usable, fixedTop: fixedTop, fixedBottom: fixedBottom, config: config), local == nil || beats(m, local!) { local = m }
+            }
+            if let local, local.mismatchRatio <= config.nearPerfectMismatch {
+                return local.offset
+            }
         }
 
+        // 没有历史、或历史附近找不到近乎完美的：全量搜。
         // 粗搜：抽列后的窄图上对每个偏移算 Match，按错配排序留候选。
         // **必须抽列、不能平均**：横向平均会把 2px 的竖线稀释掉（时间轴 / 表格线）
         let step = max(1, usable / config.reducedWidth)
@@ -106,9 +131,9 @@ enum ScrollOffsetEstimator {
         let narrowCur = sampleColumns(current, usable: usable, step: step)
         let narrowBgPrev = backgrounds(of: narrowPrev, usable: narrowPrev.width)
         let narrowBgCur = backgrounds(of: narrowCur, usable: narrowCur.width)
-        // 窄图上前景像素少，门槛按比例降
+        // 窄图上前景像素少，绝对门槛按比例降；比例门槛不用动
         var narrowConfig = config
-        narrowConfig.minForegroundPixels = max(40, config.minForegroundPixels / step)
+        narrowConfig.minForegroundPixels = max(20, config.minForegroundPixels / step)
         narrowConfig.minVoterRows = max(8, config.minVoterRows / 2)
 
         let minOffset = -(height - narrowConfig.minVoterRows)
@@ -118,7 +143,7 @@ enum ScrollOffsetEstimator {
         for offset in minOffset...maxOffset {
             if let m = verify(offset, previous: narrowPrev, current: narrowCur,
                               prevBg: narrowBgPrev, curBg: narrowBgCur,
-                              usable: narrowPrev.width, config: narrowConfig) {
+                              usable: narrowPrev.width, fixedTop: fixedTop, fixedBottom: fixedBottom, config: narrowConfig) {
                 scored.append(m)
             }
         }
@@ -129,8 +154,8 @@ enum ScrollOffsetEstimator {
             for candidate in neighbourhood(entry.offset, radius: 2) { consider(candidate) }
         }
 
-        // 赢家要明确：固定导航栏下真偏移也有 ~20% 错配，但假偏移只会更多；
-        // 时间轴下真偏移 0%、假偏移 29%。两类都靠「比第二名好一大截」分开
+        // 赢家要明确：要明显好于第二名，或者自己几乎没错。
+        // 周期性内容（时间轴、等高表格行）下几个偏移都能对上一部分，分不出胜负就返回 nil
         guard let winner = first else { return nil }
         guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
         if let runnerUp = second {
@@ -180,6 +205,27 @@ enum ScrollOffsetEstimator {
         return out
     }
 
+    /// 固定栏的高度（顶部, 底部）：两帧里**同一个行号**的内容逐像素一样的行。
+    /// 从顶部往下数到第一行不同的，从底部往上同理；各封顶 1/3 帧高
+    private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
+        let limit = previous.height / 3
+        func sameRow(_ y: Int) -> Bool {
+            let pa = y * previous.width, pb = y * current.width
+            var diff = 0
+            var x = 0
+            while x < usable {
+                if abs(Int(previous.pixels[pa + x]) - Int(current.pixels[pb + x])) > config.pixelTolerance { diff += 1 }
+                x += 2
+            }
+            return diff == 0
+        }
+        var top = 0
+        while top < limit && sameRow(top) { top += 1 }
+        var bottom = 0
+        while bottom < limit && sameRow(previous.height - 1 - bottom) { bottom += 1 }
+        return (top, bottom)
+    }
+
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）
     private static func sampleColumns(_ image: GrayImage, usable: Int, step: Int) -> GrayImage {
         let outWidth = max(1, (usable + step - 1) / step)
@@ -202,15 +248,25 @@ enum ScrollOffsetEstimator {
 
     /// 在图上校验一个候选偏移：对齐后数错配的前景像素。不过线返回 nil
     private static func verify(_ offset: Int, previous: GrayImage, current: GrayImage,
-                               prevBg: [Int], curBg: [Int], usable: Int, config: Config) -> Match? {
+                               prevBg: [Int], curBg: [Int], usable: Int,
+                               fixedTop: Int, fixedBottom: Int, config: Config) -> Match? {
         let align = alignment(offset: offset, height: previous.height)
         guard align.rows >= config.minVoterRows else { return nil }
+        // 固定导航栏 / 底栏：两帧里位置一样、内容一样，只有偏移够大时才可信（偏移 0 时所有行都「相同」）。
+        // 它们在任何偏移下都对不上，是常量噪声，不算进错配（wayscrollshot fixed.rs 的做法）
+        let skipFixed = abs(offset) >= config.minFixedOffset
         var mismatched = 0
         var foreground = 0
+        var countedRows = 0
         for i in 0..<align.rows {
-            let pa = (align.prevStart + i) * previous.width
-            let pb = (align.curStart + i) * current.width
-            let bgA = prevBg[align.prevStart + i], bgB = curBg[align.curStart + i]
+            let prevRow = align.prevStart + i
+            let curRow = align.curStart + i
+            if skipFixed && (prevRow < fixedTop || curRow < fixedTop
+                             || prevRow >= previous.height - fixedBottom || curRow >= current.height - fixedBottom) { continue }
+            countedRows += 1
+            let pa = prevRow * previous.width
+            let pb = curRow * current.width
+            let bgA = prevBg[prevRow], bgB = curBg[curRow]
             for x in 0..<usable {
                 let va = Int(previous.pixels[pa + x]), vb = Int(current.pixels[pb + x])
                 // 只看前景：背景对背景不算（否则稀疏页面每个偏移都「完美匹配」）
@@ -219,7 +275,10 @@ enum ScrollOffsetEstimator {
                 if abs(va - vb) > config.pixelTolerance { mismatched += 1 }
             }
         }
-        guard foreground >= config.minForegroundPixels else { return nil }
+        guard countedRows >= config.minVoterRows else { return nil }
+        let total = countedRows * usable
+        guard foreground >= config.minForegroundPixels,
+              Double(foreground) >= Double(total) * config.minForegroundRatio else { return nil }
         return Match(offset: offset, mismatched: mismatched, foreground: foreground)
     }
 }
