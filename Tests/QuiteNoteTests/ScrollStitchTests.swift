@@ -629,6 +629,36 @@ final class ScrollStitchTests: XCTestCase {
         return out
     }
 
+    /// 每行底部有 1px 分隔线。某一帧刚好滚了整行（分隔线在两帧同一位置），最底边正好压着一条线：
+    /// 那不是吸底栏。认了就会在往回滚时多裁 1 行（2026-12-24 云机成品实锤：长图少了 1px）
+    func testSeparatorLineAtFrameEdgeIsNotAFooter() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 60)
+        // top = 40 时帧的最后一行（第 199 行）是页面第 239 行 = 某一行的分隔线
+        let first = crop(page, top: 40, height: frameHeight)
+        let second = crop(page, top: 100, height: frameHeight)
+        let estimate = ScrollOffsetEstimator.measure(previous: first, current: second)
+        XCTAssertEqual(estimate?.offset, 60)
+        XCTAssertEqual(estimate?.fixedBottom, 0, "底边的分隔线 + 上面的留白不是底栏")
+
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var top = 40
+        stitcher.push(gray: first, colorBytes: rgbaRows(page, from: top, count: frameHeight))
+        for step in [60, 60, -60, 60, 60] {
+            top += step
+            _ = stitcher.push(gray: crop(page, top: top, height: frameHeight),
+                              colorBytes: rgbaRows(page, from: top, count: frameHeight))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        // 从页面第 40 行开始，一共往下 180px：长图 = 页面 [40, 40 + 180 + 200)
+        XCTAssertEqual(image.height, top - 40 + frameHeight, "长图高度必须正好是滚过的总长度")
+        let bytes = rgbaBytes(of: image)
+        for y in 0..<image.height {
+            for x in stride(from: 0, to: page.width, by: 4) where abs(Int(gray(bytes, x: x, y: y, width: page.width)) - Int(page.pixels[(y + 40) * page.width + x])) > 2 {
+                return XCTFail("y=\(y) x=\(x) 和页面对不上")
+            }
+        }
+    }
+
     /// 吸顶栏 + 吸底栏（云机实测 2026-12-24：底栏被当成新行拼进长图，每 120px 夹一条底栏、单数行只剩半行）。
     /// 长图 = 顶栏在最上面一次 + 页面内容连续，底栏不出现；往回滚之后再往下也一样
     func testStitchedLongImageMatchesPageWithFixedHeaderAndFooter() {
