@@ -179,11 +179,16 @@ final class ScrollFrameProcessorTests: XCTestCase {
         return ctx.makeImage()!
     }
 
+    /// 一帧的像素：每一行由（页面上这一行的行号）经乘法散列决定，行行不同、没有周期。
+    /// （原来用的 (行号×37) 公式 200 行一周期，隔一帧高的内容也能「对上」）
     private func pagePixels(top: Int) -> [UInt8] {
         var p = [UInt8](repeating: 0, count: width * frameHeight)
         for y in 0..<frameHeight {
             let row = UInt32(truncatingIfNeeded: top + y) &* 2_654_435_761
-            for x in 0..<width { p[y * width + x] = UInt8((row >> 13) % 200 + 30) ^ UInt8(x &* 7) }
+            let rowValue = UInt8(truncatingIfNeeded: (row >> 13) % 200 + 30)
+            for x in 0..<width {
+                p[y * width + x] = rowValue ^ UInt8(truncatingIfNeeded: x &* 7)
+            }
         }
         return p
     }
