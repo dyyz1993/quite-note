@@ -5,9 +5,12 @@ name: "Probe: SwiftPM intermediates layout (hosted macOS)"
 # 中间产物的真实位置打出来，照着改脚本的查找逻辑；改完就删掉这个文件。
 #
 # 推送前跑 python3 tools/validate_workflow_structure.py。
+# 触发：只在这个文件改动并推到 ci/github-hosted-runners 时（workflow_dispatch 的工作流要先在默认分支上才认得）。
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/github-hosted-runners]
+    paths: ['.github/workflows/intents-layout-probe.yml']
 
 permissions:
   contents: read
