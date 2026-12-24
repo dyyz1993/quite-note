@@ -73,10 +73,12 @@ class RunnerConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 v.parse_runners([bad])
 
-    def test_default_config_is_the_two_real_machines(self):
+    def test_default_config_is_the_test_machine_only(self):
+        # 2026-12-24 起只剩测试机上的冒烟 runner：开发机上的 macos-heavy-main 已删除，CI 改到 GitHub 托管 runner。
+        # 默认清单和 runner-heartbeat.yml 里的 RUNNERS 必须一致（那边由 validate_runner_heartbeat_workflow.py 演）
         self.assertEqual(v.resolve_runners([]),
-                         [{"name": "macos-heavy-main", "label": "macos-heavy"},
-                          {"name": "quitenote-ui-xyz", "label": "quitenote-ui"}])
+                         [{"name": "quitenote-ui-xyz", "label": "quitenote-ui"}])
+        self.assertNotIn("macos-heavy", v.DEFAULT_RUNNERS, "开发机上的 runner 已经删了，别再盯它")
 
     def test_repeated_and_comma_separated_runner_args(self):
         self.assertEqual(v.resolve_runners(["a=one,two=2", " c=3 "]),

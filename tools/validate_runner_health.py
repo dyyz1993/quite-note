@@ -56,7 +56,8 @@ import urllib.request
 from dataclasses import dataclass
 
 API_ROOT = "https://api.github.com"
-DEFAULT_RUNNERS = "macos-heavy-main=macos-heavy,quitenote-ui-xyz=quitenote-ui"
+# 只剩测试机上的冒烟 runner：开发机上的 macos-heavy-main 已于 2026-12-24 删除（CI 改到 GitHub 托管 runner）
+DEFAULT_RUNNERS = "quitenote-ui-xyz=quitenote-ui"
 # runner 进程自己加的步骤；一个失败的 job 只有这些 = 没跑到任何业务步骤
 SYSTEM_STEPS = {"Set up job", "Complete job"}
 JOB_FIELDS = ("id", "run_id", "workflow_name", "name", "status", "conclusion", "created_at", "started_at",

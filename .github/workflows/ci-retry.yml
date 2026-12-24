@@ -1,0 +1,35 @@
+name: "CI: retry hosted jobs that were never acquired"
+
+# 为什么要有它：见 tools/ci_retry_unacquired.py 头注释（2026-12-24 CI 挪到 GitHub 托管 macOS 之后，
+# 高峰时段排队满约 15 分钟还没分到机器的 job 会被 GitHub 直接取消，当天下午 24 个里 13 个，
+# GitHub 自己不会重试）。
+#
+# 每 20 分钟扫一次最近两小时更新过的 run：有「一步没跑就被取消」的 job、分支没有新提交、
+# 这个 run 还没跑满三趟的，对它重跑失败的 job。
+# 定时 workflow 只从默认分支触发：合并进 main 之后才生效。
+#
+# 改这个文件：推送前跑 python3 tools/validate_workflow_structure.py
+#           和 python3 -m unittest tools/test_ci_retry_unacquired.py
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: "Retry hosted jobs that were never acquired"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 扫最近的 run，重跑没被接走的
+        run: python3 tools/ci_retry_unacquired.py --since-minutes 120
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

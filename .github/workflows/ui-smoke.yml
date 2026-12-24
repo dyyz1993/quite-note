@@ -2,9 +2,7 @@ name: UI Smoke
 
 on:
   push:
-    # 只在主干上跑 push 这一套。PR 分支由下面的 pull_request 触发；两套都跑的话，
-    # 串行的自托管 runner（构建机 + 测试机各一）时间直接翻倍（2026-11-27 实测：
-    # 一次推送要等 1.5~4 小时，其中测试本身不到 1 分钟）
+    # 只在主干上跑 push 这一套；PR 分支由下面的 pull_request 触发
     branches: [main, master]
   pull_request:
   workflow_dispatch:
@@ -19,28 +17,28 @@ concurrency:
   group: ui-smoke-${{ github.ref }}
   cancel-in-progress: true
 
+# 两个 job 跑在两种地方（2026-12-24 起）：
+# - 构建 Dev 包：GitHub 托管的 macos-15。开发机上的自托管 runner 已删除，用户要求 CI 不再占这台机器。
+# - 冒烟本身：测试机（xyz-mac）上的自托管 runner（标签 quitenote-ui）——要真机的屏幕、能合成输入，
+#   托管 runner 干不了。它由仓库变量 UI_SMOKE_ENABLED 开关：不是 "true" 就不排这个 job
+#   （没有 runner 时排了也没人接，会一直挂着），改由下面的 ui-smoke-disabled 明确说明。
+#   开启：`gh variable set UI_SMOKE_ENABLED --body true`（先确认测试机的 runner 已登记并在线）。
+#   Dev 包不再经局域网 scp 给测试机（托管 runner 和测试机不在一个网里），测试机从 GitHub 下载产物。
+
 jobs:
   build-dev-artifact:
     name: Build Dev UI Artifact
-    # The app now requires the macOS 26 SDK; use GitHub's hosted macOS image.
-    runs-on: [self-hosted, macos-heavy]
+    runs-on: macos-15
+    timeout-minutes: 60
     outputs:
       artifact: ${{ steps.package.outputs.artifact }}
-    # A pull request from a fork must never run on the self-hosted runners.
+    # fork 的 PR 拿不到签名证书（secrets），这个 job 只会在导入证书那一步失败——干脆不跑
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
 
-      # 不再走 actions/cache 还原 .build：还原一份旧快照要 1 分 45 秒，而通用架构的
-      # release 构建每次都得整体重编（常驻 .build 会让 build-app.sh 的产物发现逻辑捡到
-      # 上一个 job 的旧二进制，所以这个 job 保持检出即清）。依赖靠下面的预热从本机缓存拿
-      # （预热背景与实现见 tools/ci-prewarm-swiftpm.sh 头注释；2026-11-28 从三份内联拷贝
-      # 收拢成一份，并补上本 workflow 一直缺的 Sparkle 镜像段）
-      - name: 预热 SwiftPM 依赖缓存（自托管）
-        run: |
-          source "$GITHUB_WORKSPACE/tools/ci-prewarm-swiftpm.sh"
-          ci_swiftpm_prewarm
-
+      # 不走 actions/cache 还原 .build：还原一份旧快照要 1 分 45 秒，而通用架构的
+      # release 构建每次都得整体重编。托管 runner 每个 job 都是干净的检出，依赖从网络拉
       - name: Prepare CI keychain for codesigning
         env:
           QN_UI_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
@@ -109,19 +107,8 @@ jobs:
           echo "UI_ARTIFACT=$ARTIFACT_NAME" >> "$GITHUB_ENV"
           echo "artifact=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: 把产物经局域网交给测试机
-        # 测试机从 GitHub 下这个包只有几十 KB/s（11MB 实测要 10 分钟，是整个冒烟 job 里
-        # 最大的一块）。构建机和测试机在同一局域网，直接 scp 过去；测试机那边找不到
-        # 局域网副本时仍会回退到从 GitHub 下载，所以这一步失败不拦 job
-        continue-on-error: true
-        env:
-          UI_SMOKE_HOST: xyz-mac
-          UI_SMOKE_DIR: /Users/xyz/QuitenoteUITest/artifacts
-        run: |
-          ssh -o BatchMode=yes -o ConnectTimeout=15 "$UI_SMOKE_HOST" "mkdir -p '$UI_SMOKE_DIR'"
-          scp -q -o BatchMode=yes "$UI_ARTIFACT" "$UI_ARTIFACT.sha256" "$UI_SMOKE_HOST:$UI_SMOKE_DIR/"
-          ssh -o BatchMode=yes "$UI_SMOKE_HOST" "shasum -a 256 '$UI_SMOKE_DIR/$UI_ARTIFACT'"
-
+      # 产物只经 GitHub 交给测试机：测试机那边下载只有几十 KB/s（11MB 实测要 10 分钟），
+      # 以前靠构建机和测试机同在局域网、直接 scp 过去绕开；现在构建在托管 runner 上，没有这条路
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.UI_ARTIFACT }}
@@ -135,8 +122,9 @@ jobs:
     name: Local UI Smoke on Dedicated Mac
     needs: build-dev-artifact
     runs-on: [self-hosted, quitenote-ui]
-    # A pull request from a fork must never run on the self-hosted runners.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # 两个条件都要满足：fork 的 PR 不能上自托管 runner；仓库变量 UI_SMOKE_ENABLED 是 "true"
+    # （测试机的 runner 登记好之后才开，否则这个 job 排了也没人接。见文件头的说明）
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.UI_SMOKE_ENABLED == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -157,7 +145,9 @@ jobs:
       - name: Test screenshot evidence tooling
         run: python3 -m unittest discover -s tools/ui-smoke -p 'test_*.py' -v
 
-      - name: 取产物（局域网副本优先）
+      - name: 取产物
+        # 以前先找构建机经局域网拷过来的副本、找不到才从 GitHub 下载；现在构建在托管 runner 上，
+        # 没有局域网副本这一说了。两个分支都留着：哪天又在局域网里交接，不用再改这里
         id: fetch
         env:
           ARTIFACT_NAME: ${{ needs.build-dev-artifact.outputs.artifact }}
@@ -257,3 +247,15 @@ jobs:
           KEEP: 5
         run: |
           python3 tools/ui-smoke/prune_evidence_artifacts.py --keep "$KEEP"
+
+  # 没开冒烟时在检查列表里明确写一句「为什么没跑」：被跳过的 job 和跑成功的是同一个颜色，
+  # 看列表的人会以为冒烟过了（「跳过」和「成功」同色，要读日志才知道走了哪条分支）
+  ui-smoke-disabled:
+    name: "Local UI Smoke (skipped: no test-Mac runner)"
+    needs: [build-dev-artifact, remote-ui-smoke]
+    if: always() && vars.UI_SMOKE_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 说明
+        run: |
+          echo "::notice title=UI 冒烟没有跑::测试机（xyz-mac）上的自托管 runner 没有开。Dev 包已经构建好并上传了产物，界面回归这一轮没有覆盖。要在测试机上恢复：登记带 quitenote-ui 标签的 runner，然后 gh variable set UI_SMOKE_ENABLED --body true"
