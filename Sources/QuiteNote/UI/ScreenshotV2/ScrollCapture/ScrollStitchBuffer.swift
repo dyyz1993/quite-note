@@ -54,15 +54,17 @@ struct ScrollStitchBuffer {
         Array(bytes[0..<(height * rowStride)])
     }
 
-    /// 变成 CGImage。结束后调一次，中途不调（预览走缩略图，见 ScrollStitcher）
-    func makeImage() -> CGImage? {
-        guard height > 0, width > 0, channels == 4 else { return nil }
-        let data = usedBytes
+    /// 变成 CGImage。结束后调一次，中途不调（预览走缩略图，见 ScrollStitcher）。
+    /// `height` 只取前多少行（末尾挂着底栏时不带上）
+    func makeImage(height: Int? = nil) -> CGImage? {
+        let rows = min(height ?? self.height, self.height)
+        guard rows > 0, width > 0, channels == 4 else { return nil }
+        let data = Array(usedBytes[0..<(rows * rowStride)])
         let dataProvider = CGDataProvider(data: Data(data) as CFData)
         guard let provider = dataProvider else { return nil }
         return CGImage(
             width: width,
-            height: height,
+            height: rows,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: rowStride,

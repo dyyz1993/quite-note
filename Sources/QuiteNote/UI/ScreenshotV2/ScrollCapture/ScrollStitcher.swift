@@ -6,7 +6,8 @@ import CoreGraphics
 /// 不变式（测试逐条钉着）：
 /// - **锚点**是「上一帧对得上的那一帧」。对不上的帧不改变锚点和长图（`.lost`），
 ///   这样用户跟丢后往回滚到还能对上的位置，后面的帧照样能接上——不用从头来
-/// - 往回滚（负偏移）只移动「当前位置」指针，**不裁长图**（第一版不做自动裁剪）
+/// - 往回滚（负偏移）把长图裁回到当前画面底，再往下接着拼
+/// - 底部固定栏（吸底栏）不进长图：新行从它上方取
 /// - 到像素上限就停：再来的帧一律 `.limitReached`
 /// - 第一帧直接整张当长图，之后每帧只追加「比锚点多出来的那几行」
 ///
@@ -40,6 +41,9 @@ struct ScrollStitcher {
     /// 上一帧对上时的锚点（灰度）和它当时在长图里的顶部行号
     private var anchorGray: GrayImage?
     private var anchorTop = 0
+    /// 锚点帧的底栏有多少行还留在长图末尾（下一次追加 / 出图时裁掉）。
+    /// nil = 锚点是第一帧，还不知道有没有底栏
+    private var anchorFooter: Int?
     /// 上一次成功的偏移，给估计器当 hint
     private var lastOffset: Int?
     private(set) var isFull = false
@@ -84,39 +88,53 @@ struct ScrollStitcher {
             return .appended(frameHeight)
         }
 
-        guard let offset = ScrollOffsetEstimator.estimate(previous: anchor, current: gray, hint: lastOffset, config: config) else {
+        guard let estimate = ScrollOffsetEstimator.measure(previous: anchor, current: gray, hint: lastOffset, config: config) else {
             consecutiveLost += 1
             return .lost
         }
+        let offset = estimate.offset
+        let footer = estimate.fixedBottom
         consecutiveLost = 0
         lastOffset = offset
 
         if offset > 0 {
-            // 锚点比长图多看到 offset 行，把新增的接上去
-            let newRows = frameHeight - offset
+            // 锚点比长图多看到 offset 行，把新增的接上去。
+            // 新行从当前帧的**底栏上方**取：吸底栏永远在帧的最下面 offset 行里，直接取最后一
+            // offset 行拼进去的是栏不是内容（2026-12-24 云机成品实锤：60px 顶栏 + 40px 底栏，
+            // 每 120px 夹一条底栏、单数行只剩半行）
+            let newRows = frameHeight - footer - offset
             let newTop = anchorTop + offset
             let wouldEnd = newTop + frameHeight
             if wouldEnd * width > maxPixels {
                 isFull = true
                 return .limitReached
             }
+            guard newRows >= 0 else { return .lost }
+            // 锚点帧的底栏不能留在长图里。第一帧是整张进的长图，当时不知道有没有底栏——
+            // 按这一帧量出来的算（同一个页面、同一个位置）
+            let stale = anchorFooter ?? footer
+            if stale > 0 {
+                colorBuffer.trimLastRows(stale)
+            }
             appendColor(color, fromRow: newRows, rows: offset)
             anchorGray = gray
             anchorTop = newTop
+            anchorFooter = footer
             cursorTop = newTop
             return .appended(offset)
         } else if offset == 0 {
             return .idle
         } else {
-            // 往回滚：长图裁回到当前帧的底部。长图永远是「起点 → 当前画面底」的一段连续内容——
+            // 往回滚：长图裁回到当前画面底。长图永远是「起点 → 当前画面底」的一段连续内容——
             // 不裁的话，用户滚到底再滚回顶部再往下，同一段会被拼两遍（2026-12-24 成品实锤：
             // 33 后面接 26）。PixPin 的「滚动方向改变时自动裁剪」是同一个做法
             let newTop = max(0, anchorTop + offset)
-            let newHeight = newTop + frameHeight
-            colorBuffer.trimLastRows(stitchedHeight - newHeight)
-            stitchedHeight = newHeight
+            let newHeight = newTop + frameHeight - footer
+            colorBuffer.trimLastRows(max(0, stitchedHeight - newHeight))
+            stitchedHeight = min(stitchedHeight, newHeight)
             anchorGray = gray
             anchorTop = newTop
+            anchorFooter = 0
             cursorTop = newTop
             return .scrolledBack(-offset)
         }
@@ -133,9 +151,11 @@ struct ScrollStitcher {
     /// 跟丢了：最近这几帧都没对上。预览里的绿框这时候消失，提示用户往回滚
     var isLost: Bool { consecutiveLost >= 3 }
 
-    /// 结束后取成品
+    /// 结束后取成品。末尾如果还挂着最后一帧的底栏，不带上——长图是内容，底栏下面的内容
+    /// 本来就没被看到过
     func makeImage() -> CGImage? {
-        colorBuffer.makeImage()
+        let footer = min(anchorFooter ?? 0, stitchedHeight)
+        return colorBuffer.makeImage(height: stitchedHeight - footer)
     }
 
     /// 预览用的缩略图：按 `maxHeight` 等比缩小。实时预览每帧都调，不能每次重画整张长图——

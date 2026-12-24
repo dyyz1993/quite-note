@@ -69,6 +69,13 @@ enum ScrollOffsetEstimator {
         var mismatchRatio: Double { foreground > 0 ? Double(mismatched) / Double(foreground) : 1 }
     }
 
+    /// 一次估计的完整结果：滚了多少，以及两帧之间固定不动的栏有多高
+    struct Estimate: Equatable {
+        let offset: Int
+        let fixedTop: Int
+        let fixedBottom: Int
+    }
+
     /// - Parameters:
     ///   - previous: 锚点帧（上一帧对得上的那一帧）
     ///   - current: 刚截到的帧
@@ -76,6 +83,13 @@ enum ScrollOffsetEstimator {
     /// - Returns: 滚动量（像素，向下为正），判断不了返回 nil
     static func estimate(previous: GrayImage, current: GrayImage,
                          hint: Int? = nil, config: Config = Config()) -> Int? {
+        measure(previous: previous, current: current, hint: hint, config: config)?.offset
+    }
+
+    /// 同 estimate，但把固定栏的高度一起交出来——拼接器切新行时要绕开底部固定栏
+    /// （吸底栏留在「最后一帧的底部」，直接取最后 offset 行会把栏拼进长图）
+    static func measure(previous: GrayImage, current: GrayImage,
+                        hint: Int? = nil, config: Config = Config()) -> Estimate? {
         guard previous.width == current.width, previous.height == current.height,
               previous.width > 8, previous.height > 8 else { return nil }
 
@@ -132,7 +146,7 @@ enum ScrollOffsetEstimator {
                 if local == nil || beats(m, local!) { local = m }
             }
             if let local, local.mismatchRatio <= config.nearPerfectMismatch {
-                return local.offset
+                return Estimate(offset: local.offset, fixedTop: fixedTop, fixedBottom: fixedBottom)
             }
         }
 
@@ -169,14 +183,17 @@ enum ScrollOffsetEstimator {
 
         // 赢家要明确：要明显好于第二名，或者自己几乎没错。
         // 周期性内容（时间轴、等高表格行）下几个偏移都能对上一部分，分不出胜负就返回 nil
+        func finish(_ winner: Match) -> Estimate? {
+            guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
+            return Estimate(offset: winner.offset, fixedTop: fixedTop, fixedBottom: fixedBottom)
+        }
         guard let winner = first else { return nil }
-        guard winner.mismatchRatio <= config.maxWinnerMismatch else { return nil }
         if let runnerUp = second {
             // 要么比第二名好一大截，要么自己本来就几乎没错
             let allowed = max(runnerUp.mismatchRatio * config.winnerMargin, config.nearPerfectMismatch)
             guard winner.mismatchRatio <= allowed else { return nil }
         }
-        return winner.offset
+        return finish(winner)
     }
 
     /// m 要赢 b：错配占比小的赢；一样再比前景多的（证据更足）
@@ -241,7 +258,14 @@ enum ScrollOffsetEstimator {
     /// 两帧同位置几乎全相同（> 40% 的行）就不认固定栏：那是「没滚动」，或者时间轴那种
     /// 每行都一样（竖线 + 白）的稀疏页面——那种「相同」不是因为不滚动，跳掉它就把横线全丢了
     /// （2026-12-24 合成时间轴实锤：fixedBottom 数到上限，29 被判成 −31）。
-    /// 固定导航栏的场景是「一小段相同 + 大段不同」，才该跳
+    /// 固定导航栏的场景是「一小段相同 + 大段不同」，才该跳。
+    ///
+    /// 「几乎全相同」时，实心的 / 带文字的栏照样要认（顶栏 + 底栏加起来过 40% 的页面，
+    /// 不认的话底栏会被拼进长图）；只有「一行行都长一样」的稀疏页面（时间轴的竖线 + 留白）才不认
+    ///
+    /// **底部只认到最里面一条「有内容」的行为止**：栏自己的留白以内、紧贴着栏的内容留白
+    /// 在两帧里都是「相同」的空白行，分不出是谁的——当成栏切掉就会丢内容里的空白间距，
+    /// 留给下一帧则只是在长图里多出几行和背景同色的空白。取后者
     private static func fixedBands(previous: GrayImage, current: GrayImage, usable: Int, config: Config) -> (Int, Int) {
         let limit = previous.height / 3
         func sameRow(_ y: Int) -> Bool {
@@ -253,14 +277,65 @@ enum ScrollOffsetEstimator {
             }
             return true
         }
-        var sameRows = 0
+        // 整帧的主背景色（众数）：「实心的栏」= 大半像素都偏离它
+        var hist = [Int](repeating: 0, count: 256)
+        for image in [previous, current] {
+            var y = 0
+            while y < image.height {
+                var x = 0
+                while x < usable {
+                    hist[Int(image.pixels[y * image.width + x])] += 1
+                    x += 2
+                }
+                y += 4
+            }
+        }
+        var dominant = 0
+        for i in 1..<256 where hist[i] > hist[dominant] { dominant = i }
+        // 「有内容」的行：在任一帧里，大半像素偏离整帧背景（实心的栏），
+        // 或偏离自己这行背景的像素够多（带文字 / 边线的栏）。
+        // 时间轴那种一行里只有 2px 竖线的留白行两种都不算
+        let threshold = Int(config.textureThreshold)
+        func contentRow(_ y: Int) -> Bool {
+            for image in [previous, current] {
+                let base = y * image.width
+                var offDominant = 0, total = 0
+                var hist = [Int](repeating: 0, count: 256)
+                var x = 0
+                while x < usable {
+                    let v = Int(image.pixels[base + x])
+                    hist[v] += 1
+                    if abs(v - dominant) >= threshold { offDominant += 1 }
+                    total += 1
+                    x += 2
+                }
+                if offDominant * 2 >= total { return true }
+                var mode = 0
+                for i in 1..<256 where hist[i] > hist[mode] { mode = i }
+                var textured = 0
+                x = 0
+                while x < usable {
+                    if abs(Int(image.pixels[base + x]) - mode) >= threshold { textured += 1 }
+                    x += 2
+                }
+                // 抽样每 2 列取 1 个：4 个采样 = 8 像素
+                if textured >= 4 { return true }
+            }
+            return false
+        }
         var top = 0
         while top < limit && sameRow(top) { top += 1 }
+        var run = 0
+        while run < limit && sameRow(previous.height - 1 - run) { run += 1 }
         var bottom = 0
-        while bottom < limit && sameRow(previous.height - 1 - bottom) { bottom += 1 }
-        for y in top..<(previous.height - bottom) where sameRow(y) { sameRows += 1 }
-        let sameFraction = Double(top + bottom + sameRows) / Double(previous.height)
-        return sameFraction > 0.4 ? (0, 0) : (top, bottom)
+        for k in 0..<run where contentRow(previous.height - 1 - k) { bottom = k + 1 }
+        var sameRows = 0
+        for y in top..<(previous.height - run) where sameRow(y) { sameRows += 1 }
+        let sameFraction = Double(top + run + sameRows) / Double(previous.height)
+        guard sameFraction > 0.4 else { return (top, bottom) }
+        var realTop = 0
+        for y in 0..<top where contentRow(y) { realTop = y + 1 }
+        return (realTop, bottom)
     }
 
     /// 横向抽列成窄图：每 `step` 列取 1 列原像素（不平均，细线不会被稀释）

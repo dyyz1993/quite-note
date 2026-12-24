@@ -600,6 +600,55 @@ final class ScrollStitchTests: XCTestCase {
         }
     }
 
+    /// 一帧画面：上面 60 行吸顶栏、下面 40 行吸底栏，中间才是页面内容
+    private func framed(_ page: GrayImage, top: Int) -> GrayImage {
+        var out = [UInt8](repeating: 0, count: page.width * frameHeight)
+        for y in 0..<frameHeight {
+            let v: UInt8 = y < 60 ? 10 : (y >= frameHeight - 40 ? 225 : 0)
+            for x in 0..<page.width {
+                out[y * page.width + x] = (y >= 60 && y < frameHeight - 40)
+                    ? page.pixels[(top + y - 60) * page.width + x] : v
+            }
+        }
+        return GrayImage(width: page.width, height: frameHeight, pixels: out)
+    }
+
+    private func rgbaBytes(of frame: GrayImage) -> [UInt8] {
+        var out = [UInt8](repeating: 255, count: frame.width * frame.height * 4)
+        for i in 0..<(frame.width * frame.height) {
+            out[i * 4] = frame.pixels[i]; out[i * 4 + 1] = frame.pixels[i]; out[i * 4 + 2] = frame.pixels[i]
+        }
+        return out
+    }
+
+    /// 吸顶栏 + 吸底栏（云机实测 2026-12-24：底栏被当成新行拼进长图，每 120px 夹一条底栏、单数行只剩半行）。
+    /// 长图 = 顶栏在最上面一次 + 页面内容连续，底栏不出现；往回滚之后再往下也一样
+    func testStitchedLongImageMatchesPageWithFixedHeaderAndFooter() {
+        let page = makeStripedPage(width: width, height: 2400, rowHeight: 20)
+        var stitcher = ScrollStitcher(width: width, frameHeight: frameHeight)
+        var top = 0
+        stitcher.push(gray: framed(page, top: top), colorBytes: rgbaBytes(of: framed(page, top: top)))
+        for step in [40, 40, 7, 23, 40, -40, -13, 40, 40, 18] {
+            top += step
+            let frame = framed(page, top: top)
+            _ = stitcher.push(gray: frame, colorBytes: rgbaBytes(of: frame))
+        }
+        guard let image = stitcher.makeImage() else { return XCTFail("没拼出图") }
+        // 顶栏 60 行留在最上面；内容 = 页面 [0, top + 100)；底栏不进长图
+        let expectedHeight = 60 + top + 100
+        XCTAssertEqual(image.height, expectedHeight, "长图 = 顶栏 + 起点 → 当前画面底（不含底栏）")
+        let bytes = rgbaBytes(of: image)
+        for y in 0..<expectedHeight {
+            for x in stride(from: 0, to: page.width, by: 3) {
+                let want = y < 60 ? 10 : page.pixels[(y - 60) * page.width + x]
+                let got = gray(bytes, x: x, y: y, width: page.width)
+                if y < 60 ? got != want : abs(Int(got) - Int(want)) > 2 {
+                    return XCTFail("y=\(y) x=\(x) 和页面对不上：got \(got) want \(want)")
+                }
+            }
+        }
+    }
+
     func testStitcherFinalImageMatchesOriginalPage() {
         // 端到端：从页面顶部一路滚到底，拼出来的长图应和原页面的那一段逐像素一致
         let page = makePage(width: width, height: 1000)
