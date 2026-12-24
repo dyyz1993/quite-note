@@ -440,6 +440,18 @@ fi
 
 # 创建 Info.plist
 echo "创建 Info.plist..."
+# Sparkle 的三个键只给正式版 / 商店版：开发变体（--dev）不写 SUFeedURL，
+# Sparkle 没有 feed 就不启动。否则 Dev 包和正式版接同一个 appcast，
+# 用户在 Dev 包里点「检查更新」会被正式版的 DMG 覆盖掉（#255）。
+SPARKLE_PLIST_BLOCK=""
+if [ "$BUNDLE_ID" != "com.quitenote.app.dev" ]; then
+    SPARKLE_PLIST_BLOCK="    <key>SUPublicEDKey</key>
+    <string>lSd4xWWLtuykwCbPH/kYqFZqog7LgcJbJTyPJUyggb0=</string>
+    <key>SUFeedURL</key>
+    <string>https://dyyz1993.github.io/quite-note/appcast.xml</string>
+    <key>SUScheduledCheckInterval</key>
+    <integer>7200</integer>"
+fi
 cat > "$CONTENTS/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -459,12 +471,7 @@ cat > "$CONTENTS/Info.plist" << EOF
     <string>$VERSION</string>
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
-    <key>SUPublicEDKey</key>
-    <string>lSd4xWWLtuykwCbPH/kYqFZqog7LgcJbJTyPJUyggb0=</string>
-    <key>SUFeedURL</key>
-    <string>https://dyyz1993.github.io/quite-note/appcast.xml</string>
-    <key>SUScheduledCheckInterval</key>
-    <integer>7200</integer>
+$SPARKLE_PLIST_BLOCK
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSApplicationCategoryType</key>
