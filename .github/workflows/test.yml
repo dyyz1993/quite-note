@@ -73,19 +73,18 @@ jobs:
   # 双版本护栏 #3：商店版每个 PR 都要能编译、单测要过。此前只在手动提审时才编，坏了要等
   # 下次提审才发现（11-19 坏到 12-01）。命令只在 tools/ci_app_store_flavor.sh 一份，不上传产物。
   # scratch 目录用 runner 的临时目录（脚本里的默认值是开发机上的路径，托管 runner 上不存在）。
+  # 注意只能写在步骤的 run 里：job 级的 env: 不能引用 runner 上下文，GitHub 会判整个文件无效
   app-store-flavor:
     name: App Store flavor
     runs-on: macos-15
     timeout-minutes: 45
-    env:
-      QN_APP_STORE_SCRATCH_PATH: ${{ runner.temp }}/qn-build/debug-tests-app-store
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
       - name: 编译并跑单测（-D APP_STORE，不上传）
         run: |
-          bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
+          QN_APP_STORE_SCRATCH_PATH="$RUNNER_TEMP/qn-build/debug-tests-app-store" bash "$GITHUB_WORKSPACE/tools/ci_app_store_flavor.sh"
 
   # 双版本护栏 #5：发版风味——和 release.yml 同一个 GitHub 托管镜像（macos-15，三处要一起改：release.yml、这里、
   # 上面的 unit-tests-hosted）、
