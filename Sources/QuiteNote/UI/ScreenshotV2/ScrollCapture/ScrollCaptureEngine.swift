@@ -38,6 +38,9 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var receivedFrames = 0
     /// 诊断用：把前 N 帧的原始 BGRA 存盘（环境变量 QN_SCROLL_DUMP=<目录> 时开）。
     /// 合成测试复现不了真实页面的问题时，拿真帧离线跑估计器
+    /// 诊断用：把滚动中的前 16 帧原始像素存盘。**默认关**——只有 Dev 包的 UserDefaults 设了
+    /// `devScrollFrameDumpDir` 才开。2026-12-24 定位「长图拼接处重叠」就靠它拿到真帧：
+    /// 合成测试复现不了的问题，拿真帧离线算才知道估计器选了 17 而不是 40
     private var dumpDir: URL? = {
         // 从 UserDefaults 读（Dev 包的 defaults 可以从外部写）：`open` 启动传不了环境变量
         let path = UserDefaults.standard.string(forKey: "devScrollFrameDumpDir") ?? ""
@@ -73,6 +76,11 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = nil
         isRunning = false
         try? await stream.stopCapture()
+        // async 函数里不能直接 lock/unlock（Swift 6 是错）：锁的获取收在同步闭包里
+        clearLatestFrame()
+    }
+
+    private func clearLatestFrame() {
         slotLock.lock()
         latestBuffer = nil
         slotLock.unlock()
