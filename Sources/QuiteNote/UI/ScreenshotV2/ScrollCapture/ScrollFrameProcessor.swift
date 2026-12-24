@@ -52,6 +52,10 @@ final class ScrollFrameProcessor {
             let outcome = s.push(gray: gray, colorBytes: rgba)
             self.stitcher = s
             self.processedFrames += 1
+            // 每帧一行：拼没拼上、长了多少。排查「滚了但长图没变长」就靠它
+            DiagnosticCenter.info("ScrollCapture", String(format: "帧 %d → %@，长图 %dpx，锚点顶 %d，连续跟丢 %d",
+                                                          self.processedFrames, Self.describe(outcome), s.stitchedHeight,
+                                                          s.cursorTop, s.consecutiveLost))
             let snapshot = Snapshot(
                 stitchedHeight: s.stitchedHeight,
                 cursorFraction: outcome == .lost ? nil : s.cursorFraction,
@@ -60,6 +64,16 @@ final class ScrollFrameProcessor {
                 frames: self.processedFrames)
             self.onSnapshot?(snapshot)
             self.onIdle?()
+        }
+    }
+
+    nonisolated private static func describe(_ outcome: ScrollStitcher.Outcome) -> String {
+        switch outcome {
+        case .appended(let n): return "追加 \(n) 行"
+        case .idle: return "没动"
+        case .scrolledBack(let n): return "往回 \(n) 行"
+        case .lost: return "跟丢"
+        case .limitReached: return "到上限"
         }
     }
 
