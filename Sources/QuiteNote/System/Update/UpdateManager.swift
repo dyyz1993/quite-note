@@ -58,9 +58,26 @@ final class UpdateManager: NSObject, ObservableObject {
     /// 启动静默检查（App 启动完成后调用一次；Sparkle 自身按 SUAutomaticallyUpdate/周期调度）
     func startBackgroundChecks() {
         #if !APP_STORE
+        // 开发变体的 Info.plist 没有 SUFeedURL（build-app.sh --dev 不写）：不碰 Sparkle，
+        // 否则它会拿不到源而空转、手动检查时弹 feed 错误（#255）
+        guard Self.hasUpdateFeed(in: Bundle.main.infoDictionary) else {
+            DiagnosticCenter.info("Update", "本构建没有配置更新源（SUFeedURL），在线更新不启动")
+            return
+        }
         DiagnosticCenter.info("Update", "后台检查已启动（周期 \(updater.updateCheckInterval)s）")
         _ = updater
         #endif
+    }
+
+    /// Info.plist 里有没有有效的更新源。纯函数，方便单测（不碰 Sparkle 单例）。
+    /// 非 http(s) 或没 host 都算没配——Sparkle 对非法 feed 会直接抛错。
+    nonisolated static func hasUpdateFeed(in info: [String: Any]?) -> Bool {
+        guard let raw = info?["SUFeedURL"] as? String,
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              url.host != nil else { return false }
+        return true
     }
 
     /// 手动检查更新（菜单/设置页/顶栏按钮）。无新版时 Sparkle 弹「已是最新」提示。
@@ -73,6 +90,15 @@ final class UpdateManager: NSObject, ObservableObject {
         alert.addButton(withTitle: "确定")
         alert.runModal()
         #else
+        // 开发变体：没有更新源，说明清楚，而不是让 Sparkle 报 feed 错误
+        guard Self.hasUpdateFeed(in: Bundle.main.infoDictionary) else {
+            let alert = NSAlert()
+            alert.messageText = "开发版不参与在线更新"
+            alert.informativeText = "当前版本 \(currentVersion)。开发版由 build-app.sh --dev 构建，在线更新会把正式版装进来，所以已关闭。"
+            alert.addButton(withTitle: "确定")
+            alert.runModal()
+            return
+        }
         manualCheckInProgress = true
         cancelRetry()
         DiagnosticCenter.info("Update", "手动检查更新（当前版本 \(currentVersion)）")
