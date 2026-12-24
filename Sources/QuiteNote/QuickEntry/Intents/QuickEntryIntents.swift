@@ -94,7 +94,7 @@ enum QuickEntryIntentRunner {
             throw QuickEntryIntentError(message: L("quickentry.refused.hint", fallback: "已忽略其它 App 的写入：可在「设置 → 快捷入口」里重新开启"))
         case .failed(let error):
             throw QuickEntryIntentError(message: message(for: error))
-        case .saved, .searched, .screenshot, .shown, .history, .scrollCapture, .devRecord, .devRecordStop:
+        case .saved, .searched, .screenshot, .shown, .history, .scrollCapture, .devRecord, .devRecordStop, .devScrollStop:
             break
         }
         return outcome

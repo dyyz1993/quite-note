@@ -66,6 +66,15 @@ extension QuickEntryService.Environment {
                 guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
                 V2RecordingController.shared.stop()
             },
+            stopDevScrollCapture: { label in
+                // 开发变体的 quitenote://dev-scroll-stop：和按 Esc 一样结束会话。
+                // 给自动化验「起流途中取消」用：两条 URL 之间只隔几十毫秒，云机上合成按键的时序做不到这么准；
+                // 带label 时成品按这个名字存进诊断目录，云机上验收成品不用再模拟 ⌘S
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
+                if #available(macOS 14.0, *) {
+                    ScrollCaptureController.shared.finish(label: label ?? "result")
+                }
+            },
             showPanel: {
                 floatingPanel?.ensureVisibleOnLaunch()
             },

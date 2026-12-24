@@ -22,6 +22,8 @@ final class QuickEntryService {
         /// 对固定矩形录屏 / 停止（开发变体才有）
         var startDevRecording: (CGRect, Bool) -> Void = { _, _ in }
         var stopDevRecording: () -> Void = {}
+        /// 结束当前的滚动截图会话（开发变体才有）。参数 = 成品存盘用的名字，nil 用默认的
+        var stopDevScrollCapture: (String?) -> Void = { _ in }
         /// 显示主面板并展开（浮球 → 面板）
         var showPanel: () -> Void
         /// 打开主面板并搜索
@@ -49,6 +51,7 @@ final class QuickEntryService {
         case scrollCapture
         case devRecord
         case devRecordStop
+        case devScrollStop
         case searched(String)
         case shown
         case history
@@ -119,6 +122,11 @@ final class QuickEntryService {
             environment.log("info", "\(source.logName) 停止录屏")
             finish(callback)
             return .devRecordStop
+        case .devScrollStop(let label, let callback):
+            environment.stopDevScrollCapture(label)
+            environment.log("info", "\(source.logName) 结束滚动截图")
+            finish(callback)
+            return .devScrollStop
         case .search(let query, let callback):
             environment.search(query)
             environment.log("info", "\(source.logName) 搜索「\(query)」")

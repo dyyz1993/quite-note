@@ -133,6 +133,7 @@ final class QuickEntryCommandTests: XCTestCase {
     func testDevRecordIsUnknownRouteOutsideDevBuild() {
         XCTAssertEqual(parse("quitenote://dev-record?x=0&y=0&w=1280&h=800").failureValue, .unknownRoute("dev-record"))
         XCTAssertEqual(parse("quitenote://dev-record-stop").failureValue, .unknownRoute("dev-record-stop"))
+        XCTAssertEqual(parse("quitenote://dev-scroll-stop").failureValue, .unknownRoute("dev-scroll-stop"))
     }
 
     func testDevRecordParsesInDevBuild() throws {
@@ -145,6 +146,15 @@ final class QuickEntryCommandTests: XCTestCase {
         XCTAssertTrue(includeSelf2)
         let stop = try QuickEntryCommand.parse(url("quitenote://dev-record-stop"), isDevBuild: true).get()
         guard case .devRecordStop = stop else { return XCTFail("应为 devRecordStop，实际 \(stop)") }
+        let stopScroll = try QuickEntryCommand.parse(url("quitenote://dev-scroll-stop"), isDevBuild: true).get()
+        guard case .devScrollStop(let plain, _) = stopScroll else { return XCTFail("应为 devScrollStop，实际 \(stopScroll)") }
+        XCTAssertNil(plain, "没给 label 就是 nil")
+        for (raw, expected) in [("case-1_2", "case-1_2"), ("../evil", nil), ("a b", nil), ("x", "x")] {
+            let command = try QuickEntryCommand.parse(url("quitenote://dev-scroll-stop?label=\(raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw)"),
+                                                      isDevBuild: true).get()
+            guard case .devScrollStop(let label, _) = command else { return XCTFail("应为 devScrollStop，实际 \(command)") }
+            XCTAssertEqual(label, expected, "label=\(raw)")
+        }
     }
 
     func testScrollCaptureAcceptsTheMinimumSize() throws {

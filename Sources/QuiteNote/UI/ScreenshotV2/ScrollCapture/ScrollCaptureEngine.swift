@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import CoreVideo
+import ImageIO
 import ScreenCaptureKit
 
 /// 帧源：处理器从这里取「最新的一帧」。引擎实现它；单测给假的
@@ -51,6 +52,8 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, Scr
     /// 停不掉的采集（录屏 #193 的同款问题，滚动截图 2026-12-24 云机复现：6 个时机里 4 个留下幽灵会话）
     private var startGeneration = 0
     private var startAbandoned = false
+    /// 已经认领走、还没来得及停的流（stateLock 保护）
+    private var detached: [SCStream] = []
     private let stateLock = NSLock()
     /// 收到过多少帧（诊断：起流后一帧都没来 = 采集没起来）
     private(set) var receivedFrames = 0
@@ -94,16 +97,55 @@ final class ScrollCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate, Scr
     }
 
     func stop() async {
-        let current: SCStream? = stateLock.withLock {
-            // 还在起流的那一轮也作废：它回来后自己把流停掉（见 start）
+        detach()
+        await stopDetached()
+    }
+
+    /// 停流的同步那一半：作废正在起的那一轮（它回来后自己把流停掉，见 start），把当前的流**认领走**——
+    /// 从这一刻起它送来的帧和报错都不算数（见 isCurrent）。真正停流可以晚点做（stopDetachedSoon）
+    func detach() {
+        stateLock.withLock {
             startAbandoned = true
-            defer { self.stream = nil }
-            return stream
+            if let stream { detached.append(stream) }
+            self.stream = nil
         }
         clearLatestFrame()
         recentLock.withLock { recentFrames.removeAll() }
-        guard let current else { return }
-        try? await current.stopCapture()
+    }
+
+    /// 停掉认领走的那些流。控制器结束会话时先出结果、再在后台做这一步：stopCapture 在慢机器上要一两秒
+    /// （2026-12-24 云机实测：按了 Esc 之后干等 2.1 秒才出结果窗口）。这期间开的新会话装的是另一条流，
+    /// 不在 detached 里，不会被这一下停掉
+    func stopDetached() async {
+        let pending: [SCStream] = stateLock.withLock {
+            let list = detached
+            detached.removeAll()
+            return list
+        }
+        for stream in pending { try? await stream.stopCapture() }
+    }
+
+    /// 诊断用：结束时把成品也存成 PNG（和帧转储同一个开关，没设 dumpDir 时是空操作）。
+    /// 云机上验收成品靠它：不用再模拟 ⌘S。PNG 编码放后台队列
+    func saveResult(_ image: CGImage, label: String) {
+        guard let dumpDir else { return }
+        DispatchQueue.global(qos: .utility).async { [dumpDir] in
+            let url = dumpDir.appendingPathComponent("\(label)-\(Int(Date().timeIntervalSince1970)).png")
+            guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+                DiagnosticCenter.warning("ScrollCapture", "诊断：成品建不出 PNG 目标 → \(url.path)")
+                return
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            if CGImageDestinationFinalize(destination) {
+                DiagnosticCenter.info("ScrollCapture", "诊断：成品已存盘 → \(url.path)")
+            } else {
+                DiagnosticCenter.warning("ScrollCapture", "诊断：成品写盘失败 → \(url.path)")
+            }
+        }
+    }
+
+    func stopDetachedSoon() {
+        Task { [weak self] in await self?.stopDetached() }
     }
 
     /// 这条流还是当前会话的那条吗。作废的那条（起流后被取消、正在停）还会再送几帧、报几个错，都不算数

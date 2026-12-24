@@ -39,6 +39,10 @@ enum QuickEntryCommand: Equatable {
     /// 云机上只有本 App 有录屏权限（ffmpeg / screencapture 是裸二进制，TCC 不认）
     case devRecord(rect: ScrollCaptureRect, includeSelf: Bool, callback: Callback)
     case devRecordStop(callback: Callback)
+    /// 结束当前的滚动截图会话（和按 Esc 一样）。**只在开发变体里认**：验「起流途中取消」时，
+    /// 两条 URL 之间只隔几十毫秒，云机上合成按键的时序做不到这么准。
+    /// `label`（可选）：开了诊断目录（devScrollFrameDumpDir）时，成品用这个名字存盘
+    case devScrollStop(label: String?, callback: Callback)
 
     /// URL scheme 名（与 build-app.sh 写进 Info.plist 的 CFBundleURLSchemes 一致，
     /// 产物校验 tools/validate_bundle_info_plist.py 盯着这一处）
@@ -80,7 +84,7 @@ enum QuickEntryCommand: Equatable {
     /// 外部入口只能「往里加」的动作清单（未知路由对照它）
     static let allRoutes = ["save", "screenshot", "search", "show", "history"]
     /// 只在开发变体（com.quitenote.app.dev）里认的路由，不进 allRoutes
-    static let devRoutes = ["scrollcapture", "dev-record", "dev-record-stop"]
+    static let devRoutes = ["scrollcapture", "dev-record", "dev-record-stop", "dev-scroll-stop"]
 
     /// 给外部调用方看的 URL 例子（设置页「快捷入口」里可复制）。`label` 是本地化 key（`quickentry.example.*`）
     static let examples: [(label: String, url: String)] = [
@@ -307,6 +311,12 @@ extension QuickEntryCommand {
 
         case "dev-record-stop":
             return .success(.devRecordStop(callback: callback))
+
+        case "dev-scroll-stop":
+            // 名字只认字母数字、短横线、下划线（它会成为文件名的一部分），别的字符一律当没给
+            let raw = query.first("label") ?? ""
+            let label = (raw.count <= 32 && raw.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? raw : nil
+            return .success(.devScrollStop(label: (label?.isEmpty ?? true) ? nil : label, callback: callback))
 
         default:
             // allRoutes 已经挡掉未知路由，这里只是让 switch 穷尽

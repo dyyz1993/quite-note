@@ -50,6 +50,8 @@ final class ScrollCaptureController: ObservableObject {
     private var sessionActivity: NSObjectProtocol?
     /// 起流流程的「这一轮还作数吗」凭证（和录屏共用 RecordingStartGate）
     private var startGate = RecordingStartGate()
+    /// 这次会话的成品存进诊断目录时用的名字（dev-scroll-stop?label= 给的；按 Esc 结束用默认的）
+    private var resultLabel = "result"
     /// 起流这么久还没好就不等了：系统录屏服务不响应时 startCapture 可能永不回，界面不能一直停在「启动中」
     static let startTimeoutSeconds: TimeInterval = 10
 
@@ -192,9 +194,10 @@ final class ScrollCaptureController: ObservableObject {
     // MARK: - 结束
 
     /// 用户按 Esc / 点完成：出图。「启动中」也能按——这一轮起流作废，回调回来也不会再启动
-    func finish() {
+    func finish(label: String = "result") {
         DiagnosticCenter.info("ScrollCapture", "结束会话，当前阶段 \(Self.name(of: phase))")
         guard isActive else { return }
+        resultLabel = label
         phase = .finishing
         let screen = sessionScreen
         processor.finish { [weak self] image, frames in
@@ -211,6 +214,7 @@ final class ScrollCaptureController: ObservableObject {
                         return
                     }
                     DiagnosticCenter.info("ScrollCapture", "完成：长图 \(image.width)×\(image.height)px，处理了 \(frames) 帧")
+                    self.engine.saveResult(image, label: self.resultLabel)
                     ScrollCaptureResultPanelController.shared.show(
                         image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)),
                         on: screen)
@@ -228,20 +232,22 @@ final class ScrollCaptureController: ObservableObject {
     }
 
     private func teardown(_ then: @escaping @MainActor () -> Void) {
-        // 还在等起流的那一轮作废；引擎那边 stop() 会把它正在起的那条流也标成作废
+        // 还在等起流的那一轮作废；引擎那边把它正在起的那条流也标成作废、把当前的流认领走
+        // （之后它送来的帧都不算数）
         startGate.invalidate()
+        engine.detach()
         removeEscapeMonitor()
         endSessionActivity()
         borderPanel?.orderOut(nil); borderPanel = nil
         previewPanel?.orderOut(nil); previewPanel = nil
         ScreenshotService.shared.onDidFinishScreenshot?()
-        Task { [weak self] in
-            await self?.engine.stop()
-            self?.phase = .idle
-            self?.cursorFraction = nil
-            self?.isLost = false
-            then()
-        }
+        cursorFraction = nil
+        isLost = false
+        phase = .idle
+        // 先把结果交给用户，停流放到后台：stopCapture 在慢机器上要一两秒（2026-12-24 云机实测：
+        // 按了 Esc 之后干等 2.1 秒才出结果窗口）。这期间开的新会话装的是另一条流，不会被停掉
+        then()
+        engine.stopDetachedSoon()
     }
 
     // MARK: - 界面
