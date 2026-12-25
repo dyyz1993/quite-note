@@ -377,5 +377,22 @@
         <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.17.0</sparkle:releaseNotesLink>
         <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.17.0/QuiteNote-1.17.0.dmg" length="13139398" type="application/x-bzip2" sparkle:edSignature="mAiueVjhSPeRpdklWcIl3NG98QhWa4umf4tDdLjf0jYZkCvgaUuvquQY0dNlay991Q3RZVlfQaHuOmzBlqmlAQ=="/>
     </item>
+    <item>
+        <title>Version 1.17.1</title>
+        <description><![CDATA[
+### 修复
+
+- **「检查更新…」不再被早就下载好的旧版本挡住**：开着自动下载时，新版本下好后会等 App 退出时再装；这期间如果又发布了
+  更新的版本，以前点「检查更新」拿到的还是那一份旧的，装完还得再点一次。现在会先比一比清单，有更新的就直接拿最新的；
+  装完更新重启后也会马上再查一次（#269）
+]]></description>
+        <pubDate>Fri, 25 Dec 2026 06:03:39 +0000</pubDate>
+        <pubDate>Fri, 25 Dec 2026 06:03:39 +0000</pubDate>
+        <sparkle:version>1.17.1</sparkle:version>
+        <sparkle:shortVersionString>1.17.1</sparkle:shortVersionString>
+        <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+        <sparkle:releaseNotesLink>https://github.com/dyyz1993/quite-note/releases/tag/v1.17.1</sparkle:releaseNotesLink>
+        <enclosure url="https://github.com/dyyz1993/quite-note/releases/download/v1.17.1/QuiteNote-1.17.1.dmg" length="13201435" type="application/x-bzip2" sparkle:edSignature="UiOwru/biAUl3SqEorhuPPqoaKXRGjIaclM4agcLL60vP8DxjmWHJieJNgP9pEN64gwBaZYdd1lf9IKq2V9MBQ=="/>
+    </item>
 </channel>
 </rss>
