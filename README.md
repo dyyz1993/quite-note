@@ -2,60 +2,67 @@
 
 [![CI](https://github.com/dyyz1993/quite-note/actions/workflows/test.yml/badge.svg)](https://github.com/dyyz1993/quite-note/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/dyyz1993/quite-note)](https://github.com/dyyz1993/quite-note/releases)
-![Platform](https://img.shields.io/badge/platform-macOS%2012%2B-black)
+![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)
 ![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange)
 [![License](https://img.shields.io/badge/license-Apache%202.0%20%2B%20Commons%20Clause-blue)](#-许可证)
 
-> macOS 原生剪切板管理器：历史记录 · AI 内容提炼 · 专业截图 · 长图拼接 —— **100% 本地运行，数据不出你的电脑**
+> macOS 原生剪切板管理器：历史记录 · AI 提炼 · 截图 / 滚动截图 · 区域录屏 · 便利贴 · 应用启动器
 
-基于 **SwiftUI** 构建，常驻状态栏，极致精简。
+基于 **SwiftUI** 构建，常驻状态栏。
 
 ---
 
 ## ✨ 功能特性
 
-### 📋 剪切板管理
-- 完整的历史记录追踪，状态栏图标一键唤起
-- 悬浮记录本：常驻桌面速查，支持蓝牙按钮触发
+### 📋 剪切板
+- **历史记录**：状态栏一键唤起；搜索、固定置顶、区域 OCR 找图找文
+- **悬浮球与悬浮面板**：常驻桌面速查，支持蓝牙按钮触发采集
+- **应用启动器**（⌥空格）：模糊搜索、计算器、系统命令、网页搜索、文件搜索
 
 ### 🤖 AI 内容提炼
-- 智能分析剪切板内容，一键生成**摘要 / 关键词 / 多语言翻译**
+- 智能分析剪切板内容，一键生成**摘要 / 关键词 / 多语言翻译**（使用你自己配置的模型服务）
 
-### 📸 截图能力
-- **专业截图 V2**：静态全屏采集，多屏幕支持，吸附窗口智能识别
-- **长图截取**：实时滚动拼接 + 实时预览，侧边智能控制面板
+### 📸 截图与录屏
+- **专业截图**：框选、标注、文字工具、放大镜、多屏幕支持
+- **滚动截图**：框选后自己上下滚，实时预览拼成一张长图；往回滚也能接上（需要 macOS 14+）
+- **区域录屏与快剪**：框选录制、随时切换音源、直接剪出小段
+- **截图文字工具**：截好的图上直接改字，所见即所得
+
+### 📝 便利贴
+- 常驻桌面的多页便签：标题、失焦蒙层、等宽字符对齐，一键存入记录库
+
+### ⚡ 快捷入口
+- URL scheme（`quitenote://`）、「快捷指令」动作、系统「服务」菜单
 
 ### 🎨 体验细节
-- 自定义主题图标（剪切板 + AI 闪光设计）
-- LucideIcons 统一图标渲染与加载机制
-- 极简状态栏显示逻辑
+- 界面音效（可关）、诊断中心与卡顿自采样、LucideIcons 统一图标
 
 ## 🔒 隐私
 
-所有剪切板数据 **100% 本地存储与处理**，无任何上传、无任何追踪。
+**默认全部在本地**：剪切板数据 100% 本地存储与处理，没有任何追踪。
+
+以下功能按需联网，其余一律不联网：
+
+| 功能 | 联网做什么 |
+|---|---|
+| AI 内容提炼 | 把剪切板内容发送到**你自己配置**的模型服务（不配置、不开启就不联网） |
+| 问题反馈 | 上传你自愿提交的文字和截图 |
+| 检查更新 | 连接 GitHub 检查新版本 |
 
 ## 📥 安装
 
-**方式一：DMG 安装包**（推荐）
-1. 从 [Releases](https://github.com/dyyz1993/quite-note/releases) 下载 `QuiteNote-x.x.x.dmg`
-2. 挂载并将应用拖入 Applications
-3. 首次运行如遇 Gatekeeper 提示，在「系统设置 > 隐私与安全性」中允许
+**系统要求**：macOS 13.0 及以上，Intel 和 Apple Silicon 通用（安装包为通用架构）；滚动截图等部分功能需要 macOS 14+。
 
-**方式二：直接使用 .app 包**
-下载 `Quite Note.app` 移入 Applications 双击运行。
-
-也可访问官网：**https://note.dyyz1993.com**
+从 [Releases](https://github.com/dyyz1993/quite-note/releases) 下载 `QuiteNote-x.x.x.dmg`，挂载后将应用拖入「应用程序」即可（已签名并公证）。也可访问官网：**https://note.dyyz1993.com**
 
 ## 🛠 构建
 
-项目使用 **Swift Package Manager** 管理，CI 全流程由 GitHub Actions 驱动：
+项目使用 **Swift Package Manager** 管理，CI 全流程由 GitHub Actions 驱动（测试 → macOS 打包 → DMG 生成 → Release 发布）：
 
 ```bash
-swift build        # 构建
-swift test         # 运行测试
+./build-app.sh --dev   # 打包开发版 Quite Note Dev（可与正式版共存）
+swift test             # 运行单元测试
 ```
-
-工作流覆盖：测试 → macOS 打包 → DMG 生成 → Release 发布。
 
 ## 📄 许可证
 
