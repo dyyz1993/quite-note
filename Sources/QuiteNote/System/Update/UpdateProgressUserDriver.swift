@@ -75,6 +75,15 @@ enum UpdateProgressMath {
 
 #if !APP_STORE
 
+/// Sparkle 报「发现新版本」时，先交给 App 过目的机会（可选）。
+/// - Parameters:
+///   - item / state: Sparkle 给的条目和状态
+///   - reply: 回答 Sparkle（安装 / 跳过 / 以后再说）。回答了就不必再调 `show`
+///   - show: 照旧把标准窗口转给用户（没有自己的主意时调它）
+typealias UpdateFoundHandler = (_ item: SUAppcastItem, _ state: SPUUserUpdateState,
+                                _ reply: @escaping (SPUUserUpdateChoice) -> Void,
+                                _ show: @escaping () -> Void) -> Void
+
 /// 转发壳：`SPUUpdater` 的 user driver 换成它，它把每一条回调原样转给 Sparkle 的标准界面
 /// （弹窗、安装确认都还是 Sparkle 的），只把下载进度抄送一份给 App。
 ///
@@ -82,15 +91,28 @@ enum UpdateProgressMath {
 @MainActor
 final class UpdateProgressUserDriver: NSObject, SPUUserDriver {
     private let forwarding: any SPUUserDriver
+    private let onUpdateFound: UpdateFoundHandler?
     private let onPhaseChange: (UpdateDownloadPhase) -> Void
     private var expectedLength: Int64 = 0
     private var receivedLength: Int64 = 0
+    /// 「发现新版本」正在等 App 过目：这期间到的发行说明先攒着（标准窗口还没出来，现在转过去会丢）
+    private var reviewPending = false
+    private var bufferedReleaseNotes: [ReleaseNote] = []
+
+    private enum ReleaseNote {
+        case loaded(SPUDownloadData)
+        case failed(Error)
+    }
 
     /// - Parameters:
     ///   - forwarding: 真正干活的界面（生产 = `SPUStandardUserDriver`，单测 = 记录调用的替身）
+    ///   - onUpdateFound: 发现新版本时先问它（nil = 不问，直接转给标准界面）
     ///   - onPhaseChange: 阶段变化时调用（主线程）
-    init(forwarding: any SPUUserDriver, onPhaseChange: @escaping (UpdateDownloadPhase) -> Void) {
+    init(forwarding: any SPUUserDriver,
+         onUpdateFound: UpdateFoundHandler? = nil,
+         onPhaseChange: @escaping (UpdateDownloadPhase) -> Void) {
         self.forwarding = forwarding
+        self.onUpdateFound = onUpdateFound
         self.onPhaseChange = onPhaseChange
         super.init()
     }
@@ -98,8 +120,10 @@ final class UpdateProgressUserDriver: NSObject, SPUUserDriver {
     /// 生产用：转发给 Sparkle 标准界面。
     convenience init(hostBundle: Bundle,
                      delegate: (any SPUStandardUserDriverDelegate)?,
+                     onUpdateFound: UpdateFoundHandler? = nil,
                      onPhaseChange: @escaping (UpdateDownloadPhase) -> Void) {
         self.init(forwarding: SPUStandardUserDriver(hostBundle: hostBundle, delegate: delegate),
+                  onUpdateFound: onUpdateFound,
                   onPhaseChange: onPhaseChange)
     }
 
@@ -183,16 +207,59 @@ final class UpdateProgressUserDriver: NSObject, SPUUserDriver {
         forwarding.showUserInitiatedUpdateCheck(cancellation: cancellation)
     }
 
+    /// 发现新版本。App 没有留话就原样转；留了话就等它决定（它会调 show，或者自己回答 Sparkle）。
+    /// 两条路只能走一条：回答过了就不再转，转过了就不再回答，重复调用也只算第一次
     func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState,
                          reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        forwarding.showUpdateFound(with: appcastItem, state: state, reply: reply)
+        guard let onUpdateFound else {
+            forwarding.showUpdateFound(with: appcastItem, state: state, reply: reply)
+            return
+        }
+        var settled = false
+        reviewPending = true
+        bufferedReleaseNotes.removeAll()
+        let answer: (SPUUserUpdateChoice) -> Void = { [weak self] choice in
+            guard !settled else { return }
+            settled = true
+            self?.endReview(forwardingNotes: false)
+            reply(choice)
+        }
+        onUpdateFound(appcastItem, state, answer) { [forwarding, weak self] in
+            guard !settled else { return }
+            settled = true
+            forwarding.showUpdateFound(with: appcastItem, state: state, reply: reply)
+            self?.endReview(forwardingNotes: true)
+        }
+    }
+
+    private func endReview(forwardingNotes: Bool) {
+        reviewPending = false
+        let buffered = bufferedReleaseNotes
+        bufferedReleaseNotes.removeAll()
+        guard forwardingNotes else { return }
+        for note in buffered {
+            switch note {
+            case .loaded(let data):
+                forwarding.showUpdateReleaseNotes(with: data)
+            case .failed(let error):
+                forwarding.showUpdateReleaseNotesFailedToDownloadWithError(error)
+            }
+        }
     }
 
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {
+        guard !reviewPending else {
+            bufferedReleaseNotes.append(.loaded(downloadData))
+            return
+        }
         forwarding.showUpdateReleaseNotes(with: downloadData)
     }
 
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: Error) {
+        guard !reviewPending else {
+            bufferedReleaseNotes.append(.failed(error))
+            return
+        }
         forwarding.showUpdateReleaseNotesFailedToDownloadWithError(error)
     }
 

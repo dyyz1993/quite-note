@@ -282,6 +282,105 @@ final class UpdateProgressTests: XCTestCase {
         XCTAssertFalse(isProgressArc(pixel(x: 13, y: 13, in: ready)), "箭头不是蓝的，中间留给箭头")
         XCTAssertGreaterThan(opaqueRatio(insideRadius: 8, in: ready), 0.08, "中间画了箭头")
     }
+
+    // MARK: - 发现新版本先过目（#269：旧的下载不该挡住更新的版本）
+
+    func testFoundUpdateIsReviewedBeforeTheStandardWindowSeesIt() {
+        let spy = SpyDriver()
+        var phases: [UpdateDownloadPhase] = []
+        var asked = 0
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, _, show in
+            asked += 1
+            XCTAssertEqual(spy.calls, [], "过目的时候标准窗口还没转出去")
+            show()
+        }) { phases.append($0) }
+
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in XCTFail("没有回答 Sparkle，只是把窗口转出去") }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(spy.calls, ["found"], "App 说「照旧」，才转给标准窗口")
+        XCTAssertEqual(phases, [], "这一步不动进度")
+    }
+
+    func testReviewCanAnswerSparkleItselfAndThenNothingIsForwarded() {
+        let spy = SpyDriver()
+        var answers: [SPUUserUpdateChoice] = []
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, reply, show in
+            reply(.skip)
+            reply(.install)   // 回答过了，第二次不算
+            show()            // 回答过了，就不再转
+        }) { _ in }
+
+        driver.showUpdateFound(with: dummy(), state: dummy()) { answers.append($0) }
+        XCTAssertEqual(answers, [.skip])
+        XCTAssertEqual(spy.calls, [], "替用户答了「跳过」：标准窗口不出现")
+    }
+
+    func testReviewShowCountsOnce() {
+        let spy = SpyDriver()
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, _, show in
+            show()
+            show()
+        }) { _ in }
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in XCTFail("不该回答 Sparkle") }
+        XCTAssertEqual(spy.calls, ["found"], "重复调用只算第一次")
+    }
+
+    func testReviewThatFinishesLaterStillForwardsOnce() {
+        // 生产的形态：过目要等一次网络请求，过一会儿才决定「照旧」
+        let spy = SpyDriver()
+        var decideLater: (() -> Void)?
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, _, show in
+            decideLater = show
+        }) { _ in }
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in XCTFail("不该回答 Sparkle") }
+        XCTAssertEqual(spy.calls, [], "过目没出结果之前，标准窗口不出现")
+        decideLater?()
+        XCTAssertEqual(spy.calls, ["found"])
+    }
+
+    func testShowThenAnswerIsIgnored() {
+        let spy = SpyDriver()
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, reply, show in
+            show()
+            reply(.skip)   // 已经转给标准窗口了，这一句不算
+        }) { _ in }
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in XCTFail("转给标准窗口之后不该再回答 Sparkle") }
+        XCTAssertEqual(spy.calls, ["found"])
+    }
+
+    func testReleaseNotesArrivingDuringReviewAreKeptUntilTheWindowIsUp() {
+        let spy = SpyDriver()
+        var decideLater: (() -> Void)?
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, _, show in
+            decideLater = show
+        }) { _ in }
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in XCTFail("不该回答 Sparkle") }
+        driver.showUpdateReleaseNotes(with: dummy())
+        driver.showUpdateReleaseNotesFailedToDownloadWithError(NSError(domain: "test", code: 1))
+        XCTAssertEqual(spy.calls, [], "窗口还没出来：发行说明先攒着，现在转过去会丢")
+        decideLater?()
+        XCTAssertEqual(spy.calls, ["found", "notes", "notesFailed"], "窗口出来之后按先后顺序补转")
+    }
+
+    func testReleaseNotesAreDiscardedWhenTheUpdateIsAnsweredAway() {
+        let spy = SpyDriver()
+        weak var weakDriver: UpdateProgressUserDriver?
+        let driver = UpdateProgressUserDriver(forwarding: spy, onUpdateFound: { _, _, reply, _ in
+            weakDriver?.showUpdateReleaseNotes(with: dummy())
+            reply(.skip)
+            weakDriver?.showUpdateReleaseNotes(with: dummy())
+        }) { _ in }
+        weakDriver = driver
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in }
+        XCTAssertEqual(spy.calls, ["notes"], "取消之前攒下的说明丢掉；回答之后已经不在过目里了，再来的照常转")
+    }
+
+    func testWithoutReviewTheStandardWindowIsForwardedAtOnce() {
+        let spy = SpyDriver()
+        let driver = UpdateProgressUserDriver(forwarding: spy) { _ in }
+        driver.showUpdateFound(with: dummy(), state: dummy()) { _ in }
+        XCTAssertEqual(spy.calls, ["found"], "没留话就和以前一样")
+    }
 }
 
 import Sparkle
