@@ -6,6 +6,15 @@ import XCTest
 @MainActor
 final class ClipboardSearchViewModelTests: XCTestCase {
 
+    /// 轮询的闸门：测试结束后关掉，残留的 asyncAfter 轮询链安静退出。
+    /// 不加闸它会把 XCTFail 记到下一个正在跑的用例头上——2026-12-25 实锤：预热轮询
+    /// 活过了 7 秒等待，把 OCRIntegrationTests.testRealRecognitionOnRenderedText 判了失败。
+    /// 预算也从 5 秒放宽到 30 秒：托管 runner 拥挤时主线程和后台队列的交付可以慢上几秒
+    /// （同一份代码当天在 macos-15 过三轮、macos-26 和云机全量都绿，只在拥挤的 VM 上红）。
+    private final class PollGate {
+        var isAlive = true
+    }
+
     private var savedMaxEntries = 0
     private var savedRetentionDays = 0
 
@@ -144,39 +153,44 @@ final class ClipboardSearchViewModelTests: XCTestCase {
         vm.bind(store: store)
         vm.preloadSearchIndex(store: store)
 
+        let gate = PollGate()
+        addTeardownBlock { gate.isAlive = false }
+
         // 全拼无分隔（用户实际输入形态）
         let full = expectation(description: "full pinyin search delivers")
         func checkFull(_ attempts: Int = 0) {
+            guard gate.isAlive else { full.fulfill(); return }
             vm.searchText = "huiyijiyao"
             vm.flushSearchForTesting()
             if vm.visibleEntries.contains(where: { $0.plainText == "会议纪要：周会同步" }) && !vm.isSearching {
                 full.fulfill()
-            } else if attempts < 100 {
+            } else if attempts < 600 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkFull(attempts + 1) }
             } else {
-                XCTFail("全拼搜索未命中中文条目")
+                XCTFail("全拼搜索未命中中文条目（30 秒未交付）")
                 full.fulfill()
             }
         }
         checkFull()
-        wait(for: [full], timeout: 7)
+        wait(for: [full], timeout: 35)
 
         // 首字母缩写
         let initials = expectation(description: "initials search delivers")
         func checkInitials(_ attempts: Int = 0) {
+            guard gate.isAlive else { initials.fulfill(); return }
             vm.searchText = "hyjy"
             vm.flushSearchForTesting()
             if vm.visibleEntries.contains(where: { $0.plainText == "会议纪要：周会同步" }) && !vm.isSearching {
                 initials.fulfill()
-            } else if attempts < 100 {
+            } else if attempts < 600 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { checkInitials(attempts + 1) }
             } else {
-                XCTFail("首字母搜索未命中中文条目")
+                XCTFail("首字母搜索未命中中文条目（30 秒未交付）")
                 initials.fulfill()
             }
         }
         checkInitials()
-        wait(for: [initials], timeout: 7)
+        wait(for: [initials], timeout: 35)
     }
 
     func testNewerQuerySupersedesOldBackgroundResult() {
@@ -312,19 +326,23 @@ final class ClipboardSearchViewModelTests: XCTestCase {
         vm.searchText = "preload"
         XCTAssertEqual(vm.debouncedQuery, "preload")
 
+        let gate = PollGate()
+        addTeardownBlock { gate.isAlive = false }
+
         let preloaded = expectation(description: "preloaded search delivers")
         func check(_ attempts: Int = 0) {
+            guard gate.isAlive else { preloaded.fulfill(); return }
             if vm.visibleEntries.map(\.plainText) == ["preload target"] && !vm.isSearching {
                 preloaded.fulfill()
-            } else if attempts < 100 {
+            } else if attempts < 600 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check(attempts + 1) }
             } else {
-                XCTFail("预热搜索未交付")
+                XCTFail("预热搜索未交付（30 秒）")
                 preloaded.fulfill()
             }
         }
         check()
-        wait(for: [preloaded], timeout: 7)
+        wait(for: [preloaded], timeout: 35)
     }
 }
 
