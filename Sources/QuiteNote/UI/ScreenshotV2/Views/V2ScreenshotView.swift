@@ -385,6 +385,15 @@ struct V2ScreenshotView: View {
         V2RecordingController.shared.start(selection: rect, screen: screen)
     }
 
+    // 滚动截图（#258）：选区的目的是「这块区域里能滚的内容」——
+    // 同录屏模式：退出截图遮罩（否则截到的是冻结画面），交给拼接控制器
+    @available(macOS 14.0, *)
+    private func startScrollCapture(rect: CGRect) {
+        DiagnosticCenter.info("ScrollCapture", "滚动截图模式：退出截图会话，选区 \(Int(rect.width))x\(Int(rect.height)) @ \(screen.localizedName)")
+        V2ScreenshotController.close()
+        ScrollCaptureController.shared.start(selection: rect, screen: screen)
+    }
+
     // 保存到闪记（同时导出文件到默认目录并复制路径）
     private func saveToFlashNotes(rect: CGRect) {
         addLog("Saving selection to flash notes...")
@@ -578,6 +587,19 @@ struct V2ScreenshotView: View {
                 }
             }
 
+            // 监听滚动截图通知（#258）：同录屏模式——退出截图会话，对选区开始拼接
+            var scrollToken: NSObjectProtocol?
+            if #available(macOS 14.0, *) {
+                scrollToken = NotificationCenter.default.addObserver(forName: NSNotification.Name("ScrollCaptureScreenshot"), object: nil, queue: .main) { [self] _ in
+                    guard controllerSessionID == currentSessionID else { return }
+                    if let selection = localSelectedArea {
+                        startScrollCapture(rect: selection)
+                    } else {
+                        primaryScreenManager.postToast("先框选要滚动的区域，再点滚动截图")
+                    }
+                }
+            }
+
             // 监听反馈通知（工具栏 🐞）：退出截图会话，把当前截图（含标注）带入反馈窗口
             let feedbackToken = NotificationCenter.default.addObserver(forName: NSNotification.Name("FeedbackScreenshot"), object: nil, queue: .main) { [self] _ in
                 guard controllerSessionID == currentSessionID else {
@@ -610,7 +632,7 @@ struct V2ScreenshotView: View {
                 }
             }
 
-            notificationObservers = [saveToken, copyToken, ocrToken, recordToken, feedbackToken]
+            notificationObservers = [saveToken, copyToken, ocrToken, recordToken, feedbackToken] + [scrollToken].compactMap { $0 }
         }
         .onDisappear {
             // 移除通知监听器：不移除的话闭包会一直持有视图（含整屏截图 NSImage），每次截图都泄漏一份

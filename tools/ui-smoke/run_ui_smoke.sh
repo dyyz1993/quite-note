@@ -563,9 +563,21 @@ PY
   if ! pgrep -f "[g]ui_smoke_launcher.py" >/dev/null; then
     open -n "$PYTHON_APP_PATH" --args "$ROOT/tools/ui-smoke/gui_smoke_launcher.py"
   fi
-  LAUNCH_DEADLINE=$(( $(date +%s) + 300 ))
-  until [[ -f "$LAUNCH_RESPONSE" ]]; do
-    (( $(date +%s) < LAUNCH_DEADLINE )) || break
+  # 等启动器写回执。原来写死 300 秒：测试机被别的活占着时整套冒烟就是会超过它——2026-12-25 实测
+  # （别的会话在这台 4 核机器上编 Rust，负载 5~8）11 条全过、跑了 338 秒，回执比时限晚 38 秒，
+  # 被判成「没结束」。改成看进度：时间线文件一直在长就接着等，最多 QN_SMOKE_MAX_WAIT 秒（默认 1200）；
+  # QN_SMOKE_STALL 秒（默认 300）没有新动静才算真的卡住（负载下单个套件能跑到两分多钟）
+  MAX_WAIT="${QN_SMOKE_MAX_WAIT:-1200}"
+  STALL="${QN_SMOKE_STALL:-300}"
+  WAIT_STARTED="$(date +%s)"
+  LAST_PROGRESS="$WAIT_STARTED"
+  LAST_SIZE=-1
+  while [[ ! -f "$LAUNCH_RESPONSE" ]]; do
+    NOW="$(date +%s)"
+    (( NOW - WAIT_STARTED < MAX_WAIT )) || break
+    SIZE="$(stat -f %z "$RUN_DIR/timeline.jsonl" 2>/dev/null || echo -1)"
+    if [[ "$SIZE" != "$LAST_SIZE" ]]; then LAST_PROGRESS="$NOW"; LAST_SIZE="$SIZE"; fi
+    (( NOW - LAST_PROGRESS < STALL )) || break
     sleep 0.5
   done
   if python3 - "$LAUNCH_RESPONSE" "$RUN_DIR" <<'PY'

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -2220,12 +2221,17 @@ def _drag_overlay(lx1, ly1, lx2, ly2):
     time.sleep(1.4)
 
 
+_MACOS_AT_LEAST_14 = tuple(int(part) for part in platform.mac_ver()[0].split(".")[:2] if part.isdigit()) >= (14, 0)
 RECORD_COLOR = (221, 82, 76)  # 录制钮圆点的实测色（app 证据通道，2026-11-27）
 RECORD_OFFSET_DEFAULT = 534   # 默认态：录制钮中心在选中高亮（光标钮）右侧 534pt
 TEXT_GROUP_OFFSET = 76        # 文字组钮在光标钮右侧第 3 个：+76pt
 WIDEN_DELTA = 234             # 选中带颜色的工具后主栏变宽 234pt（离屏实测 650→884）
 RECORD_OFFSET_WIDENED = RECORD_OFFSET_DEFAULT + WIDEN_DELTA - TEXT_GROUP_OFFSET  # 高亮挪到文字钮后：692pt
-RECORD_TO_RIGHT_EDGE = 99     # 录制钮中心到主栏外框右缘：玻璃面 87pt + 12pt 透明外边距（外框右缘贴边时 = 1432）
+# 录制钮中心到主栏外框右缘：玻璃面 + 12pt 透明外边距（外框右缘贴边时 = 1432）。
+# 录制钮右边还有滚动截图钮（#258），但它只在 macOS 14+ 显示（V2AnnotationToolbar 里按系统版本加的）：
+# 有它时玻璃面 87 + 钮宽 34 + 间距 12 = 133pt；macOS 13 上没有这个钮，玻璃面还是 87。
+# 测试机 xyz-mac 是 macOS 13——2026-12-25 写死 145 时冒烟的两条「主栏右端出屏」直接红（录制钮 1332 + 145 > 1434）
+RECORD_TO_RIGHT_EDGE = 99 + (34 + 12 if _MACOS_AT_LEAST_14 else 0)
 
 
 def _looks_like_record(path, lx: float, ly: float) -> bool:

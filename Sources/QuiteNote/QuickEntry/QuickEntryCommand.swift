@@ -32,6 +32,17 @@ enum QuickEntryCommand: Equatable {
     case show(callback: Callback)
     /// 打开剪贴板历史面板
     case history(callback: Callback)
+    /// 对一块固定矩形做滚动截图（#258）。**只在开发变体里认这个路由**：
+    /// 它不需要用户框选就能持续截屏，滥用面比 screenshot 大，不进正式版
+    case scrollCapture(rect: ScrollCaptureRect, callback: Callback)
+    /// 对一块矩形录屏 / 停止录屏。**只在开发变体里认**：给「录下来给我看」的验证用——
+    /// 云机上只有本 App 有录屏权限（ffmpeg / screencapture 是裸二进制，TCC 不认）
+    case devRecord(rect: ScrollCaptureRect, includeSelf: Bool, callback: Callback)
+    case devRecordStop(callback: Callback)
+    /// 结束当前的滚动截图会话（和按 Esc 一样）。**只在开发变体里认**：验「起流途中取消」时，
+    /// 两条 URL 之间只隔几十毫秒，云机上合成按键的时序做不到这么准。
+    /// `label`（可选）：开了诊断目录（devScrollFrameDumpDir）时，成品用这个名字存盘
+    case devScrollStop(label: String?, callback: Callback)
 
     /// URL scheme 名（与 build-app.sh 写进 Info.plist 的 CFBundleURLSchemes 一致，
     /// 产物校验 tools/validate_bundle_info_plist.py 盯着这一处）
@@ -72,6 +83,8 @@ enum QuickEntryCommand: Equatable {
     }
     /// 外部入口只能「往里加」的动作清单（未知路由对照它）
     static let allRoutes = ["save", "screenshot", "search", "show", "history"]
+    /// 只在开发变体（com.quitenote.app.dev）里认的路由，不进 allRoutes
+    static let devRoutes = ["scrollcapture", "dev-record", "dev-record-stop", "dev-scroll-stop"]
 
     /// 给外部调用方看的 URL 例子（设置页「快捷入口」里可复制）。`label` 是本地化 key（`quickentry.example.*`）
     static let examples: [(label: String, url: String)] = [
@@ -85,6 +98,27 @@ enum QuickEntryCommand: Equatable {
 // MARK: - 值类型
 
 extension QuickEntryCommand {
+
+    /// `scrollcapture` 的矩形：屏幕局部坐标（左上原点、points）。四个参数都要有，
+    /// 且不小于 `ScrollCaptureLimits.minimumSelectionPoints` 见方（和控制器同一个下限）
+    struct ScrollCaptureRect: Equatable {
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+        let height: CGFloat
+
+        init?(x: String?, y: String?, w: String?, h: String?) {
+            guard let x, let y, let w, let h,
+                  let dx = Double(x), let dy = Double(y), let dw = Double(w), let dh = Double(h),
+                  dx.isFinite, dy.isFinite, dw.isFinite, dh.isFinite,
+                  dw >= Double(ScrollCaptureLimits.minimumSelectionPoints),
+                  dh >= Double(ScrollCaptureLimits.minimumSelectionPoints) else { return nil }
+            self.x = CGFloat(dx); self.y = CGFloat(dy); self.width = CGFloat(dw); self.height = CGFloat(dh)
+        }
+
+        var cgRect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+    }
+
     /// `save` 的载荷。`title` / `url` 可省；文本超限时已截断，`wasTruncated` 告诉执行方给提示。
     struct Save: Equatable {
         let text: String?
@@ -183,6 +217,11 @@ extension QuickEntryCommand {
 
     /// 把外部进来的 URL 解析成命令。缺参 / 未知路由 / 非法输入一律返回明确错误，不猜。
     static func parse(_ url: URL) -> Result<QuickEntryCommand, QuickEntryError> {
+        parse(url, isDevBuild: false)
+    }
+
+    /// - Parameter isDevBuild: 开发变体才认 `devRoutes`
+    static func parse(_ url: URL, isDevBuild: Bool) -> Result<QuickEntryCommand, QuickEntryError> {
         guard let scheme = url.scheme?.lowercased() else { return .failure(.malformedURL) }
         guard scheme == Self.scheme else { return .failure(.wrongScheme(scheme)) }
 
@@ -209,7 +248,8 @@ extension QuickEntryCommand {
                      ? path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                      : hostRoute).lowercased()
         guard !route.isEmpty else { return .failure(.missingRoute) }
-        guard Self.allRoutes.contains(route) else { return .failure(.unknownRoute(route)) }
+        let known = Self.allRoutes.contains(route) || (isDevBuild && Self.devRoutes.contains(route))
+        guard known else { return .failure(.unknownRoute(route)) }
 
         let callback: Callback
         switch parseCallback(from: query) {
@@ -252,6 +292,31 @@ extension QuickEntryCommand {
 
         case "history":
             return .success(.history(callback: callback))
+
+        case "scrollcapture":
+            guard let rect = ScrollCaptureRect(x: query.first("x"), y: query.first("y"),
+                                                w: query.first("w"), h: query.first("h")) else {
+                return .failure(.invalidParameter("rect"))
+            }
+            return .success(.scrollCapture(rect: rect, callback: callback))
+
+        case "dev-record":
+            guard let rect = ScrollCaptureRect(x: query.first("x"), y: query.first("y"),
+                                                w: query.first("w"), h: query.first("h")) else {
+                return .failure(.invalidParameter("rect"))
+            }
+            // self=1：把本应用自己的界面也录进去（录 App 自己的 UI 时用）
+            let includeSelf = query.first("self") == "1"
+            return .success(.devRecord(rect: rect, includeSelf: includeSelf, callback: callback))
+
+        case "dev-record-stop":
+            return .success(.devRecordStop(callback: callback))
+
+        case "dev-scroll-stop":
+            // 名字只认字母数字、短横线、下划线（它会成为文件名的一部分），别的字符一律当没给
+            let raw = query.first("label") ?? ""
+            let label = (raw.count <= 32 && raw.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? raw : nil
+            return .success(.devScrollStop(label: (label?.isEmpty ?? true) ? nil : label, callback: callback))
 
         default:
             // allRoutes 已经挡掉未知路由，这里只是让 switch 穷尽

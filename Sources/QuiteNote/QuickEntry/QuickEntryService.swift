@@ -17,6 +17,13 @@ final class QuickEntryService {
         var addRecord: (String, String, String?, String?, RecordType) -> Bool
         /// 开始截图
         var startScreenshot: () -> Void
+        /// 对固定矩形开始滚动截图（开发变体才有；正式版里这个环境闭包是空的）
+        var startScrollCapture: (CGRect) -> Void = { _ in }
+        /// 对固定矩形录屏 / 停止（开发变体才有）
+        var startDevRecording: (CGRect, Bool) -> Void = { _, _ in }
+        var stopDevRecording: () -> Void = {}
+        /// 结束当前的滚动截图会话（开发变体才有）。参数 = 成品存盘用的名字，nil 用默认的
+        var stopDevScrollCapture: (String?) -> Void = { _ in }
         /// 显示主面板并展开（浮球 → 面板）
         var showPanel: () -> Void
         /// 打开主面板并搜索
@@ -41,6 +48,10 @@ final class QuickEntryService {
         case refusedWritesDisabled
         case saved(wasTruncated: Bool)
         case screenshot
+        case scrollCapture
+        case devRecord
+        case devRecordStop
+        case devScrollStop
         case searched(String)
         case shown
         case history
@@ -57,7 +68,7 @@ final class QuickEntryService {
     @discardableResult
     func handle(_ url: URL, source: QuickEntryCommand.Source = .urlScheme) -> Outcome {
         let command: QuickEntryCommand
-        switch QuickEntryCommand.parse(url) {
+        switch QuickEntryCommand.parse(url, isDevBuild: Bundle.main.bundleIdentifier == "com.quitenote.app.dev") {
         case .success(let parsed): command = parsed
         case .failure(let error):
             environment.log("warning", "\(source.logName) 解析失败 \(error)：\(redact(url))")
@@ -96,6 +107,26 @@ final class QuickEntryService {
             environment.log("info", "\(source.logName) 触发截图")
             finish(callback)
             return .screenshot
+        case .scrollCapture(let rect, let callback):
+            environment.startScrollCapture(rect.cgRect)
+            environment.log("info", "\(source.logName) 触发滚动截图 \(Int(rect.width))×\(Int(rect.height))")
+            finish(callback)
+            return .scrollCapture
+        case .devRecord(let rect, let includeSelf, let callback):
+            environment.startDevRecording(rect.cgRect, includeSelf)
+            environment.log("info", "\(source.logName) 开始录屏 \(Int(rect.width))×\(Int(rect.height))\(includeSelf ? "（含本应用界面）" : "")")
+            finish(callback)
+            return .devRecord
+        case .devRecordStop(let callback):
+            environment.stopDevRecording()
+            environment.log("info", "\(source.logName) 停止录屏")
+            finish(callback)
+            return .devRecordStop
+        case .devScrollStop(let label, let callback):
+            environment.stopDevScrollCapture(label)
+            environment.log("info", "\(source.logName) 结束滚动截图")
+            finish(callback)
+            return .devScrollStop
         case .search(let query, let callback):
             environment.search(query)
             environment.log("info", "\(source.logName) 搜索「\(query)」")

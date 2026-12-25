@@ -93,6 +93,78 @@ final class QuickEntryCommandTests: XCTestCase {
                        "外部入口没有删除：只能往里加")
     }
 
+    // MARK: - scrollcapture：只在开发变体里认（#258）
+
+    /// 正式版里这个路由必须不存在：不需要用户框选就能持续截屏，滥用面比 screenshot 大
+    func testScrollCaptureIsUnknownRouteOutsideDevBuild() {
+        XCTAssertEqual(parse("quitenote://scrollcapture?x=10&y=20&w=400&h=600").failureValue,
+                       .unknownRoute("scrollcapture"),
+                       "正式版 / 商店版里不认这个路由")
+        XCTAssertFalse(QuickEntryCommand.allRoutes.contains("scrollcapture"), "不进对外契约")
+    }
+
+    func testScrollCaptureParsesInDevBuild() throws {
+        let command = try QuickEntryCommand.parse(
+            url("quitenote://scrollcapture?x=10&y=20&w=400&h=600"), isDevBuild: true).get()
+        guard case .scrollCapture(let rect, let callback) = command else { return XCTFail("应为 scrollCapture，实际 \(command)") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 10, y: 20, width: 400, height: 600))
+        XCTAssertEqual(callback, .none)
+    }
+
+    func testScrollCaptureRejectsBadRects() {
+        let bad = [
+            "quitenote://scrollcapture",                                   // 全缺
+            "quitenote://scrollcapture?x=10&y=20&w=400",                   // 缺 h
+            "quitenote://scrollcapture?x=a&y=20&w=400&h=600",              // 非数字
+            "quitenote://scrollcapture?x=10&y=20&w=10&h=600",              // 太窄
+            "quitenote://scrollcapture?x=10&y=20&w=40&h=600",              // 比下限（64）矮/窄
+            "quitenote://scrollcapture?x=10&y=20&w=400&h=nan",             // NaN
+            "quitenote://scrollcapture?x=inf&y=20&w=400&h=600",            // inf
+        ]
+        for raw in bad {
+            XCTAssertEqual(QuickEntryCommand.parse(url(raw), isDevBuild: true).failureValue,
+                           .invalidParameter("rect"), raw)
+        }
+    }
+
+    // MARK: - dev-record：录屏的 Dev 专属路由（给「录下来给我看」用）
+
+    /// 正式版里不存在
+    func testDevRecordIsUnknownRouteOutsideDevBuild() {
+        XCTAssertEqual(parse("quitenote://dev-record?x=0&y=0&w=1280&h=800").failureValue, .unknownRoute("dev-record"))
+        XCTAssertEqual(parse("quitenote://dev-record-stop").failureValue, .unknownRoute("dev-record-stop"))
+        XCTAssertEqual(parse("quitenote://dev-scroll-stop").failureValue, .unknownRoute("dev-scroll-stop"))
+    }
+
+    func testDevRecordParsesInDevBuild() throws {
+        let start = try QuickEntryCommand.parse(url("quitenote://dev-record?x=0&y=0&w=1280&h=800"), isDevBuild: true).get()
+        guard case .devRecord(let rect, let includeSelf, _) = start else { return XCTFail("应为 devRecord，实际 \(start)") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: 1280, height: 800))
+        XCTAssertFalse(includeSelf, "默认不录本应用界面")
+        let withSelf = try QuickEntryCommand.parse(url("quitenote://dev-record?x=0&y=0&w=640&h=480&self=1"), isDevBuild: true).get()
+        guard case .devRecord(_, let includeSelf2, _) = withSelf else { return XCTFail("self=1 没解析出来") }
+        XCTAssertTrue(includeSelf2)
+        let stop = try QuickEntryCommand.parse(url("quitenote://dev-record-stop"), isDevBuild: true).get()
+        guard case .devRecordStop = stop else { return XCTFail("应为 devRecordStop，实际 \(stop)") }
+        let stopScroll = try QuickEntryCommand.parse(url("quitenote://dev-scroll-stop"), isDevBuild: true).get()
+        guard case .devScrollStop(let plain, _) = stopScroll else { return XCTFail("应为 devScrollStop，实际 \(stopScroll)") }
+        XCTAssertNil(plain, "没给 label 就是 nil")
+        for (raw, expected) in [("case-1_2", "case-1_2"), ("../evil", nil), ("a b", nil), ("x", "x")] {
+            let command = try QuickEntryCommand.parse(url("quitenote://dev-scroll-stop?label=\(raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw)"),
+                                                      isDevBuild: true).get()
+            guard case .devScrollStop(let label, _) = command else { return XCTFail("应为 devScrollStop，实际 \(command)") }
+            XCTAssertEqual(label, expected, "label=\(raw)")
+        }
+    }
+
+    func testScrollCaptureAcceptsTheMinimumSize() throws {
+        let side = Int(ScrollCaptureLimits.minimumSelectionPoints)
+        let small = try QuickEntryCommand.parse(
+            url("quitenote://scrollcapture?x=0&y=0&w=\(side)&h=\(side)"), isDevBuild: true).get()
+        guard case .scrollCapture(let rect, _) = small else { return XCTFail("\(side)×\(side) 是下限，应该接受") }
+        XCTAssertEqual(rect.cgRect, CGRect(x: 0, y: 0, width: side, height: side))
+    }
+
     func testMissingRouteFails() {
         XCTAssertEqual(parse("quitenote://").failureValue, .missingRoute)
         XCTAssertEqual(parse("quitenote:///").failureValue, .missingRoute)

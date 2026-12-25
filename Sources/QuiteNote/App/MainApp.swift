@@ -31,6 +31,50 @@ extension QuickEntryService.Environment {
             startScreenshot: {
                 ScreenshotService.shared.startScreenshot()
             },
+            startScrollCapture: { rect in
+                // 开发变体的 quitenote://scrollcapture 路由（#258）：跳过框选，直接对矩形拼接。
+                // 矩形按主屏局部坐标解释（这个路由是给自动化 / 快捷指令用的，多屏取主屏）
+                // 路由解析那边已经只在开发变体里认，这里再关一道门（2026-12-24 审查）
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
+                let screen = NSScreen.main ?? NSScreen.screens.first
+                guard let screen else { return }
+                if #available(macOS 14.0, *) {
+                    ScrollCaptureController.shared.start(selection: rect, screen: screen)
+                }
+            },
+            startDevRecording: { rect, includeSelf in
+                // 开发变体的 quitenote://dev-record：给「录下来给我看」的验证用。
+                // 走正式的录屏流程（ScreenCaptureKit、权限稳定）。不动用户的倒计时偏好。
+                // includeSelf = true 时本应用的界面也录进去（录 App 自己的 UI 时用）
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
+                let screen = NSScreen.main ?? NSScreen.screens.first
+                guard let screen else { return }
+                // 成片落盘后拷一份到固定位置：「下载」目录是 TCC 保护区，自动化脚本读不到
+                V2RecordingController.shared.onRecordingLanded = { url in
+                    let dest = URL(fileURLWithPath: "/tmp/qn-dev-recording.mp4")
+                    try? FileManager.default.removeItem(at: dest)
+                    do {
+                        try FileManager.default.copyItem(at: url, to: dest)
+                        DiagnosticCenter.info("Recording", "dev-record 成片已拷到 \(dest.path)")
+                    } catch {
+                        DiagnosticCenter.warning("Recording", "dev-record 成片拷贝失败：\(error.localizedDescription)")
+                    }
+                }
+                V2RecordingController.shared.start(selection: rect, screen: screen, excludeSelf: !includeSelf)
+            },
+            stopDevRecording: {
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
+                V2RecordingController.shared.stop()
+            },
+            stopDevScrollCapture: { label in
+                // 开发变体的 quitenote://dev-scroll-stop：和按 Esc 一样结束会话。
+                // 给自动化验「起流途中取消」用：两条 URL 之间只隔几十毫秒，云机上合成按键的时序做不到这么准；
+                // 带label 时成品按这个名字存进诊断目录，云机上验收成品不用再模拟 ⌘S
+                guard Bundle.main.bundleIdentifier == "com.quitenote.app.dev" else { return }
+                if #available(macOS 14.0, *) {
+                    ScrollCaptureController.shared.finish(label: label ?? "result")
+                }
+            },
             showPanel: {
                 floatingPanel?.ensureVisibleOnLaunch()
             },

@@ -469,6 +469,15 @@ class V2ScreenshotController {
                 manager.finishTextEditing()
                 NotificationCenter.default.post(name: NSNotification.Name("RecordScreenshot"), object: nil)
                 return nil
+            case .scrollCapture:
+                manager.finishTextEditing()
+                if #available(macOS 14.0, *) {
+                    NotificationCenter.default.post(name: NSNotification.Name("ScrollCaptureScreenshot"), object: nil)
+                } else {
+                    // 工具栏按钮在 macOS 13 上不显示，⌘L 却还会走到这里——不说一声就是「按了没反应」
+                    manager.postToast("滚动截图需要 macOS 14 或更新版本")
+                }
+                return nil
             }
         }
 
@@ -553,7 +562,7 @@ class V2ScreenshotController {
     /// 编辑文字时：Esc / ⌘S / ⌘O / ⌘R 被截图会话拿走（先落稿再执行），其余键（⌘C 选中文字时、
     /// ⌘V / ⌘A / ⌘Z、字母…）原样放行归文本框；不编辑文字时一切照旧
     enum ScreenshotKeyAction: Equatable {
-        case passThrough, finishTextEditing, globalExit, save, copy, ocr, record
+        case passThrough, finishTextEditing, globalExit, save, copy, ocr, record, scrollCapture
     }
 
     static func keyAction(keyCode: UInt16, commandOnly: Bool, characters: String?,
@@ -572,6 +581,7 @@ class V2ScreenshotController {
             return (isEditingText && textSelectionActive) ? .passThrough : .copy
         case "o": return .ocr
         case "r": return .record
+        case "l": return .scrollCapture   // 滚动截图，和 PixPin 同键位（#258）
         default: return .passThrough   // ⌘V / ⌘A / ⌘Z 等归文本框（或原本就无行为）
         }
     }
