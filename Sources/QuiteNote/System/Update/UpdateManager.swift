@@ -8,6 +8,9 @@ import Combine
 /// 三个消费方：状态栏菜单「检查更新…」、设置页「检查更新」按钮、
 /// 主面板顶栏的蓝色更新按钮（有新版本时才出现；下载/安装中变成圆环进度 + 百分比）。
 /// 更新清单 = https://dyyz1993.github.io/quite-note/appcast.xml（CI 发版时自动刷新）。
+///
+/// 不让旧的下载挡住新版本（#269，见 UpdateStaleDownloadPolicy）：装完更新重启后马上补查一次；
+/// 用户点「检查更新」时如果 Sparkle 拿出来的是早已下载好的旧版本，先比一比清单，有更新的就丢掉它重新检查。
 @MainActor
 final class UpdateManager: NSObject, ObservableObject {
     static let shared = UpdateManager()
@@ -16,9 +19,18 @@ final class UpdateManager: NSObject, ObservableObject {
     #if !APP_STORE
     private lazy var updater: SPUUpdater = {
         // 弹窗仍然是 Sparkle 的标准界面；外面这层转发壳只把下载进度抄送一份给顶栏按钮
-        let driver = UpdateProgressUserDriver(hostBundle: Bundle.main, delegate: nil) { [weak self] phase in
-            self?.downloadPhase = phase
-        }
+        let driver = UpdateProgressUserDriver(
+            hostBundle: Bundle.main, delegate: nil,
+            onUpdateFound: { [weak self] item, state, reply, show in
+                guard let self else {
+                    show()
+                    return
+                }
+                self.reviewFoundUpdate(item, state: state, reply: reply, show: show)
+            },
+            onPhaseChange: { [weak self] phase in
+                self?.downloadPhase = phase
+            })
         let updater = SPUUpdater(hostBundle: Bundle.main, applicationBundle: Bundle.main, userDriver: driver, delegate: self)
         do {
             try updater.start()
@@ -53,6 +65,16 @@ final class UpdateManager: NSObject, ObservableObject {
     private var manualCheckInProgress = false
     #if !APP_STORE
     private var retryTimer: Timer?
+    /// 发现新版本时取一次清单比版本（#269）
+    private let feedProbe = UpdateFeedProbe()
+    /// 这一次手动检查里已经取消过的那一份（同一次检查里同一份只取消一次，防绕圈）
+    private var droppedThisCheck: String?
+    private var droppedAtStage: UpdateFoundStage?
+    /// 刚替用户取消了旧的那一份，等 Sparkle 报「这一轮结束了」就重新检查
+    private var awaitingCycleEnd = false
+    private var recheckTimer: Timer?
+    /// 等不到「这一轮结束了」的上限；Sparkle 探测安装器状态自己的上限是 7 秒
+    private let cycleEndTimeout: TimeInterval = 8
     #endif
 
     /// 启动静默检查（App 启动完成后调用一次；Sparkle 自身按 SUAutomaticallyUpdate/周期调度）
@@ -65,7 +87,13 @@ final class UpdateManager: NSObject, ObservableObject {
             return
         }
         DiagnosticCenter.info("Update", "后台检查已启动（周期 \(updater.updateCheckInterval)s）")
-        _ = updater
+        // 装完更新重启后的第一趟：Sparkle 的周期从「上一次检查」算起，装之前刚查过，
+        // 不补这一次就要再等一个周期才会发现清单里更新的版本（#269）
+        let previousVersion = UpdateRelaunchTracker(defaults: .standard).recordLaunch(version: currentVersion)
+        if let previousVersion, updater.automaticallyChecksForUpdates {
+            DiagnosticCenter.info("Update", "上一次运行的是 \(previousVersion)（装完更新重启），马上补查一次")
+            updater.checkForUpdatesInBackground()
+        }
         #endif
     }
 
@@ -99,13 +127,89 @@ final class UpdateManager: NSObject, ObservableObject {
             alert.runModal()
             return
         }
+        droppedThisCheck = nil
+        awaitingCycleEnd = false
+        cancelRecheckTimer()
+        beginUserCheck()
+        #endif
+    }
+
+    #if !APP_STORE
+    private func beginUserCheck() {
         manualCheckInProgress = true
         cancelRetry()
         DiagnosticCenter.info("Update", "手动检查更新（当前版本 \(currentVersion)）")
         checkInProgress = true
         updater.checkForUpdates()
-        #endif
     }
+
+    /// Sparkle 报「发现新版本」时先过这里。只有一种情况要插手：用户点了「检查更新」，而 Sparkle
+    /// 拿出来的是早就下载好、等着装的那一份（开着自动下载时会有）——清单里可能已经有更新的版本。
+    /// 其余情况原样转给标准窗口。清单没取到也不替用户做决定。
+    private func reviewFoundUpdate(_ item: SUAppcastItem, state: SPUUserUpdateState,
+                                   reply: @escaping (SPUUserUpdateChoice) -> Void, show: @escaping () -> Void) {
+        guard let stage = UpdateFoundStage(state.stage) else {
+            show()
+            return
+        }
+        let needsReview = UpdateStaleDownloadPolicy.shouldReview(
+            stage: stage, userInitiated: state.userInitiated, critical: item.isCriticalUpdate)
+        guard needsReview, let feedURL = updater.feedURL else {
+            show()
+            return
+        }
+        DiagnosticCenter.info("Update", "恢复的是等着装的 \(item.displayVersionString)（阶段 \(stage)），先看清单里有没有更新的")
+        feedProbe.newestItem(at: feedURL) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let newest):
+                let decision = UpdateStaleDownloadPolicy.decide(downloadedVersion: item.versionString, newestInFeed: newest)
+                let mayDrop = UpdateStaleDownloadPolicy.mayDrop(version: item.versionString, alreadyDropped: self.droppedThisCheck)
+                if decision == .skipAndRecheck, mayDrop {
+                    self.cancelStaleUpdate(version: item.versionString, display: item.displayVersionString,
+                                           newest: newest?.displayVersion ?? "", stage: stage, reply: reply)
+                    return
+                }
+            case .failure(let error):
+                DiagnosticCenter.warning("Update", "清单没取到，照旧显示等着装的那一份：\(error.localizedDescription)")
+            }
+            show()
+        }
+    }
+
+    /// 替用户回答「跳过」：Sparkle 会取消这一份、结束这一轮。等它报「这一轮结束了」再重新检查
+    private func cancelStaleUpdate(version: String, display: String, newest: String, stage: UpdateFoundStage,
+                                   reply: (SPUUserUpdateChoice) -> Void) {
+        DiagnosticCenter.info("Update", "清单里更新的版本是 \(newest)：取消等着装的 \(display)，重新检查")
+        droppedThisCheck = version
+        droppedAtStage = stage
+        awaitingCycleEnd = true
+        scheduleRecheck(after: cycleEndTimeout)
+        reply(.skip)
+    }
+
+    @objc private func recheckTick() {
+        guard !updater.sessionInProgress else {
+            DiagnosticCenter.warning("Update", "Sparkle 还在忙，这一轮不再重新检查；再点一次「检查更新」即可")
+            awaitingCycleEnd = false
+            return
+        }
+        awaitingCycleEnd = false
+        beginUserCheck()
+    }
+
+    private func scheduleRecheck(after interval: TimeInterval) {
+        recheckTimer?.invalidate()
+        // target/selector 而不是闭包，理由同 scheduleRetryTimer
+        recheckTimer = Timer.scheduledTimer(timeInterval: interval, target: self,
+                                            selector: #selector(recheckTick), userInfo: nil, repeats: false)
+    }
+
+    private func cancelRecheckTimer() {
+        recheckTimer?.invalidate()
+        recheckTimer = nil
+    }
+    #endif
 
     /// 12-03 / 12-04 连续漏更的修复：周期检查撞上失败窗口时，不再静默等下一个周期。
     private func cancelRetry() {
@@ -192,4 +296,30 @@ extension UpdateManager: SPUUpdaterDelegate {
         finishSession(with: (ns.domain, ns.code), manual: manualCheckInProgress)
         updaterDidFinishCheck()
     }
+
+    /// 每一轮检查结束都会来（取消旧的那一份之后 Sparkle 走的也是这条，error 为 nil）。
+    /// 到这里时 Sparkle 已经把 sessionInProgress 放下，可以开新一轮
+    @objc func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        #if !APP_STORE
+        guard awaitingCycleEnd else { return }
+        // 取消「安装器里等着装」的那一份之后，安装器收尾要一小会儿：马上查会把它又拿出来
+        let grace: TimeInterval = droppedAtStage == .installing ? 1.0 : 0.2
+        DiagnosticCenter.info("Update", "旧的那一份已取消，\(grace) 秒后重新检查")
+        scheduleRecheck(after: grace)
+        #endif
+    }
 }
+
+#if !APP_STORE
+extension UpdateFoundStage {
+    /// Sparkle 的阶段 → 这里的枚举；以后 Sparkle 加了认不出的阶段就返回 nil（照旧显示）
+    init?(_ stage: SPUUserUpdateStage) {
+        switch stage {
+        case .notDownloaded: self = .notDownloaded
+        case .downloaded: self = .downloaded
+        case .installing: self = .installing
+        @unknown default: return nil
+        }
+    }
+}
+#endif
