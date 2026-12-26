@@ -11,6 +11,7 @@ struct SymbolSettingsTab: View {
     @State private var showDeleteAlert: Bool = false
 
     var body: some View {
+        let prefixes = Set(configManager.configs.map(\.global.triggerPrefix)).sorted()
         VStack(spacing: 0) {
             // 标题区域
             headerView
@@ -22,7 +23,7 @@ struct SymbolSettingsTab: View {
             ScrollView {
                 VStack(spacing: 24) {
                     // 统计信息
-                    statsSection
+                    statsSection(prefixes: prefixes)
 
                     // 当前配置列表
                     if !configManager.configs.isEmpty {
@@ -37,7 +38,7 @@ struct SymbolSettingsTab: View {
                 .background(Color.themeBorder)
 
             // 底部操作栏
-            footerView
+            footerView(firstPrefix: prefixes.first)
         }
         .background(Color.themeBackground)
         .onAppear {
@@ -102,7 +103,7 @@ struct SymbolSettingsTab: View {
 
     // MARK: - Stats Section
 
-    private var statsSection: some View {
+    private func statsSection(prefixes: [String]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("当前状态")
                 .font(.themeBody)
@@ -125,7 +126,6 @@ struct SymbolSettingsTab: View {
                 )
 
                 // 触发前缀
-                let prefixes = configManager.configs.map { $0.global.triggerPrefix }.uniqued().sorted()
                 statCard(
                     icon: "command.fill",
                     title: prefixes.joined(separator: " "),
@@ -308,16 +308,15 @@ struct SymbolSettingsTab: View {
 
     // MARK: - Footer
 
-    private var footerView: some View {
+    private func footerView(firstPrefix: String?) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("使用触发前缀输入符号")
                     .font(.themeCaption)
                     .foregroundColor(Color.themeTextTertiary)
 
-                let prefixes = configManager.configs.map { $0.global.triggerPrefix }.uniqued().sorted()
-                if !prefixes.isEmpty {
-                    Text("例如: \(prefixes.first ?? "")触发词")
+                if let firstPrefix {
+                    Text("例如: \(firstPrefix)触发词")
                         .font(.themeCaptionSmall)
                         .foregroundColor(Color.themeTextTertiary)
                 }
@@ -396,14 +395,7 @@ symbol_menus:
             try template.write(to: fileURL, atomically: true, encoding: .utf8)
             newConfigURL = fileURL
 
-            // 在编辑器中打开
-            let vscodeInstalled = openInVSCode(fileURL)
-            if !vscodeInstalled {
-                NSWorkspace.shared.open(fileURL)
-            }
-
-            // 监听文件变化
-            startWatchingFile(fileURL)
+            openAndWatchConfig(fileURL)
 
             validationError = nil
             validationSuccess = true
@@ -424,26 +416,18 @@ symbol_menus:
             let yamlContent = config.toYaml()
             try yamlContent.write(to: fileURL, atomically: true, encoding: .utf8)
 
-            // 在编辑器中打开
-            let vscodeInstalled = openInVSCode(fileURL)
-            if !vscodeInstalled {
-                NSWorkspace.shared.open(fileURL)
-            }
-
-            // 监听文件变化
-            startWatchingFile(fileURL)
+            openAndWatchConfig(fileURL)
         } catch {
             print("[SymbolSettingsTab] 创建临时文件失败: \(error)")
         }
     }
 
-    private func openInVSCode(_ url: URL) -> Bool {
-        // 通过 Launch Services 打开文件，避免沙盒应用直接启动
-        // /usr/local/bin/code 或其它沙盒外的可执行文件。
-        return NSWorkspace.shared.open(url)
-    }
+    private func openAndWatchConfig(_ url: URL) {
+        // 通过 Launch Services 打开，保留原来首次失败后重试一次的行为。
+        if !NSWorkspace.shared.open(url) {
+            NSWorkspace.shared.open(url)
+        }
 
-    private func startWatchingFile(_ url: URL) {
         if let watcher = fileWatcher {
             watcher.cancel()
             fileWatcher = nil
@@ -545,23 +529,4 @@ symbol_menus:
             validationError = "删除配置失败: \(error.localizedDescription)"
         }
     }
-
-    private func closeSettings() {
-        NotificationCenter.default.post(name: .closeSettings, object: nil)
-    }
-}
-
-// MARK: - Array Extension
-
-extension Array where Element: Hashable {
-    func uniqued() -> [Element] {
-        var seen = Set<Element>()
-        return filter { seen.insert($0).inserted }
-    }
-}
-
-// MARK: - Notifications
-
-extension Notification.Name {
-    static let closeSettings = Notification.Name("closeSettings")
 }
