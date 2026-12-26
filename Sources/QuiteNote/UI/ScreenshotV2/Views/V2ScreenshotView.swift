@@ -36,7 +36,6 @@ struct V2ScreenshotView: View {
     @State private var initialSelectionForMove: CGRect?
     @State private var isMovingSelection: Bool = false
     @State private var activeHandle: SelectionHandle? = nil
-    @State private var currentCursor: NSCursor = .arrow
 
     @State private var mouseLocation: CGPoint = .zero
     @State private var hasMouseMoved: Bool = false // 记录鼠标是否移动过
@@ -90,13 +89,6 @@ struct V2ScreenshotView: View {
         return !isCurrentlyPrimary
     }
     
-    /// 供外部（HostingView.hitTest 等热路径）使用的调试日志入口。
-    /// 必须是无状态静态函数：带视图状态的闭包会在每个鼠标事件上改 @State，
-    /// 触发整棵 1400 行视图失效重算（截图拖选/悬停卡顿的元凶）。
-    static func debugLog(_ message: String) {
-        v2Logger.debug("\(message, privacy: .public)")
-    }
-
     private func addLog(_ message: String) {
         // 只落盘不改视图状态：改 @State 会整树失效重算
         v2Logger.debug("Screen \(screenIndex): \(message, privacy: .public)")
@@ -278,7 +270,6 @@ struct V2ScreenshotView: View {
             // 获取全屏标注图层
             let exportCanvas = V2AnnotationCanvas(
                 stateManager: primaryScreenManager,
-                canvasSize: screenSize,
                 baseImage: snapshot,
                 isExporting: true
             )
@@ -788,7 +779,7 @@ struct V2ScreenshotView: View {
                                 var targetElement: DrawingElement? = nil
                                 if let selectedId = primaryScreenManager.selectedElementId,
                                    let element = primaryScreenManager.elements.first(where: { $0.id == selectedId }) {
-                                    let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
+                                    let rect = Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
                                     
                                     // 序号工具圆形判定
                                     var hit = false
@@ -809,7 +800,7 @@ struct V2ScreenshotView: View {
                                 // 2. 如果没点中已选中的，检查是否点中了其他任何元素（实现一键选中并拖拽）
                                 if targetElement == nil {
                                     if let hit = primaryScreenManager.elements.reversed().first(where: { element in
-                                        let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
+                                        let rect = Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
                                         if element.tool == .steps {
                                             if let center = element.points.first {
                                                 let dist = sqrt(pow(value.startLocation.x - center.x, 2) + pow(value.startLocation.y - center.y, 2))
@@ -828,14 +819,14 @@ struct V2ScreenshotView: View {
                                 if let element = targetElement {
                                     if element.tool == .magnifier, let start = element.points.first {
                                         // 放大镜特殊逻辑
-                                        let dotRect = CGRect(x: start.x - 15, y: start.y - 15, width: 30, height: 30)
+                                        let dotRect = MagnifierLayout.sourceHitRect(at: start)
                                         if dotRect.contains(value.startLocation) {
                                             isDraggingElement = true
                                             magnifierDragTarget = .sourceDot
                                             initialElementPoints = element.points
                                             addLog("Dragging Magnifier Source Dot")
                                         } else {
-                                            let circleRect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
+                                            let circleRect = Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
                                             if circleRect.contains(value.startLocation) {
                                                 isDraggingElement = true
                                                 magnifierDragTarget = .circle
@@ -865,34 +856,8 @@ struct V2ScreenshotView: View {
                                                 width: initialMagnifierOffset.width + dx,
                                                 height: initialMagnifierOffset.height + dy
                                             )
-                                            
-                                            // 限制偏移量，使放大镜保持在选区内
-                                            let radius = element.fontSize * 2.5
-                                            let padding: CGFloat = 20
-                                            let baseX = selection.maxX
-                                            let baseY = selection.minY
-                                            
-                                            let minX = selection.minX + radius
-                                            let maxX = selection.maxX - radius
-                                            let minY = selection.minY + radius
-                                            let maxY = selection.maxY - radius
-                                            
-                                            let defaultEndX = baseX - radius - padding
-                                            let defaultEndY = baseY + radius + padding
-                                            
-                                            // 目标中心点
-                                            let targetX = defaultEndX + rawOffset.width
-                                            let targetY = defaultEndY + rawOffset.height
-                                            
-                                            // 限制后的中心点
-                                            let constrainedX = max(minX, min(maxX, targetX))
-                                            let constrainedY = max(minY, min(maxY, targetY))
-                                            
-                                            // 转换回 offset
-                                            primaryScreenManager.elements[index].magnifierOffset = CGSize(
-                                                width: constrainedX - defaultEndX,
-                                                height: constrainedY - defaultEndY
-                                            )
+                                            let layout = MagnifierLayout(fontSize: element.fontSize, bounds: selection)
+                                            primaryScreenManager.elements[index].magnifierOffset = layout.constrainedOffset(rawOffset)
                                         } else if magnifierDragTarget == .sourceDot {
                                             // 移动视觉源点，且限制在选区/画布内
                                             let bounds = selection
@@ -1109,7 +1074,7 @@ struct V2ScreenshotView: View {
                         // 2. ✨ 阶段 1：编辑模式下的工具选择
                         if primaryScreenManager.isEditing && primaryScreenManager.selectedTool == .cursor {
                             if let hitElement = primaryScreenManager.elements.reversed().first(where: { element in
-                                let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
+                                let rect = Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -10, dy: -10)
 
                                 // ✨ 序号工具使用圆形热区判断
                                 if element.tool == .steps {
@@ -1174,7 +1139,7 @@ struct V2ScreenshotView: View {
                                 // 这能防止用户在想选择序号时意外创建出重叠的新序号
                                 if let hitElement = primaryScreenManager.elements.reversed().first(where: { element in
                                     guard element.tool == .steps else { return false }
-                                    let rect = elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
+                                    let rect = Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize).insetBy(dx: -5, dy: -5)
                                     guard let center = element.points.first else { return false }
                                     let radius = rect.width / 2
                                     let distance = sqrt(pow(clickLocation.x - center.x, 2) + pow(clickLocation.y - center.y, 2))
@@ -1301,7 +1266,7 @@ struct V2ScreenshotView: View {
     /// 点中（热区扩 5pt）的文字元素，从最上层往下找；没点中返回 nil
     private func textElement(at point: CGPoint) -> DrawingElement? {
         primaryScreenManager.elements.reversed().first(where: { element in
-            element.tool == .text && elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize)
+            element.tool == .text && Self.elementBoundingRect(element, selection: localSelectedArea, screenSize: screenSize)
                 .insetBy(dx: -5, dy: -5)
                 .contains(point)
         })
@@ -1357,7 +1322,6 @@ struct V2ScreenshotView: View {
                 // 1. Canvas 渲染已有的非文本元素（或所有元素）
                 V2AnnotationCanvas(
                     stateManager: primaryScreenManager,
-                    canvasSize: screenSize,
                     baseImage: snapshot
                 )
                 .zIndex(20)

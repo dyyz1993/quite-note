@@ -4,7 +4,6 @@ import SwiftUI
 /// ⚠️ 符合架构设计：只负责渲染，事件由 Layer 3 处理
 struct V2AnnotationCanvas: View {
     @ObservedObject var stateManager: V2PrimaryScreenStateManager
-    let canvasSize: CGSize
     let baseImage: NSImage?
     var isExporting: Bool = false // ✨ 新增：是否处于导出模式（导出时隐藏选择框等辅助 UI）
 
@@ -43,7 +42,6 @@ struct V2AnnotationCanvas: View {
             element: element,
             in: &context,
             config: RendererConfig(
-                imageSize: baseImage?.size ?? .zero,
                 canvasSize: size,
                 baseImage: baseImage,
                 selectionArea: stateManager.selectedArea
@@ -52,13 +50,9 @@ struct V2AnnotationCanvas: View {
 
         // ✨ 仅在非导出模式下显示选中框和手柄
         if !isExporting && element.id == stateManager.selectedElementId && stateManager.selectedTool == .cursor {
-            let baseRect = elementBoundingRect(element, config: RendererConfig(
-                imageSize: baseImage?.size ?? .zero,
-                canvasSize: size,
-                baseImage: baseImage,
-                selectionArea: stateManager.selectedArea
-            ))
-            
+            let baseRect = V2ScreenshotView.elementBoundingRect(
+                element, selection: stateManager.selectedArea, screenSize: size
+            )
             // 基础选中框
             // 💡 关键修复：马赛克工具不需要额外的 inset，因为它本身就是一个精准的填充区域
             // 其他工具（如画笔、形状）需要稍微扩大一点以便选中
@@ -97,83 +91,5 @@ struct V2AnnotationCanvas: View {
                 }
             }
         }
-    }
-
-    private func elementBoundingRect(_ element: DrawingElement, config: RendererConfig) -> CGRect {
-        // ✨ 特殊处理放大镜：返回放大镜的显示位置，且包含源点热区
-        if element.tool == .magnifier {
-            let radius = element.fontSize * 2.5
-            let padding: CGFloat = 20
-
-            // ✨ 如果有选区，使用选区右上角；否则使用 canvas 右上角
-            let baseX: CGFloat
-            let baseY: CGFloat
-            let bounds: CGRect
-
-            if let selection = config.selectionArea {
-                baseX = selection.maxX
-                baseY = selection.minY
-                bounds = selection
-            } else {
-                baseX = config.canvasSize.width
-                baseY = 0
-                bounds = CGRect(origin: .zero, size: config.canvasSize)
-            }
-
-            let defaultEnd = CGPoint(
-                x: baseX - radius - padding,
-                y: baseY + radius + padding
-            )
-            
-            let rawEnd = CGPoint(
-                x: defaultEnd.x + element.magnifierOffset.width,
-                y: defaultEnd.y + element.magnifierOffset.height
-            )
-
-            // 应用边界约束
-            let minX = bounds.minX + radius
-            let maxX = bounds.maxX - radius
-            let minY = bounds.minY + radius
-            let maxY = bounds.maxY - radius
-            
-            let end = CGPoint(
-                x: max(minX, min(maxX, rawEnd.x)),
-                y: max(minY, min(maxY, rawEnd.y))
-            )
-
-            // 返回放大镜的圆形区域
-            let circleRect = CGRect(x: end.x - radius, y: end.y - radius, width: radius * 2, height: radius * 2)
-            
-            // 包含源点小圆圈的热区
-            if let start = element.points.first {
-                let dotRect = CGRect(x: start.x - 15, y: start.y - 15, width: 30, height: 30) // 增大热区
-                return circleRect.union(dotRect)
-            }
-
-            return circleRect
-        }
-
-        // ✨ 特殊处理文本：命中框 = 真实排版尺寸（编辑器 / 成品渲染 / 热区共用 AnnotationTextLayout）
-        if element.tool == .text {
-            return V2ScreenshotView.textBoundingRect(for: element)
-        }
-
-        // ✨ 特殊处理序号：边界框应为背景圆圈的范围
-        if element.tool == .steps {
-            guard let start = element.points.first else { return .zero }
-            let radius: CGFloat = 12 // 需与 V2StepsRenderer.swift 保持一致
-            return CGRect(x: start.x - radius, y: start.y - radius, width: radius * 2, height: radius * 2)
-        }
-
-        // 其他工具使用原有逻辑
-        let points = element.points
-        guard !points.isEmpty else { return .zero }
-        let xs = points.map { $0.x }
-        let ys = points.map { $0.y }
-        let minX = xs.min()!
-        let minY = ys.min()!
-        let width = max(2, xs.max()! - minX)
-        let height = max(2, ys.max()! - minY)
-        return CGRect(x: minX, y: minY, width: width, height: height)
     }
 }

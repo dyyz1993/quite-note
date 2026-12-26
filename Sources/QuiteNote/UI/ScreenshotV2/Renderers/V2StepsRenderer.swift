@@ -12,10 +12,6 @@ struct StepsRenderer: ElementRenderer {
         drawStep(at: start, number: element.stepNumber, in: &context, color: element.color)
     }
 
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .steps
-    }
-
     private func drawStep(at point: CGPoint, number: Int, in context: inout GraphicsContext, color: Color) {
         let radius: CGFloat = 12
         context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius*2, height: radius*2)), with: .color(color))

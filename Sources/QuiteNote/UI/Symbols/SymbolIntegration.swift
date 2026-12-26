@@ -51,7 +51,6 @@ private struct AssociatedKeys {
     static var symbolSuggestionPanelHost: UInt8 = 0
     static var symbolPanelWindow: UInt8 = 0
     static var symbolTextView: UInt8 = 0
-    static var symbolSelectedIndex: UInt8 = 0
     static var symbolKeyMonitor: UInt8 = 0
     static var symbolSelectionState: UInt8 = 0
     static var symbolPanelAboveCursor: UInt8 = 0 // 跟踪面板是否在光标上方

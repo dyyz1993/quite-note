@@ -2,6 +2,12 @@ import SwiftUI
 
 /// 蒙层叠加层 - 实现挖孔效果，高亮选中区域
 struct V2MaskOverlayView: View {
+    private static let maskPrimaryOpacity = 0.2
+    private static let maskInitialOpacity = 0.3
+    private static let maskInactiveOpacity = 0.5
+    private static let opacityAnimationDuration = 0.2
+    private static let holeAnimationDuration = 0.15
+
     let isReleased: Bool
     let screenSize: CGSize
     let dragStartPoint: CGPoint?
@@ -48,11 +54,11 @@ struct V2MaskOverlayView: View {
     private var calculatedOpacity: Double {
         // 如果是主屏幕，蒙层更透明；否则蒙层更不透明
         if isCurrentlyPrimary {
-            return V2ColorConstants.maskPrimaryOpacity
+            return Self.maskPrimaryOpacity
         } else if hasPrimaryScreen {
-            return V2ColorConstants.maskInactiveOpacity
+            return Self.maskInactiveOpacity
         } else {
-            return V2ColorConstants.maskInitialOpacity
+            return Self.maskInitialOpacity
         }
     }
 
@@ -69,7 +75,7 @@ struct V2MaskOverlayView: View {
                 )
         }
         .allowsHitTesting(false)
-        .animation(.easeInOut(duration: V2TimeConstants.holeAnimationDuration), value: holeRect)
-        .animation(.easeInOut(duration: V2TimeConstants.opacityAnimationDuration), value: opacity)
+        .animation(.easeInOut(duration: Self.holeAnimationDuration), value: holeRect)
+        .animation(.easeInOut(duration: Self.opacityAnimationDuration), value: opacity)
     }
 }

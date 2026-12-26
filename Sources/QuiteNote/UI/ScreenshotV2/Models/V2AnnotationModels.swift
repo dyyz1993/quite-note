@@ -144,10 +144,3 @@ struct DrawingElement: Identifiable {
     /// 文字标注的排版快照（只有文字工具用；nil = 还没量过，用到时现量）
     var textLayout: AnnotationTextLayoutInfo? = nil
 }
-
-/// 裁剪框调整手柄
-enum CropHandle: CaseIterable {
-    case topLeft, topRight, bottomLeft, bottomRight
-    case top, bottom, left, right
-    case center
-}

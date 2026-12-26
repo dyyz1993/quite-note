@@ -225,15 +225,58 @@ struct AppLauncherView: View {
         }
     }
 
-    /// 网页搜索行："搜索 swift" → "在 Google 搜索「swift」" ↵ 打开浏览器
-    private func webRow(_ index: Int, _ query: LauncherWebSearch.Query) -> some View {
+    /// 各类结果共用序号、选中背景和鼠标交互。具体动作仍由各行交给 VM。
+    private func resultRow<Content: View>(
+        _ index: Int,
+        onTap: @escaping () -> Void,
+        @ViewBuilder content: (Bool) -> Content
+    ) -> some View {
         let selected = index == vm.selectedIndex
         return HStack(spacing: 10) {
+            // ⌘1–9 序号（第 10 条及以后淡化）
             Text(index < 9 ? String(index + 1) : "·")
                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                 .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
                 .frame(width: 14)
 
+            content(selected)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
+        .overlay(alignment: .leading) {
+            if selected {
+                Rectangle().fill(Color.themeBlue500).frame(width: 2)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering { vm.hoverSelect(index) }
+        }
+        .onTapGesture(perform: onTap)
+    }
+
+    private func actionHint(_ title: Text) -> some View {
+        HStack(spacing: 4) {
+            Text("↵").font(.system(size: 11, weight: .semibold))
+            title.font(.system(size: 11))
+        }
+        .foregroundColor(.themeBlue400)
+    }
+
+    private func badge(_ title: Text, foreground: Color, fill: Color, stroke: Color) -> some View {
+        title
+            .font(.system(size: 10))
+            .foregroundColor(foreground)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().stroke(stroke, lineWidth: 1))
+    }
+
+    /// 网页搜索行："搜索 swift" → "在 Google 搜索「swift」" ↵ 打开浏览器
+    private func webRow(_ index: Int, _ query: LauncherWebSearch.Query) -> some View {
+        resultRow(index, onTap: { vm.activateWeb(query, controller: controller) }) { selected in
             LucideView(name: .globe, size: 15, color: .themeBlue300)
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.themeBlue600.opacity(0.18)))
@@ -249,49 +292,22 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("网页")
-                .font(.system(size: 10))
-                .foregroundColor(.themeBlue300)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.themeBlue600.opacity(0.14)))
-                .overlay(Capsule().stroke(Color.themeBlue600.opacity(0.35), lineWidth: 1))
+            badge(
+                Text("网页"), foreground: .themeBlue300,
+                fill: Color.themeBlue600.opacity(0.14),
+                stroke: Color.themeBlue600.opacity(0.35)
+            )
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("搜索").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("搜索"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering { vm.hoverSelect(index) }
-        }
-        .onTapGesture {
-            vm.activateWeb(query, controller: controller)
         }
     }
 
 #if !APP_STORE
     /// 退出应用行："退出 微信" → "退出「微信」" ↵ terminate
     private func quitRow(_ index: Int, _ target: LauncherQuitService.Target) -> some View {
-        let selected = index == vm.selectedIndex
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        resultRow(index, onTap: { vm.activateQuit(target, controller: controller) }) { selected in
             LucideView(name: .power, size: 15, color: .themeStatusError)
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.themeStatusError.opacity(0.12)))
@@ -307,49 +323,22 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("退出")
-                .font(.system(size: 10))
-                .foregroundColor(.themeStatusError)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.themeStatusError.opacity(0.10)))
-                .overlay(Capsule().stroke(Color.themeStatusError.opacity(0.3), lineWidth: 1))
+            badge(
+                Text("退出"), foreground: .themeStatusError,
+                fill: Color.themeStatusError.opacity(0.10),
+                stroke: Color.themeStatusError.opacity(0.3)
+            )
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("退出").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("退出"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering { vm.hoverSelect(index) }
-        }
-        .onTapGesture {
-            vm.activateQuit(target, controller: controller)
         }
     }
 #endif
 
     /// 符号行（符号库 emoji 等）：↵ 复制符号内容
     private func symbolRow(_ index: Int, _ symbol: SymbolItem) -> some View {
-        let selected = index == vm.selectedIndex
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        resultRow(index, onTap: { vm.copySymbol(symbol, controller: controller) }) { selected in
             Text(symbol.content)
                 .font(.system(size: 22))
                 .frame(width: 28, height: 28)
@@ -366,49 +355,22 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("符号")
-                .font(.system(size: 10))
-                .foregroundColor(.themeYellow400)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.themeYellow400.opacity(0.12)))
-                .overlay(Capsule().stroke(Color.themeYellow400.opacity(0.35), lineWidth: 1))
+            badge(
+                Text("符号"), foreground: .themeYellow400,
+                fill: Color.themeYellow400.opacity(0.12),
+                stroke: Color.themeYellow400.opacity(0.35)
+            )
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("复制").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("复制"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering { vm.hoverSelect(index) }
-        }
-        .onTapGesture {
-            vm.copySymbol(symbol, controller: controller)
         }
     }
 
 #if !APP_STORE
     /// 范围入口行（"文件"等范围词命中时显示）：↵ 或点击进入文件搜索模式
     private func scopeRow(_ index: Int, _ match: LauncherScopeParser.Match) -> some View {
-        let selected = index == vm.selectedIndex
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        resultRow(index, onTap: { vm.enterFileScope(controller: controller) }) { selected in
             LucideView(name: .folderOpen, size: 16, color: .themeBlue300)
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.themeBlue600.opacity(0.18)))
@@ -424,53 +386,24 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("范围")
-                .font(.system(size: 10))
-                .foregroundColor(.themePurple300)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.themePurple600.opacity(0.15)))
-                .overlay(Capsule().stroke(Color.themePurple600.opacity(0.35), lineWidth: 1))
+            badge(
+                Text("范围"), foreground: .themePurple300,
+                fill: Color.themePurple600.opacity(0.15),
+                stroke: Color.themePurple600.opacity(0.35)
+            )
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("进入").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("进入"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                vm.hoverSelect(index)
-            }
-        }
-        .onTapGesture {
-            vm.enterFileScope(controller: controller)
         }
     }
 #endif
 
     /// 收藏片段/备忘/闪记行：↵ 复制内容/图片到剪贴板
     private func textRow(_ index: Int, _ item: LauncherTextItem) -> some View {
-        let selected = index == vm.selectedIndex
         let tint = textRowTint(item.kind)
         let icon = textRowIcon(item.kind)
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        return resultRow(index, onTap: { vm.copyTextItem(item, controller: controller) }) { selected in
             if item.imagePath != nil {
                 Image(systemName: "photo")
                     .font(.system(size: 14))
@@ -495,38 +428,15 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(item.kind.badge)
-                .font(.system(size: 10))
-                .foregroundColor(tint)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(tint.opacity(0.13)))
-                .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 1))
+            badge(
+                Text(item.kind.badge), foreground: tint,
+                fill: tint.opacity(0.13),
+                stroke: tint.opacity(0.35)
+            )
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("复制").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("复制"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                vm.hoverSelect(index)
-            }
-        }
-        .onTapGesture {
-            vm.copyTextItem(item, controller: controller)
         }
     }
 
@@ -548,13 +458,7 @@ struct AppLauncherView: View {
 
 #if !APP_STORE
     private func fileRow(_ index: Int, _ file: LauncherFile) -> some View {
-        let selected = index == vm.selectedIndex
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        resultRow(index, onTap: { vm.openFileTap(file, controller: controller) }) { _ in
             Image(nsImage: store.fileIcon(for: file.url))
                 .resizable()
                 .frame(width: 28, height: 28)
@@ -570,37 +474,18 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(file.isDirectory ? "📁 文件夹" : file.badgeText)
-                .font(.system(size: 10))
-                .foregroundColor(.themeBlue300)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(file.isDirectory ? Color.themeBlue600.opacity(0.28) : Color.themeBlue600.opacity(0.14)))
-                .overlay(Capsule().stroke(Color.themeBlue600.opacity(file.isDirectory ? 0.6 : 0.35), lineWidth: 1))
-                .lineLimit(1)
+            badge(
+                Text(file.isDirectory ? "📁 文件夹" : file.badgeText), foreground: .themeBlue300,
+                fill: file.isDirectory ? Color.themeBlue600.opacity(0.28) : Color.themeBlue600.opacity(0.14),
+                stroke: Color.themeBlue600.opacity(file.isDirectory ? 0.6 : 0.35)
+            )
+            .lineLimit(1)
 
             if let date = file.modifiedDate {
                 Text(Self.relativeTime(from: date))
                     .font(.system(size: 11))
                     .foregroundColor(.themeTextTertiary)
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                vm.hoverSelect(index)
-            }
-        }
-        .onTapGesture {
-            openFileDirect(file)
         }
     }
 #endif
@@ -621,19 +506,9 @@ struct AppLauncherView: View {
     }
 
 #if !APP_STORE
-    private func openFileDirect(_ file: LauncherFile) {
-        vm.openFileTap(file, controller: controller)
-    }
-
     private func commandRow(_ index: Int, _ cmd: LauncherCommand) -> some View {
-        let selected = index == vm.selectedIndex
         let confirming = vm.pendingConfirmCommandID == cmd.id
-        return HStack(spacing: 10) {
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        return resultRow(index, onTap: { vm.handleCommandTap(cmd, controller: controller) }) { selected in
             LucideView(name: cmd.icon, size: 16, color: .themeBlue300)
                 .frame(width: 28, height: 28)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.themeBlue600.opacity(0.18)))
@@ -647,55 +522,25 @@ struct AppLauncherView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text("命令")
-                .font(.system(size: 10))
-                .foregroundColor(.themePurple300)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.themePurple600.opacity(0.15)))
-                .overlay(Capsule().stroke(Color.themePurple600.opacity(0.35), lineWidth: 1))
+            badge(
+                Text("命令"), foreground: .themePurple300,
+                fill: Color.themePurple600.opacity(0.15),
+                stroke: Color.themePurple600.opacity(0.35)
+            )
 
             if confirming {
                 Text("再按一次 ↵ 确认")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.themeStatusError)
             } else if selected {
-                HStack(spacing: 4) {
-                    Text("↵").font(.system(size: 11, weight: .semibold))
-                    Text("执行").font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("执行"))
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                vm.hoverSelect(index)
-            }
-        }
-        .onTapGesture {
-            vm.handleCommandTap(cmd, controller: controller)
         }
     }
 #endif
 
     private func appRow(_ index: Int, _ app: LauncherApp) -> some View {
-        let selected = index == vm.selectedIndex
-        return HStack(spacing: 10) {
-            // ⌘1–9 序号（第 10 条及以后淡化）
-            Text(index < 9 ? String(index + 1) : "·")
-                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .themeBlue400 : .themeTextTertiary)
-                .frame(width: 14)
-
+        resultRow(index, onTap: { vm.launch(app, controller: controller) }) { selected in
             Image(nsImage: store.icon(for: app))
                 .resizable()
                 .frame(width: 28, height: 28)
@@ -714,13 +559,7 @@ struct AppLauncherView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if selected {
-                HStack(spacing: 4) {
-                    Text("↵")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("打开")
-                        .font(.system(size: 11))
-                }
-                .foregroundColor(.themeBlue400)
+                actionHint(Text("打开"))
             } else if vm.isRecentMode {
                 if let date = store.lastLaunchedDate(for: app.id) {
                     Text(Self.relativeTime(from: date))
@@ -728,35 +567,12 @@ struct AppLauncherView: View {
                         .foregroundColor(.themeTextTertiary)
                 }
             } else {
-                Text(app.isSystem ? "系统" : "应用")
-                    .font(.system(size: 10))
-                    .foregroundColor(app.isSystem ? .themeBlue300 : .themeTextTertiary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule().fill(app.isSystem ? Color.themeBlue600.opacity(0.18) : Color.themeWhite5)
-                    )
-                    .overlay(
-                        Capsule().stroke(app.isSystem ? Color.themeBlue600.opacity(0.4) : Color.themeWhite10, lineWidth: 1)
-                    )
+                badge(
+                    Text(app.isSystem ? "系统" : "应用"), foreground: app.isSystem ? .themeBlue300 : .themeTextTertiary,
+                    fill: app.isSystem ? Color.themeBlue600.opacity(0.18) : Color.themeWhite5,
+                    stroke: app.isSystem ? Color.themeBlue600.opacity(0.4) : Color.themeWhite10
+                )
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(selected ? Color.themeBlue600.opacity(0.20) : Color.clear)
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle().fill(Color.themeBlue500).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                vm.hoverSelect(index)
-            }
-        }
-        .onTapGesture {
-            vm.launch(app, controller: controller)
         }
     }
 

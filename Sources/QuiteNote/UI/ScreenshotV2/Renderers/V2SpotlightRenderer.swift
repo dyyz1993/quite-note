@@ -14,8 +14,4 @@ struct SpotlightRenderer: ElementRenderer {
         let rect = CGRect(x: min(start.x, last.x), y: min(start.y, last.y), width: abs(start.x - last.x), height: abs(start.y - last.y))
         context.stroke(Path(ellipseIn: rect), with: .color(element.color.opacity(0.3)), lineWidth: 1)
     }
-
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .spotlight
-    }
 }

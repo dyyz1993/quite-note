@@ -28,8 +28,4 @@ struct ArrowRenderer: ElementRenderer {
         }
         context.stroke(arrowPath, with: .color(element.color), lineWidth: element.lineWidth)
     }
-
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .arrow
-    }
 }

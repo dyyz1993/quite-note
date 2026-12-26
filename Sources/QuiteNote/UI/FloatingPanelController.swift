@@ -85,7 +85,6 @@ final class FloatingPanelController {
     private var hoverActive: Bool = false
     private var hoverFocusTimer: Timer?
     private var revertTimer: Timer?
-    private var lastSwitchAt: TimeInterval = 0
     private var isInteracting: Bool = false // 跟踪用户是否正在交互（拖拽、点击等）
     private var lastInteractionChange: TimeInterval = 0 // 记录上次交互状态变更时间
     private var userHidden: Bool = false // 用户主动隐藏标记，防止自动前置
@@ -157,17 +156,10 @@ final class FloatingPanelController {
 
         // 计算屏幕中心位置
         let screen = NSScreen.main ?? NSScreen.screens.first!
-        let screenFrame = screen.visibleFrame
-        // 使用主题文件中的尺寸定义
-        let windowWidth: CGFloat = 520
-        let windowHeight: CGFloat = 640
-        let centerX = screenFrame.midX - (windowWidth / 2)
-        let centerY = screenFrame.midY - (windowHeight / 2)
 
-        // Updated size to match design (wider)
         // Use borderless to remove title bar completely, add fullSizeContentView to allow content to fill window
         // Remove .nonactivatingPanel to allow TextField input and key events
-        panel = CustomPanel(contentRect: NSRect(x: centerX, y: centerY, width: windowWidth, height: windowHeight),
+        panel = CustomPanel(contentRect: Self.centeredFrame(on: screen),
                        styleMask: [.titled, .fullSizeContentView],
                        backing: .buffered, defer: false)
 
@@ -296,7 +288,9 @@ final class FloatingPanelController {
         guard focusProvider.mode == .floatingBall else { return }
         let size = panel.frame.size
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
-        let snapped = BallEdgeGeometry.snapCenter(center, visualRadius: 28, screens: currentScreenBounds())
+        let snapped = BallEdgeGeometry.snapCenter(
+            center, visualRadius: FloatingPanelConstants.ballDiameter / 2, screens: currentScreenBounds()
+        )
         let newFrame = NSRect(x: snapped.x - size.width/2, y: snapped.y - size.height/2, width: size.width, height: size.height)
         isProgrammaticallyMovingBall = true
         panel.setFrame(newFrame, display: true)
@@ -761,17 +755,18 @@ final class FloatingPanelController {
         }
     }
 
+    private static func centeredFrame(on screen: NSScreen) -> NSRect {
+        let frame = screen.visibleFrame
+        let width = FloatingPanelConstants.defaultWidth
+        let height = FloatingPanelConstants.defaultHeight
+        return NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
+    }
+
     /// 强制窗口居中显示（调试用）
     func forceCenterWindow() {
         guard let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        // 使用主题文件中的尺寸定义
-        let windowWidth: CGFloat = 520
-        let windowHeight: CGFloat = 640
-        let centerX = screenFrame.midX - (windowWidth / 2)
-        let centerY = screenFrame.midY - (windowHeight / 2)
 
-        let newFrame = NSRect(x: centerX, y: centerY, width: windowWidth, height: windowHeight)
+        let newFrame = Self.centeredFrame(on: screen)
         panel.setFrame(newFrame, display: true)
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -806,7 +801,7 @@ final class FloatingPanelController {
         }
 
         // 减小窗口尺寸以保持精致感 (80x80)，球体本身为 56x56
-        let ballWindowSize: CGFloat = 80
+        let ballWindowSize = FloatingPanelConstants.ballSize
 
         // 核心修复：优先使用之前保存的 ballPosition，防止边缘漂移
         let targetCenter = focusProvider.ballPosition != .zero ? focusProvider.ballPosition : CGPoint(x: currentFrame.midX, y: currentFrame.midY)
@@ -887,8 +882,8 @@ final class FloatingPanelController {
         focusProvider.isRestoring = true
 
         // 标准尺寸
-        let defaultWidth: CGFloat = 520
-        let defaultHeight: CGFloat = 640
+        let defaultWidth = FloatingPanelConstants.defaultWidth
+        let defaultHeight = FloatingPanelConstants.defaultHeight
 
         var targetWidth = defaultWidth
         var targetHeight = defaultHeight

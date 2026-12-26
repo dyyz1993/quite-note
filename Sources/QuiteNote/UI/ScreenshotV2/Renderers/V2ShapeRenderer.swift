@@ -26,10 +26,6 @@ struct ShapeRenderer: ElementRenderer {
         }
     }
 
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .rectangle || tool == .circle || tool == .line || tool == .dashedLine
-    }
-
     // MARK: - Private Rendering Methods
 
     private func renderRectangle(

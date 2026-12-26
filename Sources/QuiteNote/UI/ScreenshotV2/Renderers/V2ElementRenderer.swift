@@ -14,28 +14,15 @@ protocol ElementRenderer {
         in context: inout GraphicsContext,
         config: RendererConfig
     )
-
-    /// 判断是否支持该工具类型
-    static func supports(_ tool: AnnotationTool) -> Bool
 }
 
 // MARK: - Renderer Configuration
 
 /// 渲染器配置
 struct RendererConfig {
-    let imageSize: CGSize
     let canvasSize: CGSize
     let baseImage: NSImage?
     let selectionArea: CGRect?  // ✨ 选区信息（用于放大镜等元素）
-
-    static func empty(canvasSize: CGSize) -> RendererConfig {
-        return RendererConfig(
-            imageSize: .zero,
-            canvasSize: canvasSize,
-            baseImage: nil,
-            selectionArea: nil
-        )
-    }
 }
 
 // MARK: - Renderer Factory
@@ -73,8 +60,4 @@ private struct SelectionRenderer: ElementRenderer {
         in context: inout GraphicsContext,
         config: RendererConfig
     ) {}
-
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        tool == .cursor
-    }
 }

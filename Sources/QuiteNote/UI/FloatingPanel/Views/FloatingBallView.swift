@@ -32,7 +32,7 @@ struct FloatingBallView: View {
             // 浮球窗口固定 80x80pt，再大就贴到窗口边缘被裁）
             Circle()
                 .stroke(Color.themeGreen400, lineWidth: 2)
-                .frame(width: 56, height: 56)
+                .frame(width: FloatingPanelConstants.ballDiameter, height: FloatingPanelConstants.ballDiameter)
                 .scaleEffect(rippleExpanded ? 1.4 : 1.0)
                 .opacity(rippleVisible ? 0.6 : 0)
                 .allowsHitTesting(false)
@@ -50,7 +50,7 @@ struct FloatingBallView: View {
             // Main Ball - refined size 56
             Circle()
                 .fill(ballBackgroundColor.opacity(isIdle ? 0.8 : 1.0))
-                .frame(width: 56, height: 56)
+                .frame(width: FloatingPanelConstants.ballDiameter, height: FloatingPanelConstants.ballDiameter)
                 .scaleEffect(isTargeted ? 1.1 : 1.0)
                 .shadow(color: Color.themeShadowBall, radius: 6, x: 0, y: 3)
                 .overlay(
@@ -87,7 +87,7 @@ struct FloatingBallView: View {
             .offset(y: iconOffset)
             .scaleEffect(isTargeted ? 1.2 : 1.0)
         }
-        .frame(width: 80, height: 80) // Container matches window size
+        .frame(width: FloatingPanelConstants.ballSize, height: FloatingPanelConstants.ballSize) // Container matches window size
         .contentShape(Circle())
         .onDrop(of: [.item, .fileURL, .text, .url], isTargeted: $isTargeted) { providers in
             // 使用统一的拖拽解析器
