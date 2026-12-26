@@ -12,7 +12,6 @@ struct RecordCardView: View, Equatable {
     @State private var isDragging = false // 新增：是否正在拖拽中
     @State private var showOriginalContent = false
     @State private var showContent = false // 控制内容延迟显示
-    @State private var showFullContent = false // 控制是否显示完整内容
     @State private var thumbnailHoverTask: Task<Void, Never>? = nil // 新增：缩略图悬停延迟任务
 
     // 删除撤回逻辑

@@ -5,7 +5,6 @@ struct FileSettingsTab: View {
     @ObservedObject var store: RecordStore
     @State private var stats: StorageStats = .empty
     @State private var preferredEditor: String = "System Default"
-    @State private var showResetConfirm = false
     
     @State private var isRefreshing = false
     

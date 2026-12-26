@@ -1,18 +1,5 @@
 import SwiftUI
 
-// MARK: - Tailwind Color Mapping (Exact RGBA values from note.jsx)
-//
-// This file provides a complete mapping from Tailwind CSS color names to
-// exact RGBA values used in the note.jsx React component, converted for SwiftUI.
-//
-// Usage:
-//   Color.themeGray900    // Background color (bg-gray-900/90)
-//   Color.themeBlue500    // Primary accent (blue-500)
-//   Color.themePurple500  // AI summary color (purple-500)
-//   Color.themeGreen500   // Success state (green-500)
-//   Color.themeRed500     // Error state (red-500)
-//   Color.themeYellow500  // Warning/hardware (yellow-500)
-
 extension Color {
     // Gray Scale (Tailwind 900-100)
     static let themeDeepBlue = Color(red: 13/255, green: 17/255, blue: 28/255)    // #0D111C (深色背景)
@@ -43,7 +30,6 @@ extension Color {
     static let themeGreen600 = Color(red: 22/255, green: 163/255, blue: 74/255)   // #16A34A (green-600)
     static let themeGreen500 = Color(red: 34/255, green: 197/255, blue: 94/255)   // #22C55E (green-500)
     static let themeGreen400 = Color(red: 74/255, green: 222/255, blue: 128/255)  // #4ADE80 (green-400)
-    static let themeGreen300 = Color(red: 132/255, green: 255/255, blue: 173/255) // #84FFAD (green-300)
 
     // Red Scale (错误/删除)
     static let themeRed600 = Color(red: 185/255, green: 28/255, blue: 28/255)     // #B91C1C (red-600)
@@ -58,23 +44,17 @@ extension Color {
     static let themeYellow300 = Color(red: 253/255, green: 230/255, blue: 138/255) // #FDE68A (yellow-300)
 
     // Orange Scale (便签专用)
-    static let themeOrange600 = Color(red: 234/255, green: 88/255, blue: 12/255)   // #EA580C (orange-600)
     static let themeOrange500 = Color(red: 249/255, green: 115/255, blue: 22/255)  // #F97316 (orange-500)
     static let themeOrange400 = Color(red: 251/255, green: 146/255, blue: 60/255)  // #FB923C (orange-400)
-    static let themeOrange300 = Color(red: 253/255, green: 186/255, blue: 116/255) // #FDBA74 (orange-300)
 
     // Transparent variants (Tailwind bg-white/5, border-white/10, etc.)
     static let themeWhite5  = Color.white.opacity(0.02)   // bg-white/5
     static let themeWhite10 = Color.white.opacity(0.04)   // bg-white/10
     static let themeWhite20 = Color.white.opacity(0.08)   // bg-white/20
     static let themeWhite30 = Color.white.opacity(0.12)   // bg-white/30
-    static let themeWhite50 = Color.white.opacity(0.20)   // bg-white/50
-    static let themeWhite80 = Color.white.opacity(0.32)   // bg-white/80
-    static let themeWhite90 = Color.white.opacity(0.36)   // bg-white/90
 
     // Black transparent
     static let themeBlack20 = Color.black.opacity(0.20)   // bg-black/20
-    static let themeBlack30 = Color.black.opacity(0.30)   // bg-black/30
     static let themeBlack40 = Color.black.opacity(0.40)   // bg-black/40
     static let themeBlack50 = Color.black.opacity(0.50)   // bg-black/50
 
@@ -84,7 +64,6 @@ extension Color {
     static let themeBorder       = themeWhite10          // border-white/10
     static let themeBorderSubtle = themeWhite5           // border-white/5 (subtle borders)
     static let themeItem         = themeWhite5           // bg-white/5 (items)
-    static let themeHover        = themeWhite20          // hover:bg-white/10
     static let themeInput        = themeBlack40          // bg-black/40 (inputs)
     static let themePanel        = themeBlack20          // bg-black/20 (sidebars/panels)
     static let themeTextPrimary  = themeGray200          // text-gray-200
@@ -131,9 +110,6 @@ extension Color {
     /// 激活状态 - 蓝色半透明
     static let themeActive = Color.themeBlue500.opacity(0.2)
 
-    /// 禁用状态 - 低对比度
-    static let themeDisabled = Color.themeGray500.opacity(0.5)
-
     /// 聚焦状态 - 边框高亮
     static let themeFocused = Color.themeBlue500.opacity(0.3)
 
@@ -165,9 +141,6 @@ extension Color {
 
     /// 状态 - 空闲
     static let themeStatusIdle = Color.themeBlue400.opacity(0.7)
-
-    /// 状态 - 加载中
-    static let themeStatusLoading = Color.themePurple500
 
     /// 状态 - 成功
     static let themeStatusSuccess = Color.themeGreen500
