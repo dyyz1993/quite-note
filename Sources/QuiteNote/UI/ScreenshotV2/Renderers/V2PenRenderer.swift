@@ -12,8 +12,4 @@ struct PenRenderer: ElementRenderer {
         let path = Path { p in p.addLines(element.points) }
         context.stroke(path, with: .color(element.color), lineWidth: element.lineWidth)
     }
-
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .pen
-    }
 }

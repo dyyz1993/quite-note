@@ -42,10 +42,6 @@ struct MagnifierRenderer: ElementRenderer {
         )
     }
 
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .magnifier
-    }
-
     /// 限制放大镜位置在选区或画布内
     private func constrainedMagnifierPosition(_ position: CGPoint, radius: CGFloat, in config: RendererConfig) -> CGPoint {
         let bounds: CGRect

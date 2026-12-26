@@ -26,8 +26,4 @@ struct V2TextRenderer: ElementRenderer {
                                       containerWidth: containerWidth, in: cg, origin: origin)
         }
     }
-
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .text
-    }
 }

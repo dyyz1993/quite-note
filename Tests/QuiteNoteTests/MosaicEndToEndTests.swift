@@ -56,7 +56,6 @@ final class MosaicEndToEndTests: XCTestCase {
                         element: element,
                         in: &context,
                         config: RendererConfig(
-                            imageSize: size,
                             canvasSize: size,
                             baseImage: baseImage,
                             selectionArea: nil

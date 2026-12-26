@@ -4,7 +4,6 @@ import SwiftUI
 /// ⚠️ 符合架构设计：只负责渲染，事件由 Layer 3 处理
 struct V2AnnotationCanvas: View {
     @ObservedObject var stateManager: V2PrimaryScreenStateManager
-    let canvasSize: CGSize
     let baseImage: NSImage?
     var isExporting: Bool = false // ✨ 新增：是否处于导出模式（导出时隐藏选择框等辅助 UI）
 
@@ -43,7 +42,6 @@ struct V2AnnotationCanvas: View {
             element: element,
             in: &context,
             config: RendererConfig(
-                imageSize: baseImage?.size ?? .zero,
                 canvasSize: size,
                 baseImage: baseImage,
                 selectionArea: stateManager.selectedArea
@@ -53,7 +51,6 @@ struct V2AnnotationCanvas: View {
         // ✨ 仅在非导出模式下显示选中框和手柄
         if !isExporting && element.id == stateManager.selectedElementId && stateManager.selectedTool == .cursor {
             let baseRect = elementBoundingRect(element, config: RendererConfig(
-                imageSize: baseImage?.size ?? .zero,
                 canvasSize: size,
                 baseImage: baseImage,
                 selectionArea: stateManager.selectedArea

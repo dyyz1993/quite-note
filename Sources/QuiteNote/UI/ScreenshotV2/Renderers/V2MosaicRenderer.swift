@@ -17,10 +17,6 @@ struct MosaicRenderer: ElementRenderer {
         drawMosaic(in: rect, in: &context, size: config.canvasSize, image: image, intensity: element.fontSize)
     }
 
-    static func supports(_ tool: AnnotationTool) -> Bool {
-        return tool == .mosaic
-    }
-
     /// 计算马赛克采样区域在 CGImage 像素坐标系中的裁剪矩形
     /// - Parameters:
     ///   - rect: 画布坐标系（SwiftUI，左上角原点）中的马赛克区域

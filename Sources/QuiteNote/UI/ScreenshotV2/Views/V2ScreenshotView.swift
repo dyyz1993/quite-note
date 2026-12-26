@@ -36,7 +36,6 @@ struct V2ScreenshotView: View {
     @State private var initialSelectionForMove: CGRect?
     @State private var isMovingSelection: Bool = false
     @State private var activeHandle: SelectionHandle? = nil
-    @State private var currentCursor: NSCursor = .arrow
 
     @State private var mouseLocation: CGPoint = .zero
     @State private var hasMouseMoved: Bool = false // 记录鼠标是否移动过
@@ -90,13 +89,6 @@ struct V2ScreenshotView: View {
         return !isCurrentlyPrimary
     }
     
-    /// 供外部（HostingView.hitTest 等热路径）使用的调试日志入口。
-    /// 必须是无状态静态函数：带视图状态的闭包会在每个鼠标事件上改 @State，
-    /// 触发整棵 1400 行视图失效重算（截图拖选/悬停卡顿的元凶）。
-    static func debugLog(_ message: String) {
-        v2Logger.debug("\(message, privacy: .public)")
-    }
-
     private func addLog(_ message: String) {
         // 只落盘不改视图状态：改 @State 会整树失效重算
         v2Logger.debug("Screen \(screenIndex): \(message, privacy: .public)")
@@ -278,7 +270,6 @@ struct V2ScreenshotView: View {
             // 获取全屏标注图层
             let exportCanvas = V2AnnotationCanvas(
                 stateManager: primaryScreenManager,
-                canvasSize: screenSize,
                 baseImage: snapshot,
                 isExporting: true
             )
@@ -1357,7 +1348,6 @@ struct V2ScreenshotView: View {
                 // 1. Canvas 渲染已有的非文本元素（或所有元素）
                 V2AnnotationCanvas(
                     stateManager: primaryScreenManager,
-                    canvasSize: screenSize,
                     baseImage: snapshot
                 )
                 .zIndex(20)
