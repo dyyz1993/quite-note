@@ -6,6 +6,12 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: 'full 跑完整冒烟，inspect 仅检查测试机窗口（不截图、不操作）'
+        type: choice
+        default: full
+        options: [full, inspect]
 
 permissions:
   contents: read
@@ -14,7 +20,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: ui-smoke-${{ github.ref }}
+  group: ui-smoke-${{ inputs.operation == 'inspect' && 'inspect' || github.ref }}
   cancel-in-progress: true
 
 # 两个 job 跑在两种地方（2026-12-24 起）：
@@ -33,7 +39,9 @@ jobs:
     outputs:
       artifact: ${{ steps.package.outputs.artifact }}
     # fork 的 PR 拿不到签名证书（secrets），这个 job 只会在导入证书那一步失败——干脆不跑
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'workflow_dispatch' || inputs.operation != 'inspect')
     steps:
       - uses: actions/checkout@v4
 
@@ -119,19 +127,30 @@ jobs:
           if-no-files-found: error
 
   remote-ui-smoke:
-    name: Local UI Smoke on Dedicated Mac
+    name: ${{ inputs.operation == 'inspect' && 'Inspect dedicated Mac (no UI smoke)' || 'Local UI Smoke on Dedicated Mac' }}
     needs: build-dev-artifact
     runs-on: [self-hosted, quitenote-ui]
     # 两个条件都要满足：fork 的 PR 不能上自托管 runner；仓库变量 UI_SMOKE_ENABLED 是 "true"
     # （测试机的 runner 登记好之后才开，否则这个 job 排了也没人接。见文件头的说明）
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.UI_SMOKE_ENABLED == 'true'
+    if: >-
+      !cancelled() && vars.UI_SMOKE_ENABLED == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.build-dev-artifact.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'inspect'))
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # 仅手动预检。没有应用包时不能进入下面的真机交互、截图、上传或清理步骤。
+      - name: Inspect Finder window counts without capturing the desktop
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'inspect'
+        run: '"$HOME/Desktop/QuitenoteRunnerPython.app/Contents/MacOS/Python" tools/ui-smoke/inspect_finder.py'
 
       # 测试机有人在用就不跑：冒烟会接管整块屏幕，整屏截图还会传到公开仓库（2026-12-03 实锤：
       # 有人在上面聊微信，一次手工冒烟把聊天窗口拍了进去）。被拦下时 job 失败并写明原因，
       # 等机器空出来 `gh run rerun <id> --failed` 只重跑这个 job
       - name: Refuse to run while the test Mac is in use
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           set +e
           OUT="$("$HOME/Desktop/QuitenoteRunnerPython.app/Contents/MacOS/Python" tools/ui-smoke/check_host_idle.py --json 2>&1)"
@@ -143,9 +162,11 @@ jobs:
           fi
 
       - name: Test screenshot evidence tooling
+        if: needs.build-dev-artifact.result == 'success'
         run: python3 -m unittest discover -s tools/ui-smoke -p 'test_*.py' -v
 
       - name: 取产物
+        if: needs.build-dev-artifact.result == 'success'
         # 以前先找构建机经局域网拷过来的副本、找不到才从 GitHub 下载；现在构建在托管 runner 上，
         # 没有局域网副本这一说了。两个分支都留着：哪天又在局域网里交接，不用再改这里
         id: fetch
@@ -164,13 +185,14 @@ jobs:
           fi
 
       - uses: actions/download-artifact@v4
-        if: steps.fetch.outputs.source != 'lan'
+        if: steps.fetch.outputs.source != 'lan' && needs.build-dev-artifact.result == 'success'
         with:
           pattern: QuiteNoteDev-*.zip
           merge-multiple: true
           path: ${{ runner.temp }}/ui-artifact
 
       - name: Verify artifact
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           ARTIFACT="$(find "$RUNNER_TEMP/ui-artifact" -maxdepth 1 -name 'QuiteNoteDev-*.zip' -print -quit)"
           [[ -n "$ARTIFACT" ]] || { echo "Dev artifact was not downloaded" >&2; exit 2; }
@@ -180,9 +202,11 @@ jobs:
           echo "UI_ARTIFACT=$ARTIFACT" >> "$GITHUB_ENV"
 
       - name: Update GUI smoke launcher
+        if: needs.build-dev-artifact.result == 'success'
         run: ./tools/ui-smoke/install-quitenote-gui-launcher.sh
 
       - name: Run UI smoke from prebuilt artifact
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           ./tools/ui-smoke/run_ui_smoke.sh \
             --local-artifact "$UI_ARTIFACT" \
@@ -191,10 +215,12 @@ jobs:
             --ui-python "$HOME/Desktop/QuitenoteRunnerPython.app/Contents/MacOS/Python"
 
       - name: Check GUI launcher service
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           pgrep -f "[g]ui_smoke_launcher.py" >/dev/null
 
       - name: Compose screenshot timeline
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           RUN_DIR="$(find tools/ui-smoke/runs -maxdepth 1 -type d -name 'ui-*' -print -quit)"
           [[ -n "$RUN_DIR" ]] || { echo "UI run directory missing" >&2; exit 2; }
@@ -203,13 +229,14 @@ jobs:
           fi
 
       - name: Require visual evidence
+        if: needs.build-dev-artifact.result == 'success'
         run: |
           RUN_DIR="$(find tools/ui-smoke/runs -maxdepth 1 -type d -name 'ui-*' -print -quit)"
           [[ -n "$RUN_DIR" ]] || { echo "UI run directory missing" >&2; exit 2; }
           python3 tools/ui-smoke/validate_evidence.py "$RUN_DIR"
 
       - name: Upload UI evidence
-        if: always()
+        if: always() && needs.build-dev-artifact.result == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: QuiteNoteUI-${{ github.sha }}
@@ -238,7 +265,7 @@ jobs:
       # 2026-12-03 停掉并移除（32 份 × ~100 MB 把 Pages 顶到 2.96 GB，标称上限 1 GB，而 appcast
       # 也托管在同一个 Pages 上）。GitHub 的产物保留只按天算，没有"按份数保留"的设置
       - name: Prune old UI evidence artifacts (keep latest 5)
-        if: always()
+        if: always() && needs.build-dev-artifact.result == 'success'
         # 收口失败不影响冒烟结论；但"跳过"和"成功"同色，改过这一步要读日志确认真的删了
         continue-on-error: true
         env:
