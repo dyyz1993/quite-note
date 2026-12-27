@@ -1,40 +1,16 @@
-import CoreData
 import QuiteNoteSharedStorage
 import XCTest
 @testable import QuiteNote
 
 final class ClipboardHistoryStoreRegressionTests: XCTestCase {
-    private func makePersistence() -> ClipboardHistoryPersistence {
-        TestStorageIsolation.activate
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("quitenote-history-store-regression-\(UUID().uuidString)", isDirectory: true)
-        let persistence = ClipboardHistoryPersistence(
-            databaseURL: root.appendingPathComponent("ClipboardHistory.sqlite")
-        )
-        addTeardownBlock {
-            // Finish queued context work, close SQLite through Core Data, then
-            // remove the files. Unlinking an open WAL store causes later I/O errors.
-            let context = persistence.context
-            await context.perform(schedule: .enqueued) { context.reset() }
-            let coordinator = persistence.container.persistentStoreCoordinator
-            try coordinator.performAndWait {
-                for store in coordinator.persistentStores {
-                    try coordinator.remove(store)
-                }
-            }
-            try FileManager.default.removeItem(at: root)
-        }
-        return persistence
-    }
-
     @MainActor
     func testSameHashAcrossTypesDoesNotOverwriteLoadedEntry() {
-        TestStorageIsolation.activate
+        let persistence = TestStorageIsolation.makeClipboardPersistence(for: self)
         let prefs = PreferencesManager.shared
         let savedMaxEntries = prefs.clipboardMaxEntries
         prefs.setClipboardMaxEntries(500)
         defer { prefs.setClipboardMaxEntries(savedMaxEntries) }
-        let store = ClipboardHistoryStore(persistence: makePersistence())
+        let store = ClipboardHistoryStore(persistence: persistence)
         let text = ClipboardEntry(type: .text, plainText: "/tmp/example.txt", contentHash: "same-hash")
         let file = ClipboardEntry(type: .file, plainText: "/tmp/example.txt", contentHash: "same-hash")
 
@@ -54,7 +30,7 @@ final class ClipboardHistoryStoreRegressionTests: XCTestCase {
 
     @MainActor
     func testLoadedStoreIsReleasedWhenItsLastOwnerGoesAway() {
-        let persistence = makePersistence()
+        let persistence = TestStorageIsolation.makeClipboardPersistence(for: self)
         weak var releasedStore: ClipboardHistoryStore?
 
         autoreleasepool {

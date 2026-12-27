@@ -12,6 +12,30 @@ enum TestStorageIsolation {
         setenv("QN_TEST_STORAGE_ROOT", root, 1)
         print("🧪 测试存储隔离已激活: \(root)")
     }()
+
+    /// 每个需要写入的用例独占一份 SQLite，避免清空其他用例的剪贴板历史。
+    static func makeClipboardPersistence(for testCase: XCTestCase) -> ClipboardHistoryPersistence {
+        activate
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qn-clipboard-test-\(UUID().uuidString)", isDirectory: true)
+        let persistence = ClipboardHistoryPersistence(
+            databaseURL: root.appendingPathComponent("ClipboardHistory.sqlite")
+        )
+        testCase.addTeardownBlock {
+            // Finish queued context work, close SQLite through Core Data, then
+            // remove the files. Unlinking an open WAL store causes later I/O errors.
+            let context = persistence.context
+            await context.perform(schedule: .enqueued) { context.reset() }
+            let coordinator = persistence.container.persistentStoreCoordinator
+            try coordinator.performAndWait {
+                for store in coordinator.persistentStores {
+                    try coordinator.remove(store)
+                }
+            }
+            try FileManager.default.removeItem(at: root)
+        }
+        return persistence
+    }
 }
 
 /// 守卫测试：确保测试进程中的所有存储都落在隔离目录，绝不触碰真实生产数据
