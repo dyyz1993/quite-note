@@ -233,23 +233,15 @@ struct SettingsOverlayView: View {
                 Button(action: {
                     feedbackModel.sendFeedback(entry: "prefs")
                 }) {
-                    HStack(spacing: 8) {
-                        if feedbackModel.sending {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            LucideView(name: .upload, size: 16, color: .white)
-                        }
-                        Text(feedbackModel.sending ? "发送中…" : "发送反馈")
-                    }
-                    .font(.themeBody)
-                    .fontWeight(.medium)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(feedbackModel.canSubmit ? Color.themeBlue600 : Color.themeGray600)
-                    .cornerRadius(10)
-                    .shadow(color: feedbackModel.canSubmit ? Color.themeShadowBlue : .clear, radius: 8, y: 4)
+                    FeedbackSubmitLabel(sending: feedbackModel.sending, spacing: 8, iconSize: 16)
+                        .font(.themeBody)
+                        .fontWeight(.medium)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(feedbackModel.canSubmit ? Color.themeBlue600 : Color.themeGray600)
+                        .cornerRadius(10)
+                        .shadow(color: feedbackModel.canSubmit ? Color.themeShadowBlue : .clear, radius: 8, y: 4)
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
