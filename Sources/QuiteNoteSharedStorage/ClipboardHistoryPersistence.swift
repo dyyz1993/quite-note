@@ -16,22 +16,8 @@ public final class ClipboardHistoryPersistence {
     /// Store load/migration failure description; nil means the SQLite store opened.
     public private(set) var storageLoadErrorDescription: String?
 
-    public init() {
-        let model = Self.makeModel()
-        container = NSPersistentContainer(name: "ClipboardHistory", managedObjectModel: model)
-        let databaseURL = Self.defaultDatabaseURL()
-        storeURL = databaseURL
-
-        try? FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let desc = NSPersistentStoreDescription(url: databaseURL)
-        desc.setOption(true as NSNumber, forKey: NSPersistentHistoryTrackingKey)
-        desc.setOption(true as NSNumber, forKey: NSPersistentStoreRemoteChangeNotificationPostOptionKey)
-        desc.shouldMigrateStoreAutomatically = true
-        desc.shouldInferMappingModelAutomatically = true
-        container.persistentStoreDescriptions = [desc]
-        loadStores()
-        container.viewContext.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
-        container.viewContext.automaticallyMergesChangesFromParent = true
+    public convenience init() {
+        self.init(databaseURL: Self.defaultDatabaseURL())
     }
 
     public init(databaseURL: URL) {

@@ -1,5 +1,7 @@
 import XCTest
 import AppKit
+import CoreData
+import QuiteNoteSharedStorage
 @testable import QuiteNote
 
 /// 数据隔离红线：测试进程启动时把存储根重定向到临时目录
@@ -18,6 +20,32 @@ final class StorageIsolationTests: XCTestCase {
     override func setUp() {
         super.setUp()
         TestStorageIsolation.activate
+    }
+
+    func testClipboardHistoryOpensItsOwnStoreInTestRoot() throws {
+        let root = try XCTUnwrap(ProcessInfo.processInfo.environment["QN_TEST_STORAGE_ROOT"])
+        let history = ClipboardHistoryPersistence.shared
+        XCTAssertNil(history.storageLoadErrorDescription)
+        let stores = history.container.persistentStoreCoordinator.persistentStores
+        XCTAssertEqual(stores.count, 1)
+        let url = try XCTUnwrap(stores.first?.url).resolvingSymlinksInPath()
+        XCTAssertEqual(url, history.storeURL.resolvingSymlinksInPath())
+        let expectedRoot = URL(fileURLWithPath: root).resolvingSymlinksInPath()
+        XCTAssertEqual(url.deletingLastPathComponent().path, expectedRoot.path)
+        XCTAssertTrue(["ClipboardHistory.sqlite", "ClipboardHistory-Debug.sqlite"].contains(url.lastPathComponent))
+    }
+
+    func testClipboardHistoryKeepsMigrationAndCrossProcessUpdatesEnabled() throws {
+        let history = ClipboardHistoryPersistence.shared
+        let description = try XCTUnwrap(history.container.persistentStoreDescriptions.first)
+        XCTAssertTrue(description.shouldMigrateStoreAutomatically)
+        XCTAssertTrue(description.shouldInferMappingModelAutomatically)
+        for key in [NSPersistentHistoryTrackingKey, NSPersistentStoreRemoteChangeNotificationPostOptionKey] {
+            XCTAssertEqual((description.options[key] as? NSNumber)?.boolValue, true, key)
+        }
+        XCTAssertTrue(history.context.automaticallyMergesChangesFromParent)
+        let policy = try XCTUnwrap(history.context.mergePolicy as? NSMergePolicy)
+        XCTAssertEqual(policy.mergeType, .mergeByPropertyObjectTrumpMergePolicyType)
     }
 
     func testFileCoordinatorUsesIsolatedRoot() {
