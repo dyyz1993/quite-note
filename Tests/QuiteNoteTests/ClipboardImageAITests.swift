@@ -5,60 +5,6 @@ import QuiteNoteSharedStorage
 /// 图片“剪贴板历史 → 闪记 → AI 提炼”的关键行为：
 /// OCR 文本是图片参与普通文本提炼的唯一输入；无 OCR 文本绝不发空内容给模型。
 final class ClipboardImageAITests: XCTestCase {
-    private final class RoutingSpyAIService: AIServiceProtocol {
-        var imageContextIDs: [String] = []
-        var textContextIDs: [String] = []
-
-        func summarize(
-            contextId: String?,
-            titleLimit: Int,
-            summaryLimit: Int,
-            content: String,
-            existingTags: [String],
-            completion: @escaping (Result<SummaryResult, Error>) -> Void
-        ) {
-            textContextIDs.append(contextId ?? "")
-            completion(.failure(NSError(domain: "test", code: 1)))
-        }
-
-        func summarize(
-            contextId: String?,
-            titleLimit: Int,
-            summaryLimit: Int,
-            content: String,
-            existingTags: [String],
-            systemPrompt: String?,
-            userPrompt: String?,
-            completion: @escaping (Result<SummaryResult, Error>) -> Void
-        ) {
-            textContextIDs.append(contextId ?? "")
-            completion(.failure(NSError(domain: "test", code: 1)))
-        }
-
-        func summarizeSingle(
-            contextId: String?,
-            _ content: String,
-            existingTags: [String],
-            completion: @escaping (Result<SummaryResult, Error>) -> Void
-        ) {
-            textContextIDs.append(contextId ?? "")
-            completion(.failure(NSError(domain: "test", code: 1)))
-        }
-
-        func summarizeImage(
-            contextId: String?,
-            titleLimit: Int,
-            summaryLimit: Int,
-            content: String,
-            imagePath: String,
-            existingTags: [String],
-            completion: @escaping (Result<SummaryResult, Error>) -> Void
-        ) {
-            imageContextIDs.append(contextId ?? "")
-            completion(.failure(NSError(domain: "test", code: 2)))
-        }
-    }
-
     override func setUp() {
         super.setUp()
         TestStorageIsolation.activate
