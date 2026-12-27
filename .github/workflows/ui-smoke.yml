@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: 'full 跑完整冒烟，inspect 仅检查测试机窗口（不截图、不操作）'
+        description: 'full 完整冒烟，inspect 只读预检，minimize 仅收起空闲测试机的单个普通访达窗口'
         type: choice
         default: full
-        options: [full, inspect]
+        options: [full, inspect, minimize]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: ui-smoke-${{ inputs.operation == 'inspect' && 'inspect' || github.ref }}
+  group: ui-smoke-${{ (inputs.operation == 'inspect' || inputs.operation == 'minimize') && 'inspect' || github.ref }}
   cancel-in-progress: true
 
 # 两个 job 跑在两种地方（2026-12-24 起）：
@@ -41,7 +41,7 @@ jobs:
     # fork 的 PR 拿不到签名证书（secrets），这个 job 只会在导入证书那一步失败——干脆不跑
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'workflow_dispatch' || inputs.operation != 'inspect')
+      (github.event_name != 'workflow_dispatch' || (inputs.operation != 'inspect' && inputs.operation != 'minimize'))
     steps:
       - uses: actions/checkout@v4
 
@@ -127,7 +127,7 @@ jobs:
           if-no-files-found: error
 
   remote-ui-smoke:
-    name: ${{ inputs.operation == 'inspect' && 'Inspect dedicated Mac (no UI smoke)' || 'Local UI Smoke on Dedicated Mac' }}
+    name: ${{ (inputs.operation == 'inspect' || inputs.operation == 'minimize') && 'Test Mac preflight (no UI smoke)' || 'Local UI Smoke on Dedicated Mac' }}
     needs: build-dev-artifact
     runs-on: [self-hosted, quitenote-ui]
     # 两个条件都要满足：fork 的 PR 不能上自托管 runner；仓库变量 UI_SMOKE_ENABLED 是 "true"
@@ -135,23 +135,28 @@ jobs:
     if: >-
       !cancelled() && vars.UI_SMOKE_ENABLED == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.build-dev-artifact.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'inspect'))
+      (needs.build-dev-artifact.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.operation == 'inspect' || inputs.operation == 'minimize')))
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       # 仅手动预检。没有应用包时不能进入下面的真机交互、截图、上传或清理步骤。
-      - name: Inspect Finder window counts without capturing the desktop
-        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'inspect'
+      - name: Finder preflight without capturing the desktop
+        if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'inspect' || inputs.operation == 'minimize')
         timeout-minutes: 2
+        env:
+          OPERATION: ${{ inputs.operation }}
         run: |
           # 与冒烟相同，由既有 GUI 应用在登录会话运行，绝不申请新权限。
           REPORT="$(mktemp "$RUNNER_TEMP/inspect-finder.XXXXXX")"
           open -g -n -W "$HOME/Desktop/QuitenoteRunnerPython.app" --args \
-            "$GITHUB_WORKSPACE/tools/ui-smoke/inspect_finder.py" "$REPORT"
+            "$GITHUB_WORKSPACE/tools/ui-smoke/inspect_finder.py" "$REPORT" "$OPERATION"
           test -s "$REPORT"
           cat "$REPORT"
+          if [[ "$OPERATION" == minimize ]]; then
+            python3 -c 'import json, sys; data = json.loads(open(sys.argv[1]).read().split(": ",1)[1]); sys.exit(0 if data.get("clear") else 1)' "$REPORT"
+          fi
 
       # 测试机有人在用就不跑：冒烟会接管整块屏幕，整屏截图还会传到公开仓库（2026-12-03 实锤：
       # 有人在上面聊微信，一次手工冒烟把聊天窗口拍了进去）。被拦下时 job 失败并写明原因，
