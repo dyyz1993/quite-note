@@ -144,7 +144,14 @@ jobs:
       # 仅手动预检。没有应用包时不能进入下面的真机交互、截图、上传或清理步骤。
       - name: Inspect Finder window counts without capturing the desktop
         if: github.event_name == 'workflow_dispatch' && inputs.operation == 'inspect'
-        run: '"$HOME/Desktop/QuitenoteRunnerPython.app/Contents/MacOS/Python" tools/ui-smoke/inspect_finder.py'
+        timeout-minutes: 2
+        run: |
+          # 与冒烟相同，由既有 GUI 应用在登录会话运行，绝不申请新权限。
+          REPORT="$(mktemp "$RUNNER_TEMP/inspect-finder.XXXXXX")"
+          open -g -n -W "$HOME/Desktop/QuitenoteRunnerPython.app" --args \
+            "$GITHUB_WORKSPACE/tools/ui-smoke/inspect_finder.py" "$REPORT"
+          test -s "$REPORT"
+          cat "$REPORT"
 
       # 测试机有人在用就不跑：冒烟会接管整块屏幕，整屏截图还会传到公开仓库（2026-12-03 实锤：
       # 有人在上面聊微信，一次手工冒烟把聊天窗口拍了进去）。被拦下时 job 失败并写明原因，

@@ -2,6 +2,8 @@
 """Manual idle-check diagnostics. Never request access, read titles or capture the screen."""
 
 import json
+import sys
+from pathlib import Path
 
 import check_host_idle as idle
 
@@ -55,4 +57,8 @@ def inspect():
 
 
 if __name__ == "__main__":
-    print("Window counts:", json.dumps(inspect(), sort_keys=True))
+    message = "Window counts: " + json.dumps(inspect(), sort_keys=True)
+    if len(sys.argv) == 1:
+        print(message)
+    else:
+        Path(sys.argv[1]).write_text(message + "\n")
