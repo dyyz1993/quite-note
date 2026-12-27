@@ -146,8 +146,9 @@ final class ClipRowNumberingTests: XCTestCase {
     }
 
     func test选中进度_正常与越界钳制() {
-        let store = ClipboardHistoryStore()
-        store.deleteAllForTesting()
+        // 不能依赖先运行的启动器测试启用隔离，商店版不编译那些测试。
+        let persistence = TestStorageIsolation.makeClipboardPersistence(for: self)
+        let store = ClipboardHistoryStore(persistence: persistence)
         (0..<3).forEach { store.insertOrUpdate(makeEntry($0)) }
         let vm = ClipboardHistoryViewModel()
         vm.bind(store: store)
