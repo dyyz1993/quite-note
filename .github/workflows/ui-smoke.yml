@@ -153,9 +153,10 @@ jobs:
           open -g -n -W "$HOME/Desktop/QuitenoteRunnerPython.app" --args \
             "$GITHUB_WORKSPACE/tools/ui-smoke/inspect_finder.py" "$REPORT" "$OPERATION"
           test -s "$REPORT"
+          printf "Window counts: "
           cat "$REPORT"
           if [[ "$OPERATION" == minimize ]]; then
-            python3 -c 'import json, sys; data = json.loads(open(sys.argv[1]).read().split(": ",1)[1]); sys.exit(0 if data.get("clear") else 1)' "$REPORT"
+            python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("clear") else 1)' "$REPORT"
           fi
 
       # 测试机有人在用就不跑：冒烟会接管整块屏幕，整屏截图还会传到公开仓库（2026-12-03 实锤：

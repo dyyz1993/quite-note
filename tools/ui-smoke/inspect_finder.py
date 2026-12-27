@@ -15,10 +15,12 @@ def finder_counts(windows, attribute):
     counts = dict(standard=0, minimized=0, other=0, modal=0, minimizable=0)
     candidates = []
     for window in windows:
-        if attribute(window, "AXMinimized"):
+        minimized = attribute(window, "AXMinimized")
+        if minimized:
             counts["minimized"] += 1
             continue
-        if (attribute(window, "AXModal") or attribute(window, "AXSheets")
+        modal = attribute(window, "AXModal")
+        if (modal or attribute(window, "AXSheets")
                 or attribute(window, "AXRole") == "AXSheet"
                 or attribute(window, "AXSubrole") in ("AXDialog", "AXSystemDialog")):
             counts["modal"] += 1
@@ -29,8 +31,9 @@ def finder_counts(windows, attribute):
             continue
         counts["standard"] += 1
         button = attribute(window, "AXMinimizeButton")
-        if (button and attribute(button, "AXEnabled") and not attribute(window, "AXFullScreen")
-                and attribute(window, "AXMinimized") == False and attribute(window, "AXModal") == False):
+        # A missing AX value is unknown, not an explicit false.
+        if (minimized is not None and modal is not None and button
+                and attribute(button, "AXEnabled") and not attribute(window, "AXFullScreen")):
             candidates.append(window)
     counts["minimizable"] = len(candidates)
     return counts, candidates
@@ -38,7 +41,7 @@ def finder_counts(windows, attribute):
 
 def matches_visible_window(windows, pid, frame):
     """Match AX and the single blocking CG window, without logging either frame."""
-    if not frame:
+    if not frame or len(frame) != 4:
         return False
     blocking = [w for w in windows if idle.foreign_windows(
         owners_allowed=idle.ALLOWED_OWNERS - FINDER_NAMES, enumerate_windows=lambda: [w])]
@@ -48,7 +51,8 @@ def matches_visible_window(windows, pid, frame):
     if window.get("kCGWindowOwnerPID") != pid or window.get("kCGWindowOwnerName") not in FINDER_NAMES:
         return False
     bounds = window["kCGWindowBounds"]
-    return all(abs(bounds[key] - value) <= 2 for key, value in zip(("X", "Y", "Width", "Height"), frame))
+    return all(key in bounds and abs(bounds[key] - value) <= 2
+               for key, value in zip(("X", "Y", "Width", "Height"), frame))
 
 
 def inspect(minimize=False):
@@ -94,7 +98,7 @@ def inspect(minimize=False):
 if __name__ == "__main__":
     minimize = sys.argv[2:] == ["minimize"]
     result = inspect(minimize)
-    message = "Window counts: " + json.dumps(result, sort_keys=True)
+    message = json.dumps(result, sort_keys=True)
     if len(sys.argv) == 1:
         print(message)
     else:

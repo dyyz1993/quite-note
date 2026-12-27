@@ -1,5 +1,7 @@
+import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import inspect_finder as inspect
 
@@ -47,3 +49,32 @@ class InspectFinderTests(unittest.TestCase):
         variants = [dict(standard, **change) for change in ({"AXModal": None}, {"AXMinimized": None},
                     {"AXFullScreen": True}, {"AXModal": True}, {"AXSheets": [1]}, {"AXSubrole": "AXDialog"})]
         self.assertEqual(inspect.finder_counts(variants, dict.get)[1], [])
+
+    def test_minimizing_requires_explicit_request_and_rechecks_idle_time(self):
+        target = {"AXRole": "AXWindow", "AXSubrole": "AXStandardWindow", "AXMinimized": False,
+                  "AXModal": False, "AXMinimizeButton": {"AXEnabled": True}}
+        owner = SimpleNamespace(bundleIdentifier=lambda: "com.apple.finder", processIdentifier=lambda: 50)
+        workspace = SimpleNamespace(frontmostApplication=lambda: owner)
+        driver = SimpleNamespace(pid=50, ax_window_elements=lambda: [target], bounding_frame=lambda w: (1, 2, 800, 500),
+                                 attribute=lambda key, window: window.get(key))
+        action = Mock(return_value=0)
+        modules = {
+            "AppKit": SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace)),
+            "ApplicationServices": SimpleNamespace(AXIsProcessTrusted=lambda: True, AXUIElementSetAttributeValue=action),
+            "computer_use_smoke": SimpleNamespace(AXDriver=lambda pid: driver),
+        }
+        win = dict(kCGWindowOwnerName="访达", kCGWindowOwnerPID=50, kCGWindowLayer=0,
+                   kCGWindowBounds=dict(X=1, Y=2, Width=800, Height=500))
+        for requested, last_idle, should_minimize in [(False, 120, False), (True, 2, False), (True, 120, True)]:
+            action.reset_mock()
+            with patch.dict(sys.modules, modules), patch.object(inspect.time, "sleep"), \
+                    patch.object(inspect.idle, "idle_seconds", side_effect=[120, last_idle]), \
+                    patch.object(inspect.idle, "kCGWindowListOptionOnScreenOnly", 1, create=True), \
+                    patch.object(inspect.idle, "kCGNullWindowID", 0, create=True), \
+                    patch.object(inspect.idle, "CGWindowListCopyWindowInfo", side_effect=[[win], [win], []]):
+                result = inspect.inspect(minimize=requested)
+            if should_minimize:
+                action.assert_called_once_with(target, "AXMinimized", True)
+                self.assertTrue(result["clear"])
+            else:
+                action.assert_not_called()
