@@ -201,9 +201,13 @@ struct V2FeedbackPanelView: View {
     var body: some View {
         VStack(spacing: 16) {
             previewBanner
-            kindSelector
-            textField
-            contactField
+            FeedbackKindPicker(selection: $model.kind)
+            FeedbackTextEditor(
+                text: $model.text,
+                placeholder: "遇到了什么问题？（bug / 需求 / 想法都可以，⌘V 可再贴图）",
+                minHeight: 110
+            )
+            FeedbackContactField(contact: $model.contact, placeholder: "联系方式（选填），便于我们回复你")
             diagnosticsToggle
             resultBanner
             Spacer(minLength: 0)
@@ -242,18 +246,9 @@ struct V2FeedbackPanelView: View {
                         .foregroundColor(.themeTextTertiary)
                 }
                 Spacer()
-                Button {
+                FeedbackRemoveAttachmentButton {
                     model.attachments.removeAll()
-                } label: {
-                    Text("✕")
-                        .font(.themeCaption)
-                        .foregroundColor(.themeTextTertiary)
-                        .frame(width: 24, height: 24)
-                        .background(Color.themeHoverLight)
-                        .clipShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
                 .help("不想带截图？点此移除")
             } else {
                 Text("截图已移除，将以纯文字反馈")
@@ -274,57 +269,6 @@ struct V2FeedbackPanelView: View {
 
     // MARK: 表单
 
-    private var kindSelector: some View {
-        HStack(spacing: 8) {
-            ForEach(FeedbackKind.allCases) { k in
-                Button {
-                    model.kind = k
-                } label: {
-                    Text(k.label)
-                        .font(.themeCaption)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(model.kind == k ? Color.themeBlue600 : Color.themeInput)
-                .cornerRadius(8)
-                .foregroundColor(model.kind == k ? .white : .themeTextSecondary)
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-            }
-            Spacer()
-        }
-    }
-
-    private var textField: some View {
-        ZStack(alignment: .topLeading) {
-            TextEditor(text: $model.text)
-                .font(.themeBody)
-                .foregroundColor(.themeTextPrimary)
-                .scrollContentBackground(.hidden)
-                .background(Color.themeInput)
-                .cornerRadius(8)
-                .frame(minHeight: 110)
-            if model.text.isEmpty {
-                Text("遇到了什么问题？（bug / 需求 / 想法都可以，⌘V 可再贴图）")
-                    .font(.themeBody)
-                    .foregroundColor(.themeTextTertiary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-
-    private var contactField: some View {
-        TextField("联系方式（选填），便于我们回复你", text: $model.contact)
-            .font(.themeBody)
-            .foregroundColor(.themeTextPrimary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.themeInput)
-            .cornerRadius(8)
-    }
-
     private var diagnosticsToggle: some View {
         ToggleRow(
             title: "附带运行日志",
@@ -338,16 +282,7 @@ struct V2FeedbackPanelView: View {
     @ViewBuilder
     private var resultBanner: some View {
         if let id = model.successID {
-            HStack(spacing: 8) {
-                Text("✅")
-                Text("已收到，感谢反馈！（编号 #\(id)）")
-                    .font(.themeBody)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.themeGreen600.opacity(0.15))
-            .cornerRadius(8)
-            .foregroundColor(.themeGreen400)
+            FeedbackSuccessBanner(id: id, padding: 10)
         }
         if let failureMessage = model.failureMessage {
             Text("⚠️ \(failureMessage)")
@@ -368,16 +303,8 @@ struct V2FeedbackPanelView: View {
             Button {
                 model.sendFeedback(entry: "screenshot")
             } label: {
-                HStack(spacing: 6) {
-                    if model.sending {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        LucideView(name: .upload, size: 14, color: .white)
-                    }
-                    Text(model.sending ? "发送中…" : "发送反馈")
-                }
-                .frame(minWidth: 110)
+                FeedbackSubmitLabel(sending: model.sending, spacing: 6, iconSize: 14)
+                    .frame(minWidth: 110)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!model.canSubmit)
