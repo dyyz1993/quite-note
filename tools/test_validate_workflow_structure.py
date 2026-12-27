@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import validate_workflow_structure as v  # noqa: E402
 
@@ -113,6 +115,21 @@ jobs:
         problems = self.check("name: [broken\n  - a: b\n")
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("解析不了", problems[0])
+
+    def test_preflight_is_manual_and_cannot_start_or_publish_a_smoke_run(self):
+        doc = yaml.safe_load((REPO / ".github/workflows/ui-smoke.yml").read_text(encoding="utf-8"))
+        # PyYAML 1.1 将未加引号的 on 解析为 True。
+        operation = doc.get("on", doc.get(True))["workflow_dispatch"]["inputs"]["operation"]
+        self.assertEqual(operation["default"], "full")
+        self.assertEqual(set(operation["options"]), {"full", "inspect", "minimize"})
+        steps = doc["jobs"]["remote-ui-smoke"]["steps"]
+        self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
+        self.assertIn("github.event_name == 'workflow_dispatch'", steps[1]["if"])
+        self.assertIn("inspect_finder.py", steps[1]["run"])
+        self.assertIn("check_host_idle.py", steps[2]["run"])
+        for step in steps[2:]:
+            with self.subTest(step=step.get("name", step.get("uses"))):
+                self.assertIn("needs.build-dev-artifact.result == 'success'", step["if"])
 
     def test_real_repository_is_clean(self):
         self.assertEqual(v.problems(REPO), [])
