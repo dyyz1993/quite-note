@@ -67,7 +67,11 @@ final class RecordAICOORDINATOR {
             record: record,
             existingTags: existingTags
         ) { [weak self] result in
-            self?.finishSummarization(record: record, result: result, completion: completion)
+            guard let self else { return }
+            self.isProcessing = false
+            DispatchQueue.main.async {
+                completion(RecordAIUpdate(result: result, recordTags: record.tags))
+            }
         }
     }
 
@@ -93,10 +97,9 @@ final class RecordAICOORDINATOR {
                 summaryLimit: summaryLimit,
                 content: record.content,
                 imagePath: imagePath,
-                existingTags: existingTags
-            ) { result in
-                completion(result)
-            }
+                existingTags: existingTags,
+                completion: completion
+            )
             return
         }
 
@@ -107,50 +110,9 @@ final class RecordAICOORDINATOR {
             content: record.content,
             existingTags: existingTags,
             systemPrompt: prefs.aiSystemPrompt,
-            userPrompt: prefs.aiUserPrompt
-        ) { result in
-            completion(result)
-        }
-    }
-
-    private func finishSummarization(
-        record: Record,
-        result: Result<SummaryResult, Error>,
-        completion: @escaping (RecordAIUpdate) -> Void
-    ) {
-        isProcessing = false
-        DispatchQueue.main.async {
-            switch result {
-            case .success(let s):
-                var finalTags = s.tags
-                if let aiTags = s.tags {
-                    let cleaned = aiTags.map { tag in
-                        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
-                    }
-                    finalTags = Array(Set(record.tags + cleaned)).sorted()
-                }
-
-                var finalKeywords = s.keywords
-                if let aiKeywords = s.keywords {
-                    let cleaned = aiKeywords.prefix(10).map { keyword in
-                        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
-                    }
-                    finalKeywords = Array(cleaned)
-                }
-
-                completion(.success(
-                    title: s.title,
-                    summary: s.summary,
-                    confidence: s.confidence,
-                    tags: finalTags,
-                    keywords: finalKeywords
-                ))
-            case .failure:
-                completion(.failure)
-            }
-        }
+            userPrompt: prefs.aiUserPrompt,
+            completion: completion
+        )
     }
 
     // MARK: - 批量处理
@@ -209,45 +171,13 @@ final class RecordAICOORDINATOR {
                         }
                     }
 
-                    switch result {
-                    case .success(let s):
-                        // 处理标签合并
-                        var finalTags: [String]? = s.tags
-                        if let aiTags = s.tags {
-                            let autoTags = record.tags
-                            // 确保 AI 生成的标签不带 #
-                            let cleanedAITags = aiTags.map { t -> String in
-                                let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
-                                return trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
-                            }
-                            finalTags = Array(Set(autoTags + cleanedAITags)).sorted()
-                        }
-
-                        // 处理关键词
-                        var finalKeywords: [String]? = s.keywords
-                        if let aiKeywords = s.keywords {
-                            let cleaned = aiKeywords.prefix(10).map { k -> String in
-                                let trimmed = k.trimmingCharacters(in: .whitespacesAndNewlines)
-                                return trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
-                            }
-                            finalKeywords = Array(cleaned)
-                        }
-
-                        progressHandler(index, record.id, record,
-                            .success(
-                                title: s.title,
-                                summary: s.summary,
-                                confidence: s.confidence,
-                                tags: finalTags,
-                                keywords: finalKeywords
-                            )
-                        )
+                    let update = RecordAIUpdate(result: result, recordTags: record.tags)
+                    progressHandler(index, record.id, record, update)
+                    if case .success = result {
                         Self.logger.info("批量处理记录 \(index) 成功")
-                    case .failure:
-                        progressHandler(index, record.id, record, .failure)
+                    } else {
                         Self.logger.info("批量处理记录 \(index) 失败")
                     }
-
                 }
             }
         }
@@ -298,4 +228,28 @@ enum RecordAIUpdate {
     case none
     case failure
     case success(title: String, summary: String, confidence: Double, tags: [String]?, keywords: [String]?)
+
+    /// 单条和批量共用清洗规则。nil 表示模型未返回该字段，写回时保留原值。
+    init(result: Result<SummaryResult, Error>, recordTags: [String]) {
+        guard case .success(let value) = result else {
+            self = .failure
+            return
+        }
+
+        let tags = value.tags.map { tags in
+            let cleaned = tags.map { tag in
+                let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+            }
+            return Array(Set(recordTags + cleaned)).sorted()
+        }
+        let keywords = value.keywords?.prefix(10).map { keyword in
+            let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
+        }
+        self = .success(
+            title: value.title, summary: value.summary, confidence: value.confidence,
+            tags: tags, keywords: keywords
+        )
+    }
 }

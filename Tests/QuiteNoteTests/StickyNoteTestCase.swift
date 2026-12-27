@@ -76,13 +76,14 @@ class StickyNoteTestCase: XCTestCase {
     /// 必须用它：共用的隔离库里还有别的测试类的记录，而且批量删除是后台异步执行的
     /// - Returns: store、它的数据访问层、数据库文件路径。注意：RecordStore 的首屏加载只弱引用自己，
     ///   store 没人持有就会在加载完成前被释放——用完后要通过 `withExtendedLifetime` 保住它
-    func makePrivateStore() -> (store: RecordStore, repository: RecordRepository, databaseURL: URL) {
+    func makePrivateStore(initialRecords: [Record] = []) -> (store: RecordStore, repository: RecordRepository, databaseURL: URL) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("qn-sticky-private-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         temporaryDirectories.append(directory)
         let databaseURL = directory.appendingPathComponent("QuiteNote.sqlite")
         let repository = RecordRepository(stack: CoreDataStack(databaseURL: databaseURL))
+        for record in initialRecords { XCTAssertNoThrow(try repository.saveSync(record)) }
         return (makeStore(on: repository), repository, databaseURL)
     }
 

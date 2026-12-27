@@ -644,29 +644,7 @@ final class RecordStore: ObservableObject {
             
             // 如果需要 AI，则在主线程获取标签后触发
             if shouldAI {
-                let existingTags = self.aiCoordinator.getAllUniqueTags(from: self.records)
-                self.aiCoordinator.summarize(record: recordWithStatus, existingTags: existingTags) { [weak self] update in
-                    guard let self = self else { return }
-
-                    switch update {
-                    case .none:
-                        break
-                    case .failure:
-                        self.updateRecordAI(id: id, title: nil, summary: nil, confidence: nil, aiStatus: "fail")
-                    case .success(let title, let summary, let confidence, let tags, let keywords):
-                        self.updateRecordAI(
-                            id: id,
-                            title: title,
-                            summary: summary,
-                            confidence: confidence,
-                            aiStatus: "success",
-                            tags: tags,
-                            keywords: keywords
-                        )
-                        self.notifier.markAISuccess()
-                        self.lastAISuccessAt = Date()
-                    }
-                }
+                self.summarize(recordWithStatus)
             }
         }
 
@@ -701,26 +679,7 @@ final class RecordStore: ObservableObject {
                 // 触发 AI 总结（如果需要）
                 let isImage = record.type.isVisualRecord && record.sourceUrl != nil
                 if self.aiCoordinator.enableAI && !record.skipAI && (isImage || record.content.count >= self.aiCoordinator.summaryTrigger) {
-                    let existingTags = self.aiCoordinator.getAllUniqueTags(from: self.records)
-                    self.aiCoordinator.summarize(record: record, existingTags: existingTags) { [weak self] update in
-                        guard let self = self else { return }
-                        switch update {
-                        case .none:
-                            break
-                        case .failure:
-                            self.updateRecordAI(id: record.id, title: nil, summary: nil, confidence: nil, aiStatus: "fail")
-                        case .success(let title, let summary, let confidence, let tags, let keywords):
-                            self.updateRecordAI(
-                                id: record.id,
-                                title: title,
-                                summary: summary,
-                                confidence: confidence,
-                                aiStatus: "success",
-                                tags: tags,
-                                keywords: keywords
-                            )
-                        }
-                    }
+                    self.summarize(record, notifyOnSuccess: false)
                 }
             }
         }
@@ -908,35 +867,16 @@ final class RecordStore: ObservableObject {
         aiCoordinator.bulkResummarize(
             records: records,
             batchSize: batchSize
-        ) { [weak self] index, id, record, update in
+        ) { [weak self] _, id, _, update in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-
-                // 更新 pending 状态
+                guard let self else { return }
+                // 批量回调的 .none 表示任务刚入队。单条提炼的 .none 则表示跳过。
                 if case .none = update {
-                    if let idx = self.records.firstIndex(where: { $0.id == id }) {
-                        self.records[idx].aiStatus = "pending"
+                    if let index = self.records.firstIndex(where: { $0.id == id }) {
+                        self.records[index].aiStatus = "pending"
                     }
                 } else {
-                    // 处理结果
-                    switch update {
-                    case .none:
-                        break
-                    case .failure:
-                        self.updateRecordAI(id: id, title: nil, summary: nil, confidence: nil, aiStatus: "fail")
-                    case .success(let title, let summary, let confidence, let tags, let keywords):
-                        self.updateRecordAI(
-                            id: id,
-                            title: title,
-                            summary: summary,
-                            confidence: confidence,
-                            aiStatus: "success",
-                            tags: tags,
-                            keywords: keywords
-                        )
-                        self.notifier.markAISuccess()
-                        self.lastAISuccessAt = Date()
-                    }
+                    self.applyAIUpdate(update, to: id, notifyOnSuccess: true)
                 }
             }
         } completion: {
@@ -949,30 +889,7 @@ final class RecordStore: ObservableObject {
         guard let idx = records.firstIndex(where: { $0.id == record.id }) else { return }
         records[idx].aiStatus = "pending"
 
-        let existingTags = self.aiCoordinator.getAllUniqueTags(from: records)
-
-        self.aiCoordinator.summarize(record: record, existingTags: existingTags) { [weak self] update in
-            guard let self = self else { return }
-
-            switch update {
-            case .none:
-                break
-            case .failure:
-                self.updateRecordAI(id: record.id, title: nil, summary: nil, confidence: nil, aiStatus: "fail")
-            case .success(let title, let summary, let confidence, let tags, let keywords):
-                self.updateRecordAI(
-                    id: record.id,
-                    title: title,
-                    summary: summary,
-                    confidence: confidence,
-                    aiStatus: "success",
-                    tags: tags,
-                    keywords: keywords
-                )
-                self.notifier.markAISuccess()
-                self.lastAISuccessAt = Date()
-            }
-        }
+        summarize(record)
     }
 
     /// OCR 晚于“加入闪记”完成时，把识别文本写回图片记录，并按当前 AI 设置补触发提炼。
@@ -1001,7 +918,6 @@ final class RecordStore: ObservableObject {
             noteFrame: old.noteFrame,
             noteColor: old.noteColor
         )
-        updated.skipAI = false
         records[index] = updated
 
         do {
@@ -1020,26 +936,31 @@ final class RecordStore: ObservableObject {
 
         updated.aiStatus = "pending"
         records[index] = updated
-        let existingTags = aiCoordinator.getAllUniqueTags(from: records)
-        aiCoordinator.summarize(record: updated, existingTags: existingTags) { [weak self] update in
-            guard let self else { return }
-            switch update {
-            case .none:
-                break
-            case .failure:
-                self.updateRecordAI(id: id, title: nil, summary: nil, confidence: nil, aiStatus: "fail")
-            case .success(let title, let summary, let confidence, let tags, let keywords):
-                self.updateRecordAI(
-                    id: id,
-                    title: title,
-                    summary: summary,
-                    confidence: confidence,
-                    aiStatus: "success",
-                    tags: tags,
-                    keywords: keywords
-                )
-                self.notifier.markAISuccess()
-                self.lastAISuccessAt = Date()
+        summarize(updated)
+    }
+
+    private func summarize(_ record: Record, notifyOnSuccess: Bool = true) {
+        let tags = aiCoordinator.getAllUniqueTags(from: records)
+        aiCoordinator.summarize(record: record, existingTags: tags) { [weak self, id = record.id] update in
+            self?.applyAIUpdate(update, to: id, notifyOnSuccess: notifyOnSuccess)
+        }
+    }
+
+    private func applyAIUpdate(_ update: RecordAIUpdate, to id: UUID, notifyOnSuccess: Bool) {
+        switch update {
+        case .none:
+            return
+        case .failure:
+            updateRecordAI(id: id, aiStatus: "fail")
+        case .success(let title, let summary, let confidence, let tags, let keywords):
+            updateRecordAI(
+                id: id, title: title, summary: summary, confidence: confidence,
+                aiStatus: "success", tags: tags, keywords: keywords
+            )
+            // 添加已有记录时只回写字段，不触发新记录的成功动画。
+            if notifyOnSuccess {
+                notifier.markAISuccess()
+                lastAISuccessAt = Date()
             }
         }
     }
